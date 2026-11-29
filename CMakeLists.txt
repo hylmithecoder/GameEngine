@@ -4,6 +4,10 @@ project(GameEngineSDL VERSION 1.0.0)
 # Set C++ standard
 set(CMAKE_CXX_STANDARD 26)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+# No C++20 modules here. With C++20+ and Clang (Zig) + Ninja, CMake would
+# otherwise run clang-scan-deps on every source, which Zig does not ship
+# ("CMAKE_CXX_COMPILER_CLANG_SCAN_DEPS-NOTFOUND" on the Windows CI).
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 add_compile_definitions(__cpp_lib_constexpr_exceptions=0)
 # set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fsanitize=address -g")
 option(BUILD_SHARED_LIBS "Build GameEngine as a shared libraries" ON)
