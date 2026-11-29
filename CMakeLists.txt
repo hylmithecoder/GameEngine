@@ -50,7 +50,7 @@ set(CMAKE_INSTALL_RPATH_USE_LINK_PATH OFF)
 # for anything the process dlopen()s (Mesa, the Vulkan ICD). Static here means
 # the runtime always matches the compiler that produced the binary, while
 # libc itself still comes from the host, as it must.
-if(UNIX AND NOT APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+if(UNIX AND NOT APPLE AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     add_link_options($<$<NOT:$<CONFIG:Debug>>:-static-libstdc++>
                      $<$<NOT:$<CONFIG:Debug>>:-static-libgcc>)
 endif()
@@ -236,6 +236,14 @@ target_include_directories(ilmeee_net PUBLIC ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(ilmeee_net PRIVATE ixwebsocket)
 # Hashes whole projects (GBs) for online workspaces: keep it fast in Debug too.
 set_source_files_properties(src/cpp/core_engine/net/ProjectSync.cpp PROPERTIES COMPILE_OPTIONS "-O2")
+# Software rasterizer + GIF quantizer run per-frame/per-tile loops even in Debug builds.
+set_source_files_properties(
+    src/cpp/core_engine/AnimationPreview.cpp
+    src/cpp/core_engine/GifWriter.cpp
+    src/cpp/core_engine/SoftwareRaster.cpp
+    src/cpp/core_engine/SkeletalAnimation.cpp
+    src/cpp/core_engine/SpringBone.cpp
+    PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O2>")
 if(ILMEEE_HAVE_TLS)
     target_compile_definitions(ilmeee_net PRIVATE ILMEEE_NET_HAVE_TLS=1)
 endif()
@@ -283,9 +291,15 @@ target_compile_definitions(TestSkeletalAnimation PRIVATE ILMEEE_TEST_MOTION_DIR=
 
 add_executable(TestAnimationTooling test/TestAnimationTooling.cpp
     src/cpp/core_engine/AnimationAuthoring.cpp src/cpp/core_engine/AnimationTooling.cpp
+    src/cpp/core_engine/AnimationPreview.cpp src/cpp/core_engine/GifWriter.cpp
+    src/cpp/core_engine/SoftwareRaster.cpp src/cpp/core_engine/PMXLoader.cpp
     src/cpp/core_engine/SkeletalAnimation.cpp src/cpp/core_engine/SpringBone.cpp)
-target_include_directories(TestAnimationTooling PRIVATE ${CMAKE_SOURCE_DIR}/include)
-target_link_libraries(TestAnimationTooling PRIVATE glm::glm PkgConfig::SDL3 ilmeee_net ixwebsocket)
+target_include_directories(TestAnimationTooling PRIVATE
+    ${CMAKE_SOURCE_DIR}/include
+    ${GTK3_INCLUDE_DIRS} ${LIBNOTIFY_INCLUDE_DIRS} ${STB_INCLUDE_DIRS})
+target_link_libraries(TestAnimationTooling PRIVATE
+    glm::glm PkgConfig::SDL3 ilmeee_net ixwebsocket stb_impl
+    ${GTK3_LIBRARIES} ${LIBNOTIFY_LIBRARIES})
 target_compile_definitions(TestAnimationTooling PRIVATE ILMEEE_TEST_MOTION_DIR="${CMAKE_SOURCE_DIR}/assets/motions")
 
 add_executable(TestSceneFormat test/TestSceneFormat.cpp)
@@ -303,11 +317,13 @@ add_executable(TestWorldText test/TestWorldText.cpp
 target_include_directories(TestWorldText PRIVATE ${CMAKE_SOURCE_DIR}/include ${IMGUI_DIR})
 target_link_libraries(TestWorldText PRIVATE glm::glm)
 
+string(STRIP "${CMAKE_CXX_COMPILER_ARG1}" ILMEEE_CXX_ARG_TRIMMED)
 add_executable(MakeWorldTextPreview test/MakeWorldTextPreview.cpp
     src/cpp/core_engine/NativeScripts.cpp src/cpp/core_engine/ScriptWorkspace.cpp)
 target_include_directories(MakeWorldTextPreview PRIVATE ${CMAKE_SOURCE_DIR}/include ${JSON_DIR})
 target_compile_definitions(MakeWorldTextPreview PRIVATE ILMEEE_ENGINE_ROOT="${CMAKE_SOURCE_DIR}"
-    ILMEEE_SCRIPT_COMPILER="${CMAKE_CXX_COMPILER}")
+    ILMEEE_SCRIPT_COMPILER="${CMAKE_CXX_COMPILER}"
+    ILMEEE_SCRIPT_COMPILER_ARG="${ILMEEE_CXX_ARG_TRIMMED}")
 target_link_libraries(MakeWorldTextPreview PRIVATE glm::glm pthread ${CMAKE_DL_LIBS})
 
 add_executable(TestMedia test/TestMedia.cpp
@@ -335,7 +351,8 @@ target_include_directories(TestNativeScripts PRIVATE ${JSON_DIR})
 target_link_libraries(TestNativeScripts PRIVATE pthread ${CMAKE_DL_LIBS} glm::glm)
 target_compile_definitions(TestNativeScripts PRIVATE
     ILMEEE_SCRIPT_INCLUDE="${CMAKE_SOURCE_DIR}/include"
-    ILMEEE_SCRIPT_COMPILER="${CMAKE_CXX_COMPILER}")
+    ILMEEE_SCRIPT_COMPILER="${CMAKE_CXX_COMPILER}"
+    ILMEEE_SCRIPT_COMPILER_ARG="${ILMEEE_CXX_ARG_TRIMMED}")
 
 add_executable(TestGameBuild test/TestGameBuild.cpp
     src/cpp/core_engine/AnimationController.cpp src/cpp/core_engine/SkeletalAnimation.cpp
@@ -348,7 +365,10 @@ target_include_directories(TestGameBuild PRIVATE ${CMAKE_SOURCE_DIR}/include
 target_link_libraries(TestGameBuild PRIVATE glm::glm ufbx ilmeee_gltf ${GTK3_LIBRARIES}
     ${LIBNOTIFY_LIBRARIES} pthread ${CMAKE_DL_LIBS} PkgConfig::SDL3)
 target_include_directories(TestGameBuild PRIVATE ${JSON_DIR})
-target_compile_definitions(TestGameBuild PRIVATE ILMEEE_SCRIPT_COMPILER="${CMAKE_CXX_COMPILER}")
+target_compile_definitions(TestGameBuild PRIVATE
+    ILMEEE_SCRIPT_INCLUDE="${CMAKE_SOURCE_DIR}/include"
+    ILMEEE_SCRIPT_COMPILER="${CMAKE_CXX_COMPILER}"
+    ILMEEE_SCRIPT_COMPILER_ARG="${ILMEEE_CXX_ARG_TRIMMED}")
 
 # IlmeeePlayer — the runtime a built game ships with. Only the engine pieces
 # that load, draw and play a scene: no editor UI, no IPC. FFmpeg is linked
@@ -420,7 +440,8 @@ add_dependencies(TestEngineIpc HandlerIlmeeeEngine IlmeeeEditor IlmeeeEngine)
 add_executable(${PROJECT_NAME} ${HEADERS_MAIN_PROJECT} ${SOURCES} ${GLAD_4} ${IMGUI_SOURCES} ${NFD_LIB})
 target_compile_definitions(${PROJECT_NAME} PRIVATE
     ILMEEE_SCRIPT_INCLUDE="${CMAKE_SOURCE_DIR}/include"
-    ILMEEE_SCRIPT_COMPILER="${CMAKE_CXX_COMPILER}")
+    ILMEEE_SCRIPT_COMPILER="${CMAKE_CXX_COMPILER}"
+    ILMEEE_SCRIPT_COMPILER_ARG="${ILMEEE_CXX_ARG_TRIMMED}")
 target_link_libraries(${PROJECT_NAME} PRIVATE ${CMAKE_DL_LIBS})
 # target_link_options(${PROJECT_NAME} PRIVATE -mconsole)
 add_executable(TestBackground ${SOURCE_TEST} ${GLAD_4} ${IMGUI_SOURCES})

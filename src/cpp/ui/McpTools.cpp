@@ -1,14 +1,21 @@
 #include "../../../include/core_engine/Prefab.hpp"
 #include "../../../include/core_engine/SceneLoader.hpp"
 #include "../../../include/ui/MainWindow.hpp"
+#include "core_engine/AnimationPreview.hpp"
 #include "core_engine/AnimationTooling.hpp"
 #include "core_engine/AnimationController.hpp"
+#include "core_engine/GifWriter.hpp"
+#include "core_engine/PMXLoader.hpp"
 #include "core_engine/ScriptWorkspace.hpp"
+#include "core_engine/SoftwareRaster.hpp"
+#include "core_engine/UserDataDir.hpp"
 #include <algorithm>
 #include <core_engine/ModelFormats.hpp>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <glm/gtc/matrix_transform.hpp>
 #include <cmath>
 #include <limits>
 #include "../../../include/core_engine/Process.hpp"
@@ -398,6 +405,359 @@ bool WriteScriptFile(const std::filesystem::path &path,
   }
   return true;
 }
+
+std::string Base64Bytes(const std::vector<unsigned char> &bytes) {
+  return ilmeee::collab::Base64Encode(std::string_view(
+      reinterpret_cast<const char *>(bytes.data()), bytes.size()));
+}
+
+std::string SanitizeSlug(const std::string &raw, const std::string &fallback) {
+  std::string out;
+  for (unsigned char c : raw) {
+    if (std::isalnum(c) || c == '-' || c == '_')
+      out.push_back(static_cast<char>(c));
+    else if (out.empty() || out.back() != '_')
+      out.push_back('_');
+  }
+  while (!out.empty() && out.back() == '_')
+    out.pop_back();
+  return out.empty() ? fallback : out;
+}
+
+std::string LowerExt(const std::filesystem::path &p) {
+  std::string ext = p.extension().string();
+  std::transform(ext.begin(), ext.end(), ext.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return ext;
+}
+
+bool WriteBinarySafe(const std::filesystem::path &path,
+                     const std::vector<unsigned char> &bytes,
+                     std::string &error) {
+  std::error_code ec;
+  if (!path.parent_path().empty()) {
+    std::filesystem::create_directories(path.parent_path(), ec);
+    if (ec || std::filesystem::is_symlink(path.parent_path(), ec)) {
+      error = "Invalid output folder";
+      return false;
+    }
+  }
+  if (std::filesystem::is_symlink(path, ec)) {
+    error = "Refusing to write through symlink";
+    return false;
+  }
+  const std::filesystem::path tmp = path.string() + ".tmp";
+  {
+    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char *>(bytes.data()),
+              static_cast<std::streamsize>(bytes.size()));
+    if (!out) {
+      error = "Could not write " + path.filename().string();
+      return false;
+    }
+  }
+  std::filesystem::rename(tmp, path, ec);
+  if (ec) {
+    std::error_code rmEc;
+    std::filesystem::remove(tmp, rmEc);
+    error = ec.message();
+    return false;
+  }
+  return true;
+}
+
+std::string MeshKindName(const SceneRenderer &renderer, size_t i) {
+  if (renderer.IsMesh3DLight(i))
+    return "light";
+  if (renderer.IsMesh3DCamera(i))
+    return "camera";
+  if (renderer.meshes3d[i].isAudioEmitter)
+    return "audio_source";
+  const std::string &path = renderer.GetMesh3DPath(i);
+  if (path == "<primitive:cube>")
+    return "cube";
+  if (path == "<primitive:sphere>")
+    return "sphere";
+  if (path == "<primitive:plane>")
+    return "plane";
+  if (path == "<primitive:screen>")
+    return "screen";
+  if (path == "<primitive:text>")
+    return "text_3d";
+  return "mesh";
+}
+
+bool ComputeWorldAabb(const SceneRenderer &r, size_t i, glm::vec3 &outMin,
+                      glm::vec3 &outMax) {
+  glm::vec3 bMin(-0.25f), bMax(0.25f);
+  const bool hasBounds = r.GetMesh3DLocalBounds(i, bMin, bMax);
+  if (!hasBounds) {
+    const glm::vec3 p = r.GetMesh3DWorldPosition(i);
+    outMin = p - glm::vec3(0.25f);
+    outMax = p + glm::vec3(0.25f);
+    return false;
+  }
+  const glm::mat4 model = r.GetMesh3DWorldModel(i);
+  outMin = glm::vec3(std::numeric_limits<float>::max());
+  outMax = -outMin;
+  for (int mask = 0; mask < 8; ++mask) {
+    const glm::vec3 corner((mask & 1) ? bMax.x : bMin.x,
+                           (mask & 2) ? bMax.y : bMin.y,
+                           (mask & 4) ? bMax.z : bMin.z);
+    const glm::vec3 w(model * glm::vec4(corner, 1.0f));
+    outMin = glm::min(outMin, w);
+    outMax = glm::max(outMax, w);
+  }
+  return true;
+}
+
+void ForwardToYawPitch(const glm::vec3 &fwd, float &yawDeg, float &pitchDeg) {
+  const glm::vec3 n = glm::normalize(fwd);
+  pitchDeg = glm::degrees(std::asin(std::clamp(n.y, -1.0f, 1.0f)));
+  yawDeg = glm::degrees(std::atan2(n.z, n.x));
+}
+
+glm::vec3 YawPitchToForward(float yawDeg, float pitchDeg) {
+  const float yawR = glm::radians(yawDeg);
+  const float pitchR = glm::radians(std::clamp(pitchDeg, -89.0f, 89.0f));
+  return glm::normalize(glm::vec3(std::cos(yawR) * std::cos(pitchR),
+                                  std::sin(pitchR),
+                                  std::sin(yawR) * std::cos(pitchR)));
+}
+
+bool ComputeSpectatorPose(const SceneRenderer &r,
+                          const MainWindow::SpectatorCaptureJob &job,
+                          glm::vec3 &outPos, glm::vec3 &outFwd, float &outFov,
+                          float &outYaw, float &outPitch, glm::mat4 &outView,
+                          glm::mat4 &outProj, std::string &error) {
+  const float aspect =
+      static_cast<float>(job.width) / static_cast<float>(job.height);
+  if (job.viewMode == "game") {
+    if (!r.ComputePlayerCameraMatrices(aspect, outView, outProj)) {
+      error = "Scene has no Camera object for view=\"game\"";
+      return false;
+    }
+    const glm::mat4 inv = glm::inverse(outView);
+    outPos = glm::vec3(inv[3]);
+    outFwd = -glm::normalize(glm::vec3(inv[2]));
+    outFov = 60.0f;
+    for (size_t i = 0; i < r.GetMesh3DCount(); ++i) {
+      if (r.IsMesh3DCamera(i)) {
+        outFov = r.GetMesh3DCameraFov(i);
+        break;
+      }
+    }
+    ForwardToYawPitch(outFwd, outYaw, outPitch);
+    return true;
+  }
+
+  outFov = job.fov;
+  if (job.viewMode == "editor") {
+    outPos = r.camera3d.position;
+    outFwd = r.GetCameraForward();
+    outYaw = r.camera3d.yaw;
+    outPitch = r.camera3d.pitch;
+  } else if (job.viewMode == "target") {
+    if (job.targetIndex < 0 ||
+        static_cast<size_t>(job.targetIndex) >= r.GetMesh3DCount()) {
+      error = "Invalid target object index";
+      return false;
+    }
+    glm::vec3 wMin, wMax;
+    ComputeWorldAabb(r, static_cast<size_t>(job.targetIndex), wMin, wMax);
+    const glm::vec3 center = (wMin + wMax) * 0.5f;
+    const float radius = std::max(0.25f, glm::length(wMax - wMin) * 0.5f);
+    const float halfFov = glm::radians(std::clamp(outFov, 10.0f, 150.0f) * 0.5f);
+    const float dist =
+        job.hasDistance ? job.distance : (radius / std::sin(halfFov)) * 1.25f;
+    const float yawR = glm::radians(job.yaw);
+    const float pitchR = glm::radians(std::clamp(job.pitch, -89.0f, 89.0f));
+    const glm::vec3 dir(std::sin(yawR) * std::cos(pitchR), std::sin(pitchR),
+                        std::cos(yawR) * std::cos(pitchR));
+    outPos = center + dir * dist;
+    outFwd = glm::normalize(center - outPos);
+    ForwardToYawPitch(outFwd, outYaw, outPitch);
+  } else if (job.viewMode == "overview") {
+    glm::vec3 wMin(std::numeric_limits<float>::max());
+    glm::vec3 wMax(-std::numeric_limits<float>::max());
+    bool any = false;
+    for (int pass = 0; pass < 2 && !any; ++pass) {
+      for (size_t i = 0; i < r.GetMesh3DCount(); ++i) {
+        const auto &m = r.meshes3d[i];
+        if (pass == 0 && (m.isLight || m.isCamera || m.isAudioEmitter))
+          continue;
+        glm::vec3 oMin, oMax;
+        ComputeWorldAabb(r, i, oMin, oMax);
+        wMin = glm::min(wMin, oMin);
+        wMax = glm::max(wMax, oMax);
+        any = true;
+      }
+    }
+    if (!any) {
+      wMin = glm::vec3(-2.0f, 0.0f, -2.0f);
+      wMax = glm::vec3(2.0f, 2.0f, 2.0f);
+    }
+    const glm::vec3 center = (wMin + wMax) * 0.5f;
+    const float radius = std::max(1.0f, glm::length(wMax - wMin) * 0.5f);
+    const float halfFov = glm::radians(std::clamp(outFov, 10.0f, 150.0f) * 0.5f);
+    const float dist =
+        job.hasDistance ? job.distance : (radius / std::sin(halfFov)) * 1.25f;
+    const float yawR = glm::radians(job.yaw);
+    const float pitchR = glm::radians(std::clamp(job.pitch, -89.0f, 89.0f));
+    const glm::vec3 dir(std::sin(yawR) * std::cos(pitchR), std::sin(pitchR),
+                        std::cos(yawR) * std::cos(pitchR));
+    outPos = center + dir * dist;
+    outFwd = glm::normalize(center - outPos);
+    ForwardToYawPitch(outFwd, outYaw, outPitch);
+  } else {
+    outPos = job.camPos;
+    outFwd = glm::normalize(job.camForward);
+    ForwardToYawPitch(outFwd, outYaw, outPitch);
+  }
+
+  glm::vec3 up(0.0f, 1.0f, 0.0f);
+  if (std::abs(glm::dot(outFwd, up)) > 0.999f)
+    up = glm::vec3(0.0f, 0.0f, 1.0f);
+  outView = glm::lookAt(outPos, outPos + outFwd, up);
+  outProj = glm::perspective(glm::radians(outFov), aspect, 0.01f, 500.0f);
+  return true;
+}
+
+bool ProjectWorldBoxToScreen(const glm::mat4 &vp, const glm::vec3 &wMin,
+                             const glm::vec3 &wMax, int width, int height,
+                             float outRect[4], float &outCoverage) {
+  glm::vec4 clip[8];
+  for (int mask = 0; mask < 8; ++mask) {
+    const glm::vec3 p((mask & 1) ? wMax.x : wMin.x,
+                      (mask & 2) ? wMax.y : wMin.y,
+                      (mask & 4) ? wMax.z : wMin.z);
+    clip[mask] = vp * glm::vec4(p, 1.0f);
+  }
+
+  constexpr float kEpsW = 1e-4f;
+  std::vector<glm::vec3> ndcPoints;
+  ndcPoints.reserve(20);
+  for (int i = 0; i < 8; ++i) {
+    if (clip[i].w > kEpsW)
+      ndcPoints.push_back(glm::vec3(clip[i]) / clip[i].w);
+  }
+  static constexpr int kEdges[12][2] = {
+      {0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3},
+      {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+  for (const auto &e : kEdges) {
+    const glm::vec4 &a = clip[e[0]];
+    const glm::vec4 &b = clip[e[1]];
+    if ((a.w > kEpsW) != (b.w > kEpsW)) {
+      const float t = (kEpsW - a.w) / (b.w - a.w);
+      const glm::vec4 c = glm::mix(a, b, t);
+      ndcPoints.push_back(glm::vec3(c) / kEpsW);
+    }
+  }
+  if (ndcPoints.empty())
+    return false;
+
+  float minX = std::numeric_limits<float>::infinity();
+  float minY = std::numeric_limits<float>::infinity();
+  float maxX = -std::numeric_limits<float>::infinity();
+  float maxY = -std::numeric_limits<float>::infinity();
+  float minZ = std::numeric_limits<float>::infinity();
+  for (const auto &ndc : ndcPoints) {
+    const float px = (ndc.x + 1.0f) * 0.5f * static_cast<float>(width);
+    const float py = (1.0f - ndc.y) * 0.5f * static_cast<float>(height);
+    minX = std::min(minX, px);
+    maxX = std::max(maxX, px);
+    minY = std::min(minY, py);
+    maxY = std::max(maxY, py);
+    minZ = std::min(minZ, ndc.z);
+  }
+  if (minZ > 1.0f || maxX <= 0.0f || minX >= width || maxY <= 0.0f ||
+      minY >= height)
+    return false;
+
+  outRect[0] = std::clamp(minX, 0.0f, static_cast<float>(width));
+  outRect[1] = std::clamp(minY, 0.0f, static_cast<float>(height));
+  outRect[2] = std::clamp(maxX, 0.0f, static_cast<float>(width));
+  outRect[3] = std::clamp(maxY, 0.0f, static_cast<float>(height));
+  if (outRect[2] <= outRect[0] || outRect[3] <= outRect[1])
+    return false;
+  outCoverage = ((outRect[2] - outRect[0]) * (outRect[3] - outRect[1])) /
+                static_cast<float>(width * height);
+  return true;
+}
+
+std::string DirectionFromCamera(const glm::vec3 &camPos,
+                                const glm::vec3 &camFwd,
+                                const glm::vec3 &objPos) {
+  const glm::vec3 delta = objPos - camPos;
+  const float len = glm::length(delta);
+  if (len < 1e-5f)
+    return "at_camera";
+  const glm::vec3 d = delta / len;
+  glm::vec3 up(0.0f, 1.0f, 0.0f);
+  if (std::abs(glm::dot(camFwd, up)) > 0.999f)
+    up = glm::vec3(0.0f, 0.0f, 1.0f);
+  const glm::vec3 right = glm::normalize(glm::cross(camFwd, up));
+  const glm::vec3 camUp = glm::normalize(glm::cross(right, camFwd));
+  const float f = glm::dot(d, camFwd);
+  const float r = glm::dot(d, right);
+  const float u = glm::dot(d, camUp);
+  std::string out = f < -0.25f ? "behind" : (f > 0.25f ? "ahead" : "");
+  auto append = [&](const char *tag) {
+    if (!out.empty())
+      out.push_back('-');
+    out += tag;
+  };
+  if (r > 0.35f)
+    append("right");
+  else if (r < -0.35f)
+    append("left");
+  if (u > 0.35f)
+    append("above");
+  else if (u < -0.35f)
+    append("below");
+  return out.empty() ? "edge" : out;
+}
+
+void DrawSpectatorBoxes(std::vector<unsigned char> &rgba, int w, int h,
+                        const json &visibleObjects) {
+  static constexpr unsigned char kPalette[6][4] = {
+      {80, 210, 255, 255},  {110, 240, 140, 255}, {255, 200, 75, 255},
+      {255, 120, 145, 255}, {185, 145, 255, 255}, {255, 165, 90, 255}};
+  const unsigned char bg[4] = {12, 16, 24, 210};
+  int drawn = 0;
+  for (const auto &obj : visibleObjects) {
+    if (drawn >= 32)
+      break;
+    if (!obj.value("rendered", true))
+      continue;
+    if (obj.value("screenCoverage", 0.0f) > 0.90f)
+      continue;
+    const auto &rect = obj["screenRect"];
+    const int x0 = static_cast<int>(std::lround(rect[0].get<float>()));
+    const int y0 = static_cast<int>(std::lround(rect[1].get<float>()));
+    const int x1 = static_cast<int>(std::lround(rect[2].get<float>()));
+    const int y1 = static_cast<int>(std::lround(rect[3].get<float>()));
+    if (x1 - x0 < 4 || y1 - y0 < 4)
+      continue;
+    const size_t idx = obj["index"].get<size_t>();
+    const unsigned char *col = kPalette[idx % 6];
+    ilmeee::raster::DrawRectOutline(rgba, w, h, x0, y0, x1, y1, col, 2);
+    std::string label = "[" + std::to_string(idx) + "] " +
+                        obj["name"].get<std::string>();
+    if (label.size() > 20)
+      label.resize(20);
+    const int scale = w >= 480 ? 2 : 1;
+    const int lw = static_cast<int>(label.size()) * 6 * scale + 6;
+    const int lh = 7 * scale + 6;
+    const int lx = std::clamp(x0, 0, std::max(0, w - lw));
+    const int ly = std::clamp(y0 >= lh ? y0 - lh : y0 + 2, 0,
+                              std::max(0, h - lh));
+    ilmeee::raster::DrawFilledRect(rgba, w, h, lx, ly, lx + lw, ly + lh, bg);
+    ilmeee::raster::DrawTinyText(rgba, w, h, lx + 3, ly + 3, label, col, scale);
+    ++drawn;
+  }
+}
+
 } // namespace
 
 ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
@@ -872,27 +1232,11 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
     return out;
   };
   auto object = [&](size_t i) -> json {
-    std::string kind = "mesh";
+    const std::string kind = MeshKindName(*sceneRenderer, i);
     std::string modelPath;
-    if (sceneRenderer->IsMesh3DLight(i))
-      kind = "light";
-    else if (sceneRenderer->IsMesh3DCamera(i))
-      kind = "camera";
-    else if (sceneRenderer->meshes3d[i].isAudioEmitter)
-      kind = "audio_source";
-    else {
+    if (kind == "mesh") {
       const std::string &path = sceneRenderer->GetMesh3DPath(i);
-      if (path == "<primitive:cube>")
-        kind = "cube";
-      else if (path == "<primitive:sphere>")
-        kind = "sphere";
-      else if (path == "<primitive:plane>")
-        kind = "plane";
-      else if (path == "<primitive:screen>")
-        kind = "screen";
-      else if (path == "<primitive:text>")
-        kind = "text_3d";
-      else if (!path.empty())
+      if (!path.empty())
         modelPath = ProjectMediaPath(projectHandler.projectPath, path);
     }
     json surfaces = json::array();
@@ -1035,8 +1379,24 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
     for (const auto &source :
          ilmeee::DiscoverNativeScripts(projectHandler.projectPath))
       scripts.push_back(scriptInfoJson(source));
+    const auto tc = nativeScripts.ToolchainStatus();
+    const char *tcState =
+        tc.state == ilmeee::ScriptToolchainState::Ready         ? "ready"
+        : tc.state == ilmeee::ScriptToolchainState::InstallingZig ? "installing_zig"
+        : tc.state == ilmeee::ScriptToolchainState::Probing       ? "probing"
+        : tc.state == ilmeee::ScriptToolchainState::Unavailable   ? "unavailable"
+                                                                  : "unknown";
     return {{"scripts", std::move(scripts)},
-            {"compiling", nativeScripts.IsCompiling()}};
+            {"compiling", nativeScripts.IsCompiling()},
+            {"toolchain",
+             {{"state", tcState},
+              {"hostAbi", tc.hostAbi},
+              {"compiler", tc.compiler},
+              {"compilerKind", tc.compilerKind},
+              {"summary", tc.summary},
+              {"isZig", tc.isZig},
+              {"bundledZig", tc.bundledZig},
+              {"error", tc.error}}}};
   }
   if (name == "get_script") {
     if (projectHandler.projectPath.empty())
@@ -1188,6 +1548,17 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
             {"playing", builder.IsPlaying()},
             {"paused", builder.IsPaused()},
             {"stopped", builder.IsStopped()}};
+  }
+  if (name == "spectate_world") {
+    SpectatorCaptureJob job;
+    std::string err;
+    if (!PrepareSpectatorJob(args, job, err))
+      return Error(err);
+    if (job.totalFrames > 1)
+      return Error("Multi-frame spectate_world requires async MCP dispatch");
+    if (!CaptureSpectatorFrame(job, err))
+      return Error(err);
+    return FinishSpectatorCapture(job);
   }
   if (SceneStructureLocked())
     return Error("Stop play mode before editing the scene");
@@ -2840,4 +3211,959 @@ ilmeee::net::json MainWindow::HandleMcpComponentTool(const std::string &name,
   }
   RecordEditorHistory();
   return saved();
+}
+
+bool MainWindow::PrepareSpectatorJob(const ilmeee::net::json &args,
+                                     SpectatorCaptureJob &job,
+                                     std::string &error) {
+  error.clear();
+  if (!args.is_object()) {
+    error = "Arguments must be an object";
+    return false;
+  }
+  if (const std::string bad = UnknownKey(
+          args, {"view", "target", "position", "lookAt", "yaw", "pitch",
+                 "distance", "fov", "width", "height", "overlays", "bloom",
+                 "drawBoxes", "applyToEditorCamera", "savePath", "frames",
+                 "duration", "fps", "gifPath", "visionFormat"});
+      !bad.empty()) {
+    error = "Unknown argument '" + bad + "'";
+    return false;
+  }
+  if (!sceneRenderer) {
+    error = "Scene is not ready";
+    return false;
+  }
+
+  const size_t count = sceneRenderer->GetMesh3DCount();
+  std::string viewMode;
+  if (!Optional(args, "view", viewMode)) {
+    error = "view must be a string";
+    return false;
+  }
+  if (viewMode.empty()) {
+    if (args.contains("target"))
+      viewMode = "target";
+    else if (args.contains("position") || args.contains("lookAt"))
+      viewMode = "custom";
+    else
+      viewMode = "editor";
+  }
+  if (viewMode != "editor" && viewMode != "game" && viewMode != "target" &&
+      viewMode != "overview" && viewMode != "custom") {
+    error = "view must be editor, game, target, overview or custom";
+    return false;
+  }
+  job.viewMode = viewMode;
+
+  if (args.contains("target")) {
+    size_t idx = 0;
+    if (!Index(args, "target", count, idx)) {
+      error = "Invalid target object index";
+      return false;
+    }
+    job.targetIndex = static_cast<int>(idx);
+  } else if (viewMode == "target") {
+    error = "target (object index) is required when view=\"target\"";
+    return false;
+  }
+
+  int frames = 1;
+  if (args.contains("frames")) {
+    size_t f = 1;
+    if (!Index(args, "frames", 17, f) || f == 0) {
+      error = "frames must be 1..16";
+      return false;
+    }
+    frames = static_cast<int>(f);
+  }
+  job.totalFrames = frames;
+
+  int width = frames > 1 ? 320 : 640;
+  int height = frames > 1 ? 180 : 360;
+  if (args.contains("width")) {
+    size_t w = 0;
+    if (!Index(args, "width", 1281, w) || w < 128) {
+      error = "width must be 128..1280";
+      return false;
+    }
+    width = static_cast<int>(w);
+  }
+  if (args.contains("height")) {
+    size_t h = 0;
+    if (!Index(args, "height", 721, h) || h < 128) {
+      error = "height must be 128..720";
+      return false;
+    }
+    height = static_cast<int>(h);
+  }
+  if (frames > 1) {
+    width = std::min(width, 640);
+    height = std::min(height, 360);
+  }
+  job.width = width;
+  job.height = height;
+
+  float duration = 1.5f;
+  if (!Optional(args, "duration", duration) || duration < 0.2f ||
+      duration > 6.0f) {
+    error = "duration must be 0.2..6.0";
+    return false;
+  }
+  job.duration = duration;
+
+  float fps = frames > 1 ? std::clamp(static_cast<float>(frames) / duration,
+                                      4.0f, 15.0f)
+                         : 6.0f;
+  if (args.contains("fps")) {
+    if (!Optional(args, "fps", fps) || fps < 4.0f || fps > 15.0f) {
+      error = "fps must be 4..15";
+      return false;
+    }
+  }
+  job.fps = fps;
+
+  float fov = viewMode == "editor" ? sceneRenderer->camera3d.fovDeg : 60.0f;
+  if (args.contains("fov")) {
+    if (!Optional(args, "fov", fov) || fov < 10.0f || fov > 150.0f) {
+      error = "fov must be 10..150";
+      return false;
+    }
+  }
+  job.fov = fov;
+
+  if (args.contains("distance")) {
+    if (!Optional(args, "distance", job.distance) || job.distance < 0.05f ||
+        job.distance > 500.0f) {
+      error = "distance must be 0.05..500";
+      return false;
+    }
+    job.hasDistance = true;
+  }
+
+  job.yaw = (viewMode == "overview") ? 35.0f
+            : (viewMode == "target") ? 25.0f
+                                     : sceneRenderer->camera3d.yaw;
+  job.pitch = (viewMode == "overview") ? 25.0f
+              : (viewMode == "target") ? 15.0f
+                                       : sceneRenderer->camera3d.pitch;
+  if (!Optional(args, "yaw", job.yaw) || !Optional(args, "pitch", job.pitch)) {
+    error = "yaw and pitch must be numbers";
+    return false;
+  }
+  if (job.yaw < -360.0f || job.yaw > 360.0f || job.pitch < -89.0f ||
+      job.pitch > 89.0f) {
+    error = "yaw must be -360..360 and pitch -89..89";
+    return false;
+  }
+
+  job.camPos = sceneRenderer->camera3d.position;
+  if (args.contains("position") && !Vec3(args, "position", job.camPos)) {
+    error = "position must be [x, y, z]";
+    return false;
+  }
+
+  if (args.contains("lookAt")) {
+    glm::vec3 lookTarget(0.0f);
+    if (!Vec3(args, "lookAt", lookTarget)) {
+      error = "lookAt must be [x, y, z]";
+      return false;
+    }
+    const glm::vec3 diff = lookTarget - job.camPos;
+    if (glm::length(diff) < 1e-5f) {
+      error = "lookAt must differ from position";
+      return false;
+    }
+    job.camForward = glm::normalize(diff);
+  } else if (viewMode == "custom" && job.targetIndex >= 0) {
+    glm::vec3 wMin, wMax;
+    ComputeWorldAabb(*sceneRenderer, static_cast<size_t>(job.targetIndex), wMin,
+                     wMax);
+    const glm::vec3 diff = (wMin + wMax) * 0.5f - job.camPos;
+    job.camForward = glm::length(diff) > 1e-5f
+                         ? glm::normalize(diff)
+                         : YawPitchToForward(job.yaw, job.pitch);
+  } else {
+    job.camForward = YawPitchToForward(job.yaw, job.pitch);
+  }
+
+  job.overlays = (viewMode != "game");
+  if (!Optional(args, "overlays", job.overlays)) {
+    error = "overlays must be a boolean";
+    return false;
+  }
+  const auto &bloomCfg = sceneRenderer->GetBloom();
+  job.applyBloom =
+      bloomCfg.enabled && (viewMode == "game" || bloomCfg.sceneView);
+  if (!Optional(args, "bloom", job.applyBloom)) {
+    error = "bloom must be a boolean";
+    return false;
+  }
+  if (!Optional(args, "drawBoxes", job.drawBoxes)) {
+    error = "drawBoxes must be a boolean";
+    return false;
+  }
+  bool applyToEditorCamera = false;
+  if (!Optional(args, "applyToEditorCamera", applyToEditorCamera)) {
+    error = "applyToEditorCamera must be a boolean";
+    return false;
+  }
+
+  if (!Optional(args, "visionFormat", job.visionFormat)) {
+    error = "visionFormat must be a string";
+    return false;
+  }
+  if (job.visionFormat != "sheet" && job.visionFormat != "gif" &&
+      job.visionFormat != "both") {
+    error = "visionFormat must be sheet, gif or both";
+    return false;
+  }
+
+  std::string savePath;
+  if (!Optional(args, "savePath", savePath)) {
+    error = "savePath must be a string";
+    return false;
+  }
+  if (!savePath.empty()) {
+    if (!ilmeee::ResolveAnimationAsset(projectHandler.projectPath, savePath,
+                                       true, job.saveAbsPath, job.saveRelPath,
+                                       error))
+      return false;
+    if (LowerExt(job.saveAbsPath) != ".png") {
+      error = "savePath must end with .png";
+      return false;
+    }
+  }
+
+  std::string gifPath;
+  if (!Optional(args, "gifPath", gifPath)) {
+    error = "gifPath must be a string";
+    return false;
+  }
+  if (frames > 1) {
+    if (!gifPath.empty()) {
+      if (!ilmeee::ResolveAnimationAsset(projectHandler.projectPath, gifPath,
+                                         true, job.gifAbsPath, job.gifRelPath,
+                                         error))
+        return false;
+      if (LowerExt(job.gifAbsPath) != ".gif") {
+        error = "gifPath must end with .gif";
+        return false;
+      }
+    } else if (!projectHandler.projectPath.empty()) {
+      const std::string defRel =
+          ".ilmeee/previews/spectate_" + SanitizeSlug(viewMode, "world") + ".gif";
+      if (!ilmeee::ResolveAnimationAsset(projectHandler.projectPath, defRel,
+                                         true, job.gifAbsPath, job.gifRelPath,
+                                         error))
+        return false;
+    } else {
+      const auto p = ilmeee::UserDataRoot() / "previews" / "spectate.gif";
+      job.gifAbsPath = p.string();
+      job.gifRelPath = p.string();
+    }
+  }
+
+  // Probe camera pose early so invalid view="game" (no camera) fails before queueing.
+  glm::mat4 probeView, probeProj;
+  glm::vec3 pos, fwd;
+  float usedFov = job.fov, outYaw = job.yaw, outPitch = job.pitch;
+  if (!ComputeSpectatorPose(*sceneRenderer, job, pos, fwd, usedFov, outYaw,
+                            outPitch, probeView, probeProj, error))
+    return false;
+
+  if (applyToEditorCamera && viewMode != "game") {
+    sceneRenderer->camera3d.position = pos;
+    sceneRenderer->camera3d.yaw = outYaw;
+    sceneRenderer->camera3d.pitch = outPitch;
+    sceneRenderer->camera3d.fovDeg = usedFov;
+  }
+  return true;
+}
+
+bool MainWindow::CaptureSpectatorFrame(SpectatorCaptureJob &job,
+                                       std::string &error) {
+  if (!sceneRenderer) {
+    error = "Scene is not ready";
+    return false;
+  }
+  glm::mat4 view, proj;
+  if (!ComputeSpectatorPose(*sceneRenderer, job, job.lastPos, job.lastFwd,
+                            job.lastFov, job.lastYaw, job.lastPitch, view, proj,
+                            error))
+    return false;
+  job.lastViewProj = proj * view;
+
+  std::vector<uint8_t> rgba;
+  if (!sceneRenderer->RenderSpectatorView(view, proj, job.width, job.height,
+                                          job.overlays, job.applyBloom, rgba)) {
+    error = "Vulkan spectator offscreen render failed";
+    return false;
+  }
+  if (job.drawBoxes) {
+    const json report = BuildSpectatorReport(job);
+    DrawSpectatorBoxes(rgba, job.width, job.height, report["visibleObjects"]);
+  }
+  job.frames.push_back(std::move(rgba));
+  job.frameTimes.push_back(job.elapsed);
+  return true;
+}
+
+ilmeee::net::json MainWindow::BuildSpectatorReport(
+    const SpectatorCaptureJob &job) {
+  const auto &r = *sceneRenderer;
+  const size_t count = r.GetMesh3DCount();
+  json visible = json::array();
+  json offscreen = json::array();
+
+  struct Entry {
+    float distance;
+    json data;
+  };
+  std::vector<Entry> visEntries, offEntries;
+
+  const auto objectState = [&](size_t i) -> json {
+    const auto &m = r.meshes3d[i];
+    json state = json::object();
+    if (HasAnimation(m) || m.poseActive) {
+      json anim = {{"enabled", m.animation.enabled},
+                   {"clip", m.animation.clip},
+                   {"controller", m.animation.controller},
+                   {"time", m.animationTime},
+                   {"speed", m.animation.speed},
+                   {"loop", m.animation.loop}};
+      if (!m.animation.controller.empty() &&
+          m.locomotion.loadedPath == m.animation.controller) {
+        anim["locomotionState"] =
+            ilmeee::LocomotionName(m.locomotion.player.State());
+        anim["measuredSpeed"] = m.locomotion.measuredSpeed;
+      }
+      if (!m.animationError.empty())
+        anim["error"] = m.animationError;
+      state["animation"] = std::move(anim);
+    }
+    if (m.springBones.enabled)
+      state["springBones"] = true;
+    if (m.hasPhysics) {
+      state["physics"] = {{"velocity", Array(m.velocity)},
+                          {"isKinematic", m.isKinematic},
+                          {"useGravity", m.useGravity}};
+    }
+    if (HasMovement(m)) {
+      state["movement"] = {{"script", m.movementScript},
+                           {"speed", m.movementSpeed}};
+    }
+    if (m.dialog.enabled) {
+      const bool talking = dialogSystem.Owner() == m.objectId;
+      json d = {{"talking", talking}};
+      if (talking) {
+        d["lineIndex"] = dialogSystem.LineIndex();
+        if (const auto *line = dialogSystem.CurrentLine()) {
+          d["speaker"] = line->speaker;
+          d["line"] = line->text;
+        }
+      }
+      state["dialog"] = std::move(d);
+    }
+    if (m.audio.enabled) {
+      state["audio"] = {{"clip", m.audio.clip},
+                        {"playing", media.IsAudioPlaying(r, i)}};
+    }
+    if (m.video.enabled) {
+      state["video"] = {{"clip", m.video.clip},
+                        {"playing", media.IsVideoPlaying(r, i)}};
+    }
+    if (m.isWorldText) {
+      state["text3d"] = {{"text", m.worldText.text},
+                         {"visible", m.worldText.visible}};
+    }
+    if (!m.scripts.empty()) {
+      json scripts = json::array();
+      for (const auto &s : m.scripts)
+        scripts.push_back({{"className", s.className}, {"enabled", s.enabled}});
+      state["scripts"] = std::move(scripts);
+    }
+    return state;
+  };
+
+  for (size_t i = 0; i < count; ++i) {
+    const auto &m = r.meshes3d[i];
+    glm::vec3 wMin, wMax;
+    ComputeWorldAabb(r, i, wMin, wMax);
+    const glm::vec3 center = (wMin + wMax) * 0.5f;
+    const float dist = glm::length(center - job.lastPos);
+    const bool rendered =
+        (job.overlays || !(m.isLight || m.isCamera || m.isAudioEmitter)) &&
+        (!m.isWorldText || (m.worldText.visible && m.worldText.color.a > 0));
+
+    float rect[4] = {0, 0, 0, 0};
+    float coverage = 0.0f;
+    const bool inView = ProjectWorldBoxToScreen(
+        job.lastViewProj, wMin, wMax, job.width, job.height, rect, coverage);
+
+    json entry = {{"index", i},
+                  {"name", r.GetMesh3DName(i)},
+                  {"kind", MeshKindName(r, i)},
+                  {"worldPosition", Array(r.GetMesh3DWorldPosition(i))},
+                  {"distance", dist},
+                  {"rendered", rendered}};
+    json state = objectState(i);
+    if (!state.empty())
+      entry["state"] = std::move(state);
+
+    if (inView) {
+      entry["screenRect"] = {rect[0], rect[1], rect[2], rect[3]};
+      entry["normalizedRect"] = {rect[0] / job.width, rect[1] / job.height,
+                                 rect[2] / job.width, rect[3] / job.height};
+      entry["screenCenter"] = {(rect[0] + rect[2]) * 0.5f,
+                               (rect[1] + rect[3]) * 0.5f};
+      entry["screenCoverage"] = coverage;
+      visEntries.push_back({dist, std::move(entry)});
+    } else {
+      entry["directionFromCamera"] =
+          DirectionFromCamera(job.lastPos, job.lastFwd, center);
+      offEntries.push_back({dist, std::move(entry)});
+    }
+  }
+
+  auto byDist = [](const Entry &a, const Entry &b) {
+    return a.distance < b.distance;
+  };
+  std::sort(visEntries.begin(), visEntries.end(), byDist);
+  std::sort(offEntries.begin(), offEntries.end(), byDist);
+  for (auto &e : visEntries)
+    visible.push_back(std::move(e.data));
+  for (auto &e : offEntries)
+    offscreen.push_back(std::move(e.data));
+
+  json activeDialog = nullptr;
+  if (dialogSystem.IsTalking()) {
+    int ownerIdx = -1;
+    std::string ownerName;
+    for (size_t i = 0; i < count; ++i) {
+      if (r.meshes3d[i].objectId == dialogSystem.Owner()) {
+        ownerIdx = static_cast<int>(i);
+        ownerName = r.GetMesh3DName(i);
+        break;
+      }
+    }
+    activeDialog = {{"objectIndex", ownerIdx},
+                    {"name", ownerName},
+                    {"lineIndex", dialogSystem.LineIndex()}};
+    if (const auto *line = dialogSystem.CurrentLine()) {
+      activeDialog["speaker"] = line->speaker;
+      activeDialog["line"] = line->text;
+    }
+  }
+
+  LoadGameUiForProject();
+  json visibleUi = json::array();
+  if (hasGameUiCanvas) {
+    for (const auto &e : gameUi.elements) {
+      if (!e.visible)
+        continue;
+      visibleUi.push_back({{"name", e.id},
+                           {"type", UiTypeName(e.kind)},
+                           {"text", e.text},
+                           {"action", e.action}});
+    }
+  }
+
+  const char *playState = builder.IsPlaying() ? "playing"
+                          : builder.IsPaused() ? "paused"
+                                               : "stopped";
+  return {{"playState", playState},
+          {"view", job.viewMode},
+          {"width", job.width},
+          {"height", job.height},
+          {"overlays", job.overlays},
+          {"bloom", job.applyBloom},
+          {"camera",
+           {{"position", Array(job.lastPos)},
+            {"forward", Array(job.lastFwd)},
+            {"yaw", job.lastYaw},
+            {"pitch", job.lastPitch},
+            {"fov", job.lastFov}}},
+          {"objectCount", count},
+          {"visibleObjects", std::move(visible)},
+          {"offscreenObjects", std::move(offscreen)},
+          {"activeDialog", std::move(activeDialog)},
+          {"visibleUiElements", std::move(visibleUi)}};
+}
+
+ilmeee::net::json MainWindow::FinishSpectatorCapture(SpectatorCaptureJob &job) {
+  if (job.frames.empty())
+    return Error("No spectator frames captured");
+
+  json out = BuildSpectatorReport(job);
+  json mcpImages = json::array();
+  std::vector<unsigned char> pngBytes;
+
+  if (job.frames.size() == 1) {
+    pngBytes =
+        ilmeee::raster::EncodePng(job.frames[0], job.width, job.height);
+    if (pngBytes.empty())
+      return Error("Failed to encode spectator PNG");
+    mcpImages.push_back(
+        {{"data", Base64Bytes(pngBytes)}, {"mimeType", "image/png"}});
+  } else {
+    const int cols = std::min(4, static_cast<int>(job.frames.size()));
+    std::vector<std::string> labels;
+    labels.reserve(job.frames.size());
+    for (size_t i = 0; i < job.frames.size(); ++i) {
+      char buf[32];
+      const float t = i < job.frameTimes.size() ? job.frameTimes[i] : 0.0f;
+      std::snprintf(buf, sizeof(buf), "#%zu %.2fs", i + 1, t);
+      labels.emplace_back(buf);
+    }
+    int sheetW = 0, sheetH = 0;
+    const int labelScale = job.width >= 240 ? 2 : 1;
+    const std::vector<unsigned char> sheetRgba =
+        ilmeee::raster::BuildContactSheet(job.frames, job.width, job.height,
+                                          cols, labels, sheetW, sheetH,
+                                          labelScale);
+    pngBytes = ilmeee::raster::EncodePng(sheetRgba, sheetW, sheetH);
+    if (pngBytes.empty())
+      return Error("Failed to encode spectator contact-sheet PNG");
+
+    const int delayCs =
+        std::clamp(static_cast<int>(std::lround(100.0f / job.fps)), 2, 65535);
+    const std::vector<unsigned char> gifBytes =
+        ilmeee::EncodeGif(job.frames, job.width, job.height, delayCs);
+    if (gifBytes.empty())
+      return Error("Failed to encode spectator GIF");
+    if (!job.gifAbsPath.empty()) {
+      std::string writeErr;
+      if (!WriteBinarySafe(job.gifAbsPath, gifBytes, writeErr))
+        return Error(writeErr);
+    }
+    out["frames"] = job.frames.size();
+    out["duration"] = job.elapsed;
+    out["fps"] = job.fps;
+    out["sheetWidth"] = sheetW;
+    out["sheetHeight"] = sheetH;
+    out["columns"] = cols;
+    out["rows"] = (static_cast<int>(job.frames.size()) + cols - 1) / cols;
+    out["sheetTimes"] = job.frameTimes;
+    out["gifPath"] = job.gifRelPath;
+    out["gifBytes"] = gifBytes.size();
+    out["visionFormat"] = job.visionFormat;
+
+    if (job.visionFormat == "sheet" || job.visionFormat == "both") {
+      mcpImages.push_back(
+          {{"data", Base64Bytes(pngBytes)}, {"mimeType", "image/png"}});
+    }
+    if (job.visionFormat == "gif" || job.visionFormat == "both") {
+      mcpImages.push_back(
+          {{"data", Base64Bytes(gifBytes)}, {"mimeType", "image/gif"}});
+    }
+  }
+
+  if (!job.saveAbsPath.empty()) {
+    std::string writeErr;
+    if (!WriteBinarySafe(job.saveAbsPath, pngBytes, writeErr))
+      return Error(writeErr);
+    out["savedPath"] = job.saveRelPath;
+  }
+
+  out["_mcpImages"] = std::move(mcpImages);
+  return out;
+}
+
+void MainWindow::StartAnimationPreviewAsync(
+    const ilmeee::net::json &args, ilmeee::net::McpServer::AsyncReply reply) {
+  if (!args.is_object()) {
+    reply(Error("Arguments must be an object"));
+    return;
+  }
+  if (const std::string bad = UnknownKey(
+          args, {"index", "path", "model", "controllerState", "moveSpeed",
+                 "start", "duration", "fps", "size", "yaw", "pitch", "physics",
+                 "sheetFrames", "sheetColumns", "gifPath", "visionFormat"});
+      !bad.empty()) {
+    reply(Error("Unknown argument '" + bad + "'"));
+    return;
+  }
+  if (mcpPreviewRunning.load()) {
+    reply(Error("Another animation preview render is already in progress"));
+    return;
+  }
+  if (mcpPreviewThread.joinable())
+    mcpPreviewThread.join();
+
+  ilmeee::AnimationPreviewRequest req;
+  req.yaw = 25.0f;
+  req.pitch = 10.0f;
+
+  std::string modelRel;
+  std::string defaultAsset;
+  std::vector<ilmeee::SkeletonBone> sceneSkeleton;
+  bool hasSceneObject = false;
+
+  if (args.contains("index")) {
+    size_t idx = 0;
+    if (!sceneRenderer ||
+        !Index(args, "index", sceneRenderer->GetMesh3DCount(), idx)) {
+      reply(Error("Invalid object index"));
+      return;
+    }
+    const auto &mesh = sceneRenderer->meshes3d[idx];
+    if (mesh.skeleton.empty() ||
+        ilmeee::ModelExtension(mesh.path) != ".pmx") {
+      reply(Error(
+          "preview_animation requires a skinned PMX object (for non-skeletal "
+          "object motion during Play mode, use spectate_world with frames > 1)"));
+      return;
+    }
+    hasSceneObject = true;
+    req.modelPath = mesh.path;
+    modelRel = ProjectMediaPath(projectHandler.projectPath, mesh.path);
+    req.springBones = mesh.springBones;
+    sceneSkeleton = mesh.skeleton;
+    for (const auto &sm : mesh.submeshes)
+      req.textureOverrides.push_back(sm.texturePath);
+    defaultAsset = !mesh.animation.controller.empty()
+                       ? mesh.animation.controller
+                       : mesh.animation.clip;
+  } else if (args.contains("model")) {
+    std::string rawModel;
+    if (!Optional(args, "model", rawModel) || rawModel.empty()) {
+      reply(Error("model must be a non-empty .pmx path"));
+      return;
+    }
+    std::string err;
+    if (!ilmeee::ResolveAnimationAsset(projectHandler.projectPath, rawModel,
+                                       false, req.modelPath, modelRel, err)) {
+      reply(Error(err));
+      return;
+    }
+    if (ilmeee::ModelExtension(req.modelPath) != ".pmx") {
+      reply(Error("model must be a .pmx file"));
+      return;
+    }
+  } else {
+    reply(Error("Provide index (a skinned PMX scene object) or model (.pmx path)"));
+    return;
+  }
+
+  std::string rawPath = defaultAsset;
+  if (!Optional(args, "path", rawPath) || rawPath.empty()) {
+    reply(Error("path (.ilmeeeanim/.vmd/.ilmeeecontroller) is required when the "
+                "object has no assigned animation"));
+    return;
+  }
+  std::string animAbs, animRel, err;
+  if (!ilmeee::ResolveAnimationAsset(projectHandler.projectPath, rawPath, false,
+                                     animAbs, animRel, err)) {
+    reply(Error(err));
+    return;
+  }
+
+  if (!Optional(args, "start", req.start) ||
+      !Optional(args, "duration", req.duration) ||
+      !Optional(args, "fps", req.fps) || !Optional(args, "yaw", req.yaw) ||
+      !Optional(args, "pitch", req.pitch) ||
+      !Optional(args, "physics", req.physics)) {
+    reply(Error("Invalid animation preview parameter type"));
+    return;
+  }
+  if (req.start < 0.0f || req.start > 3600.0f ||
+      (args.contains("duration") && (req.duration < 0.1f || req.duration > 12.0f)) ||
+      req.fps < 4.0f || req.fps > 30.0f || req.yaw < -360.0f ||
+      req.yaw > 360.0f || req.pitch < -80.0f || req.pitch > 80.0f) {
+    reply(Error("Parameter out of range (start 0..3600, duration 0.1..12, "
+                "fps 4..30, yaw -360..360, pitch -80..80)"));
+    return;
+  }
+  if (args.contains("size")) {
+    size_t sz = 256;
+    if (!Index(args, "size", 513, sz) || sz < 64) {
+      reply(Error("size must be 64..512"));
+      return;
+    }
+    req.size = static_cast<int>(sz);
+  }
+  if (args.contains("sheetFrames")) {
+    size_t sf = 8;
+    if (!Index(args, "sheetFrames", 17, sf) || sf < 1) {
+      reply(Error("sheetFrames must be 1..16"));
+      return;
+    }
+    req.sheetFrames = static_cast<int>(sf);
+  }
+  if (args.contains("sheetColumns")) {
+    size_t sc = 4;
+    if (!Index(args, "sheetColumns", 9, sc) || sc < 1) {
+      reply(Error("sheetColumns must be 1..8"));
+      return;
+    }
+    req.sheetColumns = static_cast<int>(sc);
+  }
+
+  std::string visionFormat = "sheet";
+  if (!Optional(args, "visionFormat", visionFormat) ||
+      (visionFormat != "sheet" && visionFormat != "gif" &&
+       visionFormat != "both")) {
+    reply(Error("visionFormat must be sheet, gif or both"));
+    return;
+  }
+
+  std::string rawGifPath;
+  if (!Optional(args, "gifPath", rawGifPath)) {
+    reply(Error("gifPath must be a string"));
+    return;
+  }
+  std::string gifRel;
+  if (!rawGifPath.empty()) {
+    if (!ilmeee::ResolveAnimationAsset(projectHandler.projectPath, rawGifPath,
+                                       true, req.gifPath, gifRel, err)) {
+      reply(Error(err));
+      return;
+    }
+    if (LowerExt(req.gifPath) != ".gif") {
+      reply(Error("gifPath must end with .gif"));
+      return;
+    }
+  } else {
+    const std::string defRel =
+        ".ilmeee/previews/" +
+        SanitizeSlug(std::filesystem::path(animRel).stem().string(), "anim") +
+        ".gif";
+    if (!ilmeee::ResolveAnimationAsset(projectHandler.projectPath, defRel, true,
+                                       req.gifPath, gifRel, err)) {
+      reply(Error(err));
+      return;
+    }
+  }
+  req.encodeGif = true;
+
+  std::string ctrlState;
+  float moveSpeed = -1.0f;
+  const bool hasMoveSpeed = args.contains("moveSpeed");
+  if (!Optional(args, "controllerState", ctrlState) ||
+      (hasMoveSpeed &&
+       (!Optional(args, "moveSpeed", moveSpeed) || moveSpeed < 0.0f ||
+        moveSpeed > 100.0f))) {
+    reply(Error("Invalid controllerState or moveSpeed"));
+    return;
+  }
+  if (!ctrlState.empty() && ctrlState != "idle" && ctrlState != "walk" &&
+      ctrlState != "run") {
+    reply(Error("controllerState must be idle, walk or run"));
+    return;
+  }
+
+  std::string resolvedState;
+  if (ilmeee::IsAnimationPath(animAbs)) {
+    if (!ilmeee::LoadAnimationClip(animAbs, req.clip, err)) {
+      reply(Error(err));
+      return;
+    }
+  } else if (ilmeee::IsAnimationControllerPath(animAbs)) {
+    ilmeee::AnimationController ctrl;
+    std::array<ilmeee::AnimationClip, 3> clips;
+    if (!ilmeee::LoadAnimationController(animAbs, ctrl, err) ||
+        !ilmeee::LoadControllerClips(animAbs, ctrl, clips, err)) {
+      reply(Error(err));
+      return;
+    }
+    if (!hasSceneObject) {
+      pmx::PMXModel pmxModel;
+      if (!pmx::LoadPMX(req.modelPath, pmxModel)) {
+        reply(Error("Failed to load PMX model for controller preview"));
+        return;
+      }
+      sceneSkeleton = ilmeee::SkeletonFromPmx(pmxModel);
+    }
+    float simSpeed = 0.0f;
+    if (hasMoveSpeed) {
+      simSpeed = moveSpeed;
+    } else {
+      if (ctrlState.empty())
+        ctrlState = !ctrl.walk.empty() ? "walk" : "idle";
+      simSpeed = (ctrlState == "run")    ? ctrl.runSpeed
+                 : (ctrlState == "walk") ? ctrl.walkSpeed
+                                         : 0.0f;
+    }
+    const size_t clipIdx =
+        simSpeed > (ctrl.walkSpeed + ctrl.runSpeed) * 0.5f && !ctrl.run.empty()
+            ? 2
+            : (simSpeed > ctrl.idleThreshold * 1.5f && !ctrl.walk.empty() ? 1
+                                                                          : 0);
+    const float bakedDuration =
+        (req.duration > 0.0f)
+            ? req.duration
+            : std::clamp(clips[clipIdx].duration, 0.5f, 4.0f);
+    const float bakeFps = std::max(24.0f, req.fps);
+    const int bakeSamples =
+        std::clamp(static_cast<int>(std::lround(bakedDuration * bakeFps)), 2,
+                   300);
+
+    ilmeee::LocomotionPlayer player;
+    ilmeee::AnimationClip baked;
+    baked.name = ctrlState.empty() ? "Controller Preview" : ctrlState;
+    baked.duration = bakedDuration;
+    baked.fps = bakeFps;
+    // Prime state immediately so the preview doesn't blend from rest pose.
+    const ilmeee::AnimationClip firstPose =
+        player.Update(sceneSkeleton, ctrl, clips, simSpeed, 0.0f, 1.0f);
+    resolvedState = ilmeee::LocomotionName(player.State());
+    std::unordered_map<std::string, size_t> trackIndex;
+    for (int s = 0; s < bakeSamples; ++s) {
+      const float t =
+          bakedDuration * static_cast<float>(s) / static_cast<float>(bakeSamples - 1);
+      const float dt = s == 0 ? 0.0f : bakedDuration / static_cast<float>(bakeSamples - 1);
+      const ilmeee::AnimationClip pose =
+          s == 0 ? firstPose
+                 : player.Update(sceneSkeleton, ctrl, clips, simSpeed, dt, 1.0f);
+      for (const auto &pt : pose.tracks) {
+        if (pt.keys.empty())
+          continue;
+        auto [it, inserted] = trackIndex.emplace(pt.bone, baked.tracks.size());
+        if (inserted)
+          baked.tracks.push_back({pt.bone, {}});
+        ilmeee::BoneKeyframe k = pt.keys.front();
+        k.time = t;
+        baked.tracks[it->second].keys.push_back(k);
+      }
+    }
+    req.clip = std::move(baked);
+    req.start = 0.0f;
+    req.duration = bakedDuration;
+  } else {
+    reply(Error("path must be .ilmeeeanim, .vmd, or .ilmeeecontroller"));
+    return;
+  }
+
+  mcpPreviewRunning = true;
+  mcpPreviewThread = std::thread(
+      [this, req = std::move(req), animRel, modelRel, gifRel, visionFormat,
+       resolvedState, reply = std::move(reply)]() mutable {
+        ilmeee::AnimationPreviewResult res;
+        std::string renderErr;
+        if (!ilmeee::RenderAnimationPreview(req, res, renderErr)) {
+          mcpPreviewRunning = false;
+          reply(Error(renderErr));
+          return;
+        }
+        json out = {{"path", animRel},
+                    {"model", modelRel},
+                    {"start", req.start},
+                    {"duration", res.duration},
+                    {"fps", req.fps},
+                    {"size", req.size},
+                    {"frames", res.frames},
+                    {"sheetWidth", res.sheetWidth},
+                    {"sheetHeight", res.sheetHeight},
+                    {"columns", res.columns},
+                    {"rows", res.rows},
+                    {"sheetTimes", res.sheetTimes},
+                    {"matchedTracks", res.matchedTracks},
+                    {"totalTracks", res.totalTracks},
+                    {"unmatchedBones", res.unmatchedBones},
+                    {"physics", req.physics && req.springBones.enabled},
+                    {"gifPath", gifRel},
+                    {"gifBytes", res.gifBytes},
+                    {"renderSeconds", res.seconds},
+                    {"visionFormat", visionFormat}};
+        if (!resolvedState.empty())
+          out["controllerState"] = resolvedState;
+
+        json mcpImages = json::array();
+        if (visionFormat == "sheet" || visionFormat == "both") {
+          mcpImages.push_back({{"data", Base64Bytes(res.sheetPng)},
+                               {"mimeType", "image/png"}});
+        }
+        if ((visionFormat == "gif" || visionFormat == "both") &&
+            !res.gifData.empty()) {
+          mcpImages.push_back({{"data", Base64Bytes(res.gifData)},
+                               {"mimeType", "image/gif"}});
+        }
+        out["_mcpImages"] = std::move(mcpImages);
+        mcpPreviewRunning = false;
+        reply(std::move(out));
+      });
+}
+
+void MainWindow::HandleMcpToolAsync(const std::string &name,
+                                    const ilmeee::net::json &args,
+                                    ilmeee::net::McpServer::AsyncReply reply) {
+  if (name == "preview_animation") {
+    StartAnimationPreviewAsync(args, std::move(reply));
+    return;
+  }
+  if (name == "spectate_world") {
+    if (spectatorCapture.active) {
+      reply(Error("A multi-frame spectate_world capture is already in progress"));
+      return;
+    }
+    SpectatorCaptureJob job;
+    std::string err;
+    if (!PrepareSpectatorJob(args, job, err)) {
+      reply(Error(err));
+      return;
+    }
+    if (job.totalFrames == 1) {
+      if (!CaptureSpectatorFrame(job, err)) {
+        reply(Error(err));
+        return;
+      }
+      reply(FinishSpectatorCapture(job));
+      return;
+    }
+    spectatorCapture = std::move(job);
+    spectatorCapture.active = true;
+    spectatorCapture.reply = std::move(reply);
+    spectatorCapture.elapsed = 0.0f;
+    if (!CaptureSpectatorFrame(spectatorCapture, err)) {
+      auto done = std::move(spectatorCapture.reply);
+      spectatorCapture = {};
+      done(Error(err));
+      return;
+    }
+    spectatorCapture.nextCaptureTime =
+        spectatorCapture.duration /
+        static_cast<float>(spectatorCapture.totalFrames - 1);
+    return;
+  }
+  reply(HandleMcpTool(name, args));
+}
+
+void MainWindow::StepSpectatorCapture(float deltaTime) {
+  if (!spectatorCapture.active)
+    return;
+  spectatorCapture.elapsed += deltaTime;
+  if (spectatorCapture.elapsed + 1e-4f < spectatorCapture.nextCaptureTime)
+    return;
+
+  std::string err;
+  if (!CaptureSpectatorFrame(spectatorCapture, err)) {
+    auto done = std::move(spectatorCapture.reply);
+    spectatorCapture = {};
+    done(Error(err));
+    return;
+  }
+  if (static_cast<int>(spectatorCapture.frames.size()) >=
+      spectatorCapture.totalFrames) {
+    auto done = std::move(spectatorCapture.reply);
+    json result = FinishSpectatorCapture(spectatorCapture);
+    spectatorCapture = {};
+    done(std::move(result));
+    return;
+  }
+  spectatorCapture.nextCaptureTime =
+      spectatorCapture.duration *
+      static_cast<float>(spectatorCapture.frames.size()) /
+      static_cast<float>(spectatorCapture.totalFrames - 1);
+}
+
+void MainWindow::CancelMcpAsyncJobs() {
+  if (spectatorCapture.active) {
+    auto done = std::move(spectatorCapture.reply);
+    spectatorCapture = {};
+    if (done)
+      done(Error("Editor shutting down"));
+  }
+  if (mcpPreviewThread.joinable())
+    mcpPreviewThread.join();
 }

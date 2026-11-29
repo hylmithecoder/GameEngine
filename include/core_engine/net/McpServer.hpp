@@ -20,7 +20,11 @@ namespace ilmeee::net {
 class McpServer {
 public:
   using ToolHandler = std::function<json(const std::string &, const json &)>;
+  using AsyncReply = std::function<void(json)>;
+  using AsyncToolHandler =
+      std::function<void(const std::string &, const json &, AsyncReply)>;
   explicit McpServer(ToolHandler handler);
+  explicit McpServer(AsyncToolHandler handler);
   ~McpServer();
   McpServer(const McpServer &) = delete;
   McpServer &operator=(const McpServer &) = delete;
@@ -37,15 +41,21 @@ private:
     std::string name;
     json arguments;
     std::atomic<bool> cancelled{false};
+    std::atomic<bool> replied{false};
     std::promise<json> reply;
+    void Resolve(json value) {
+      if (!replied.exchange(true))
+        reply.set_value(std::move(value));
+    }
   };
-  ToolHandler handler_;
+  AsyncToolHandler handler_;
   std::unique_ptr<ix::HttpServer> server_;
   std::string token_;
   std::string publicHost_;
   std::atomic<bool> stopping_{true};
   std::mutex mutex_;
   std::deque<std::shared_ptr<Pending>> queue_;
+  std::deque<std::weak_ptr<Pending>> inflight_;
 };
 
 } // namespace ilmeee::net

@@ -1,6 +1,7 @@
 #include "../../../include/core_engine/SoftwareRaster.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <stb/stb_image.h>
@@ -223,6 +224,187 @@ std::vector<unsigned char> EncodePng(const std::vector<unsigned char> &rgba,
       },
       &out, width, height, 4, rgba.data(), width * 4);
   return out;
+}
+
+namespace {
+void BlendPixel(std::vector<unsigned char> &rgba, int width, int height, int x,
+                int y, const unsigned char c[4]) {
+  if (x < 0 || y < 0 || x >= width || y >= height || c[3] == 0)
+    return;
+  unsigned char *dst = &rgba[((size_t)y * width + x) * 4];
+  if (c[3] == 255) {
+    dst[0] = c[0];
+    dst[1] = c[1];
+    dst[2] = c[2];
+    dst[3] = 255;
+    return;
+  }
+  const int a = c[3], inv = 255 - a;
+  dst[0] = (unsigned char)((dst[0] * inv + c[0] * a + 127) / 255);
+  dst[1] = (unsigned char)((dst[1] * inv + c[1] * a + 127) / 255);
+  dst[2] = (unsigned char)((dst[2] * inv + c[2] * a + 127) / 255);
+  dst[3] = (unsigned char)std::min(255, dst[3] + a);
+}
+
+// 5x7 uppercase + digit + punctuation bitmaps (MSB = left column).
+std::array<unsigned char, 7> GlyphRows(char raw) {
+  const unsigned char u = (unsigned char)std::toupper((unsigned char)raw);
+  switch (u) {
+  case '0': return {0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E};
+  case '1': return {0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E};
+  case '2': return {0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F};
+  case '3': return {0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E};
+  case '4': return {0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02};
+  case '5': return {0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E};
+  case '6': return {0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E};
+  case '7': return {0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08};
+  case '8': return {0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E};
+  case '9': return {0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C};
+  case 'A': return {0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11};
+  case 'B': return {0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E};
+  case 'C': return {0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E};
+  case 'D': return {0x1E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1E};
+  case 'E': return {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F};
+  case 'F': return {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10};
+  case 'G': return {0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F};
+  case 'H': return {0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11};
+  case 'I': return {0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E};
+  case 'J': return {0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C};
+  case 'K': return {0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11};
+  case 'L': return {0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F};
+  case 'M': return {0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11};
+  case 'N': return {0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11};
+  case 'O': return {0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E};
+  case 'P': return {0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10};
+  case 'Q': return {0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D};
+  case 'R': return {0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11};
+  case 'S': return {0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E};
+  case 'T': return {0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04};
+  case 'U': return {0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E};
+  case 'V': return {0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04};
+  case 'W': return {0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11};
+  case 'X': return {0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11};
+  case 'Y': return {0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04};
+  case 'Z': return {0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F};
+  case '.': return {0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C};
+  case ',': return {0x00, 0x00, 0x00, 0x00, 0x04, 0x04, 0x08};
+  case ':': return {0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00};
+  case '-': return {0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00};
+  case '+': return {0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00};
+  case '/': return {0x01, 0x01, 0x02, 0x04, 0x08, 0x10, 0x10};
+  case '#': return {0x0A, 0x1F, 0x0A, 0x0A, 0x1F, 0x0A, 0x00};
+  case '[': return {0x0E, 0x08, 0x08, 0x08, 0x08, 0x08, 0x0E};
+  case ']': return {0x0E, 0x02, 0x02, 0x02, 0x02, 0x02, 0x0E};
+  case '(': return {0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02};
+  case ')': return {0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08};
+  case '_': return {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F};
+  case '!': return {0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04};
+  case '?': return {0x0E, 0x11, 0x01, 0x06, 0x04, 0x00, 0x04};
+  case '=': return {0x00, 0x00, 0x1F, 0x00, 0x1F, 0x00, 0x00};
+  case ' ': return {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+  default:  return {0x1F, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1F};
+  }
+}
+} // namespace
+
+void DrawFilledRect(std::vector<unsigned char> &rgba, int width, int height,
+                    int x0, int y0, int x1, int y1,
+                    const unsigned char color[4]) {
+  if (width <= 0 || height <= 0 || rgba.size() < (size_t)width * height * 4)
+    return;
+  if (x0 > x1) std::swap(x0, x1);
+  if (y0 > y1) std::swap(y0, y1);
+  x0 = std::max(0, x0);
+  y0 = std::max(0, y0);
+  x1 = std::min(width - 1, x1);
+  y1 = std::min(height - 1, y1);
+  for (int y = y0; y <= y1; ++y)
+    for (int x = x0; x <= x1; ++x)
+      BlendPixel(rgba, width, height, x, y, color);
+}
+
+void DrawRectOutline(std::vector<unsigned char> &rgba, int width, int height,
+                     int x0, int y0, int x1, int y1,
+                     const unsigned char color[4], int thickness) {
+  if (thickness < 1) thickness = 1;
+  if (x0 > x1) std::swap(x0, x1);
+  if (y0 > y1) std::swap(y0, y1);
+  DrawFilledRect(rgba, width, height, x0, y0, x1, y0 + thickness - 1, color);
+  DrawFilledRect(rgba, width, height, x0, y1 - thickness + 1, x1, y1, color);
+  DrawFilledRect(rgba, width, height, x0, y0, x0 + thickness - 1, y1, color);
+  DrawFilledRect(rgba, width, height, x1 - thickness + 1, y0, x1, y1, color);
+}
+
+void DrawTinyText(std::vector<unsigned char> &rgba, int width, int height,
+                  int x, int y, const std::string &text,
+                  const unsigned char color[4], int scale) {
+  if (scale < 1) scale = 1;
+  if (width <= 0 || height <= 0 || rgba.size() < (size_t)width * height * 4)
+    return;
+  int cx = x;
+  for (char c : text) {
+    const auto rows = GlyphRows(c);
+    for (int r = 0; r < 7; ++r) {
+      for (int col = 0; col < 5; ++col) {
+        if (rows[r] & (1 << (4 - col))) {
+          for (int sy = 0; sy < scale; ++sy)
+            for (int sx = 0; sx < scale; ++sx)
+              BlendPixel(rgba, width, height, cx + col * scale + sx,
+                         y + r * scale + sy, color);
+        }
+      }
+    }
+    cx += 6 * scale;
+  }
+}
+
+std::vector<unsigned char> BuildContactSheet(
+    const std::vector<std::vector<unsigned char>> &frames, int cellW, int cellH,
+    int columns, const std::vector<std::string> &labels, int &outWidth,
+    int &outHeight, int labelScale) {
+  outWidth = outHeight = 0;
+  if (frames.empty() || cellW <= 0 || cellH <= 0)
+    return {};
+  columns = std::clamp(columns, 1, (int)frames.size());
+  const int rows = ((int)frames.size() + columns - 1) / columns;
+  constexpr int kGap = 2;
+  outWidth = columns * cellW + (columns + 1) * kGap;
+  outHeight = rows * cellH + (rows + 1) * kGap;
+  std::vector<unsigned char> sheet((size_t)outWidth * outHeight * 4);
+  for (size_t p = 0; p < (size_t)outWidth * outHeight; ++p) {
+    sheet[p * 4 + 0] = 20;
+    sheet[p * 4 + 1] = 24;
+    sheet[p * 4 + 2] = 32;
+    sheet[p * 4 + 3] = 255;
+  }
+  const unsigned char badgeBg[4] = {12, 16, 24, 200};
+  const unsigned char badgeFg[4] = {245, 248, 255, 255};
+  const unsigned char border[4] = {55, 65, 85, 255};
+  const size_t rowBytes = (size_t)cellW * 4;
+  for (size_t i = 0; i < frames.size(); ++i) {
+    if (frames[i].size() < (size_t)cellW * cellH * 4)
+      continue;
+    const int col = (int)i % columns;
+    const int row = (int)i / columns;
+    const int ox = kGap + col * (cellW + kGap);
+    const int oy = kGap + row * (cellH + kGap);
+    for (int y = 0; y < cellH; ++y) {
+      std::copy_n(frames[i].data() + (size_t)y * rowBytes, rowBytes,
+                  sheet.data() + ((size_t)(oy + y) * outWidth + ox) * 4);
+    }
+    DrawRectOutline(sheet, outWidth, outHeight, ox, oy, ox + cellW - 1,
+                    oy + cellH - 1, border, 1);
+    if (i < labels.size() && !labels[i].empty()) {
+      const int s = std::max(1, labelScale);
+      const int textW = (int)labels[i].size() * 6 * s;
+      const int textH = 7 * s;
+      DrawFilledRect(sheet, outWidth, outHeight, ox + 3, oy + 3,
+                     ox + 3 + textW + 4, oy + 3 + textH + 4, badgeBg);
+      DrawTinyText(sheet, outWidth, outHeight, ox + 6, oy + 6, labels[i],
+                   badgeFg, s);
+    }
+  }
+  return sheet;
 }
 
 } // namespace ilmeee::raster

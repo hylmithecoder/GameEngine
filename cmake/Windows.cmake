@@ -19,17 +19,18 @@
 
 message(STATUS "Ilmeee: Windows build (MSYS2/MinGW) - core, tests, IlmeeePlayer, IlmeeeHub, GameEngineSDL")
 
-if(NOT MINGW)
-    message(FATAL_ERROR "The Windows build targets MSYS2 UCRT64 (MinGW GCC). "
-        "MSVC is not supported: the engine relies on GCC extensions and C++26.")
+if(MSVC)
+    message(FATAL_ERROR "MSVC is not supported: the engine targets Zig C++ (windows-gnu) or MSYS2 UCRT64 (MinGW GCC).")
 endif()
 
 set(ILMEEE_WIN_BIN_DIR .)
 set(ILMEEE_WIN_ASSET_DIR assets)
 
-# Fold the GCC runtime into every binary: fewer DLLs to ship and no clash with
-# another libstdc++-6.dll found earlier on PATH. winpthread stays a DLL.
-add_link_options(-static-libgcc -static-libstdc++)
+# Fold the GCC runtime into every binary when building with MinGW g++ (Zig
+# statically embeds libc++ on windows-gnu without GCC-only flags).
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    add_link_options(-static-libgcc -static-libstdc++)
+endif()
 # Unicode Win32 API (W functions) for any code that includes Platform.hpp.
 add_compile_definitions(UNICODE _UNICODE _WIN32_WINNT=0x0A00)
 
@@ -287,6 +288,7 @@ set(ILMEEE_EDITOR_SOURCES
     src/cpp/core_engine/SkeletalAnimation.cpp
     src/cpp/core_engine/AnimationAuthoring.cpp
     src/cpp/core_engine/AnimationTooling.cpp
+    src/cpp/core_engine/AnimationPreview.cpp
     src/cpp/core_engine/AnimationRuntime.cpp
     src/cpp/core_engine/SpringBone.cpp
     src/cpp/core_engine/AnimationController.cpp
@@ -315,6 +317,7 @@ set(ILMEEE_EDITOR_SOURCES
     src/cpp/core_engine/PMXLoader.cpp
     src/cpp/core_engine/ModelThumbnail.cpp
     src/cpp/core_engine/SoftwareRaster.cpp
+    src/cpp/core_engine/GifWriter.cpp
     src/cpp/ui/SvgIconManager.cpp
     src/cpp/core_engine/core_editor/EditorDockSpace.cpp
     src/cpp/core_engine/core_editor/EditorTheme.cpp
@@ -343,10 +346,12 @@ target_include_directories(GameEngineSDL PRIVATE
     ${JSON_DIR}
     ${STB_INCLUDE_DIRS}
 )
+string(STRIP "${CMAKE_CXX_COMPILER_ARG1}" ILMEEE_CXX_ARG_TRIMMED)
 target_compile_definitions(GameEngineSDL PRIVATE
     ILMEEE_HAS_FFMPEG
     ILMEEE_SCRIPT_INCLUDE="${CMAKE_SOURCE_DIR}/include"
-    ILMEEE_SCRIPT_COMPILER="${CMAKE_CXX_COMPILER}")
+    ILMEEE_SCRIPT_COMPILER="${CMAKE_CXX_COMPILER}"
+    ILMEEE_SCRIPT_COMPILER_ARG="${ILMEEE_CXX_ARG_TRIMMED}")
 target_link_libraries(GameEngineSDL PRIVATE
     ilmeee_net
     PkgConfig::SDL3

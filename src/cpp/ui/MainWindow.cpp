@@ -321,6 +321,7 @@ void MainWindow::OnUpdate(float deltaTime) {
                                             : ilmeee::MediaSystem::State::Playing;
     media.Update(*sceneRenderer, state, deltaTime);
   }
+  StepSpectatorCapture(std::max(0.0f, deltaTime));
 
   if (projectHandler.fileChangesDetected) {
     projectHandler.fileChangesDetected = false;
@@ -423,6 +424,7 @@ void MainWindow::OnRender(VkCommandBuffer cmd) {
 }
 
 void MainWindow::OnCleanup() {
+  CancelMcpAsyncJobs();
   animationEditor.reset(); // preview owns Vulkan resources; release before device shutdown
   ::Log("MainWindow::OnCleanup");
   if (collab) { // say goodbye to the room before the scene goes away

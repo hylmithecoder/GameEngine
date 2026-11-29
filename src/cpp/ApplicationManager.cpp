@@ -76,8 +76,9 @@ bool ApplicationManager::StartMcpServer() {
   if (mcpPort == 0) return true;
   if (!window) return false;
   mcpServer = std::make_unique<ilmeee::net::McpServer>(
-      [this](const std::string &name, const ilmeee::net::json &arguments) {
-        return window->HandleMcpTool(name, arguments);
+      [this](const std::string &name, const ilmeee::net::json &arguments,
+             ilmeee::net::McpServer::AsyncReply reply) {
+        window->HandleMcpToolAsync(name, arguments, std::move(reply));
       });
   const char *configured = std::getenv("ILMEEE_MCP_TOKEN");
   const std::string token = configured && *configured
@@ -263,6 +264,7 @@ void ApplicationManager::Shutdown() {
 
 void ApplicationManager::CleanupNetwork() {
   if (window) {
+    window->CancelMcpAsyncJobs();
     window->ipcBus = nullptr;
     window->mcpServer = nullptr;
   }

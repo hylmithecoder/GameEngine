@@ -225,6 +225,57 @@ public:
   ilmeee::net::McpServer *mcpServer = nullptr;
   ilmeee::net::json HandleMcpTool(const std::string &name,
                                   const ilmeee::net::json &arguments);
+  void HandleMcpToolAsync(const std::string &name,
+                          const ilmeee::net::json &arguments,
+                          ilmeee::net::McpServer::AsyncReply reply);
+  void StepSpectatorCapture(float deltaTime);
+  void CancelMcpAsyncJobs();
+
+  struct SpectatorCaptureJob {
+    bool active = false;
+    ilmeee::net::McpServer::AsyncReply reply;
+    std::string viewMode = "editor";
+    int targetIndex = -1;
+    glm::vec3 camPos{0.0f};
+    glm::vec3 camForward{0.0f, 0.0f, -1.0f};
+    float yaw = 0.0f;
+    float pitch = 0.0f;
+    float distance = 0.0f;
+    bool hasDistance = false;
+    float fov = 60.0f;
+    bool overlays = true;
+    bool applyBloom = false;
+    bool drawBoxes = false;
+    int width = 640;
+    int height = 360;
+    int totalFrames = 1;
+    float duration = 1.5f;
+    float fps = 6.0f;
+    std::string saveAbsPath;
+    std::string saveRelPath;
+    std::string gifAbsPath;
+    std::string gifRelPath;
+    std::string visionFormat = "sheet";
+    float elapsed = 0.0f;
+    float nextCaptureTime = 0.0f;
+    glm::vec3 lastPos{0.0f};
+    glm::vec3 lastFwd{0.0f, 0.0f, -1.0f};
+    float lastFov = 60.0f;
+    float lastYaw = 0.0f;
+    float lastPitch = 0.0f;
+    glm::mat4 lastViewProj{1.0f};
+    std::vector<std::vector<unsigned char>> frames;
+    std::vector<float> frameTimes;
+  } spectatorCapture;
+  bool PrepareSpectatorJob(const ilmeee::net::json &args,
+                           SpectatorCaptureJob &job, std::string &error);
+  bool CaptureSpectatorFrame(SpectatorCaptureJob &job, std::string &error);
+  ilmeee::net::json BuildSpectatorReport(const SpectatorCaptureJob &job);
+  ilmeee::net::json FinishSpectatorCapture(SpectatorCaptureJob &job);
+  void StartAnimationPreviewAsync(const ilmeee::net::json &args,
+                                  ilmeee::net::McpServer::AsyncReply reply);
+  std::thread mcpPreviewThread;
+  std::atomic<bool> mcpPreviewRunning{false};
   // list_components / add_component / remove_component (McpTools.cpp).
   ilmeee::net::json HandleMcpComponentTool(const std::string &name,
                                            const ilmeee::net::json &arguments);

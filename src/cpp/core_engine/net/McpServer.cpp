@@ -557,12 +557,67 @@ json ToolList() {
                     {"portable", {{"type", "boolean"}, {"description", "Bundle portable runtime libraries on Linux"}}},
                     {"includeUnusedAssets", {{"type", "boolean"}, {"description", "Package all project assets even if not referenced by scenes"}}},
                     {"androidMaxVideoHeight", {{"type", "integer"}, {"enum", {0, 720, 1080}}, {"description", "Max local video height on Android (0 = original); internet stream URLs are never transcoded"}}}}));
+  add("spectate_world",
+      "Render a live visual snapshot (PNG, or multi-frame contact-sheet PNG + GIF when frames > 1) of the 3D world from the editor camera, game camera, a target object orbit, scene overview, or a custom spectator pose, and return visible/offscreen GameObject bounds plus live runtime states (animation, locomotion, physics, movement, dialog, audio/video, scripts, Canvas UI). Works in both Stopped and Play mode.",
+      ObjectSchema(
+          {{"view", {{"type", "string"}, {"enum", {"editor", "game", "target", "overview", "custom"}},
+                     {"description", "Camera mode (defaults to \"target\" if target is given, \"custom\" if position is given, else \"editor\")"}}},
+           {"target", index},
+           {"position", vec3},
+           {"lookAt", vec3},
+           {"yaw", {{"type", "number"}, {"minimum", -360}, {"maximum", 360}}},
+           {"pitch", {{"type", "number"}, {"minimum", -89}, {"maximum", 89}}},
+           {"distance", {{"type", "number"}, {"minimum", 0.05}, {"maximum", 500}}},
+           {"fov", {{"type", "number"}, {"minimum", 10}, {"maximum", 150}}},
+           {"width", {{"type", "integer"}, {"minimum", 128}, {"maximum", 1280}}},
+           {"height", {{"type", "integer"}, {"minimum", 128}, {"maximum", 720}}},
+           {"overlays", {{"type", "boolean"}, {"description", "Show editor grid, sun, light/camera/audio markers and collider wireframes"}}},
+           {"bloom", {{"type", "boolean"}, {"description", "Override bloom post-processing"}}},
+           {"drawBoxes", {{"type", "boolean"}, {"description", "Draw 2D bounding boxes and object indices onto the rendered image (default false)"}}},
+           {"applyToEditorCamera", {{"type", "boolean"}, {"description", "Also move the editor Scene camera to this spectator pose (default false)"}}},
+           {"savePath", {{"type", "string"}, {"minLength", 1}, {"description", "Optional project-relative .png path to save the still/contact-sheet image"}}},
+           {"frames", {{"type", "integer"}, {"minimum", 1}, {"maximum", 16}, {"description", "1 = immediate still PNG (default); 2..16 = capture live frames over duration seconds into a contact-sheet PNG + animated GIF"}}},
+           {"duration", {{"type", "number"}, {"minimum", 0.2}, {"maximum", 6.0}, {"description", "Live capture duration in seconds when frames > 1 (default 1.5)"}}},
+           {"fps", {{"type", "number"}, {"minimum", 4}, {"maximum", 15}, {"description", "GIF playback frame rate when frames > 1"}}},
+           {"gifPath", {{"type", "string"}, {"minLength", 1}, {"description", "Optional project-relative .gif path when frames > 1"}}},
+           {"visionFormat", {{"type", "string"}, {"enum", {"sheet", "gif", "both"}},
+                             {"description", "Multi-frame MCP image attachment: \"sheet\" (default PNG contact-sheet, compatible with all vision clients; GIF still written to gifPath), \"gif\", or \"both\""}}}}));
+  add("preview_animation",
+      "Render an offline visual preview (timestamped contact-sheet PNG + animated GIF) of a 3D PMX skeletal animation (.ilmeeeanim, .vmd, or .ilmeeecontroller) with optional 60 Hz spring bone physics so AI agents can visually inspect 3D motion without entering Play mode.",
+      ObjectSchema(
+          {{"index", index},
+           {"path", {{"type", "string"}, {"minLength", 1}, {"description", "Optional project-relative .ilmeeeanim, .vmd, or .ilmeeecontroller (defaults to the object's assigned clip/controller)"}}},
+           {"model", {{"type", "string"}, {"minLength", 1}, {"description", "Optional project-relative .pmx model path when index is omitted"}}},
+           {"controllerState", {{"type", "string"}, {"enum", {"idle", "walk", "run"}},
+                                {"description", "State to preview when inspecting a .ilmeeecontroller"}}},
+           {"moveSpeed", {{"type", "number"}, {"minimum", 0}, {"maximum", 100}, {"description", "Simulated horizontal speed for .ilmeeecontroller preview"}}},
+           {"start", {{"type", "number"}, {"minimum", 0}, {"maximum", 3600}}},
+           {"duration", {{"type", "number"}, {"minimum", 0.1}, {"maximum", 12}}},
+           {"fps", {{"type", "number"}, {"minimum", 4}, {"maximum", 30}}},
+           {"size", {{"type", "integer"}, {"minimum", 64}, {"maximum", 512}}},
+           {"yaw", {{"type", "number"}, {"minimum", -360}, {"maximum", 360}}},
+           {"pitch", {{"type", "number"}, {"minimum", -80}, {"maximum", 80}}},
+           {"physics", {{"type", "boolean"}, {"description", "Simulate spring bones at 60 Hz when available (default true)"}}},
+           {"sheetFrames", {{"type", "integer"}, {"minimum", 1}, {"maximum", 16}}},
+           {"sheetColumns", {{"type", "integer"}, {"minimum", 1}, {"maximum", 8}}},
+           {"gifPath", {{"type", "string"}, {"minLength", 1}, {"description", "Optional project-relative .gif output path (defaults under .ilmeee/previews/)"}}},
+           {"visionFormat", {{"type", "string"}, {"enum", {"sheet", "gif", "both"}},
+                             {"description", "MCP image attachment: \"sheet\" (default timestamped contact-sheet PNG, compatible with all vision clients; GIF still written to gifPath), \"gif\", or \"both\""}}}}));
   return tools;
 }
 
 } // namespace
 
-McpServer::McpServer(ToolHandler handler) : handler_(std::move(handler)) {}
+McpServer::McpServer(ToolHandler handler)
+    : handler_([h = std::move(handler)](const std::string &name,
+                                        const json &args,
+                                        AsyncReply reply) {
+        reply(h(name, args));
+      }) {}
+
+McpServer::McpServer(AsyncToolHandler handler)
+    : handler_(std::move(handler)) {}
+
 McpServer::~McpServer() { Stop(); }
 
 bool McpServer::Start(int port, std::string token, std::string &error,
@@ -716,7 +771,9 @@ bool McpServer::Start(int port, std::string token, std::string &error,
             return Response(503);
           queue_.push_back(pending);
         }
-        const int waitSec = (name == "download_asset") ? 120 : 8;
+        const int waitSec = (name == "download_asset") ? 120
+                          : (name == "spectate_world" || name == "preview_animation") ? 60
+                          : 8;
         if (future.wait_for(std::chrono::seconds(waitSec)) !=
             std::future_status::ready) {
           pending->cancelled = true;
@@ -725,9 +782,22 @@ bool McpServer::Start(int port, std::string token, std::string &error,
         }
         json value = future.get();
         const bool failed = value.contains("error");
-        result = {{"content",
-                   json::array({{{"type", "text"}, {"text", value.dump()}}})},
-                  {"isError", failed}};
+        json mcpImages = json::array();
+        if (!failed && value.contains("_mcpImages") &&
+            value["_mcpImages"].is_array()) {
+          mcpImages = std::move(value["_mcpImages"]);
+          value.erase("_mcpImages");
+        }
+        json content = json::array({{{"type", "text"}, {"text", value.dump()}}});
+        for (const auto &img : mcpImages) {
+          if (img.is_object() && img.contains("data") && img.contains("mimeType") &&
+              img["data"].is_string() && img["mimeType"].is_string()) {
+            content.push_back({{"type", "image"},
+                               {"data", img["data"]},
+                               {"mimeType", img["mimeType"]}});
+          }
+        }
+        result = {{"content", std::move(content)}, {"isError", failed}};
         if (!failed)
           result["structuredContent"] = std::move(value);
       } else {
@@ -756,12 +826,17 @@ bool McpServer::Start(int port, std::string token, std::string &error,
 void McpServer::Stop() {
   stopping_ = true;
   std::deque<std::shared_ptr<Pending>> pending;
+  std::deque<std::weak_ptr<Pending>> inflight;
   {
     std::lock_guard lock(mutex_);
     pending.swap(queue_);
+    inflight.swap(inflight_);
   }
   for (auto &item : pending)
-    item->reply.set_value({{"error", "Editor shutting down"}});
+    item->Resolve({{"error", "Editor shutting down"}});
+  for (auto &weak : inflight)
+    if (auto item = weak.lock())
+      item->Resolve({{"error", "Editor shutting down"}});
   if (server_) {
     server_->stop();
     server_.reset();
@@ -773,21 +848,25 @@ void McpServer::Poll() {
     std::shared_ptr<Pending> item;
     {
       std::lock_guard lock(mutex_);
+      while (!inflight_.empty() && inflight_.front().expired())
+        inflight_.pop_front();
       if (queue_.empty())
         break;
       item = queue_.front();
       queue_.pop_front();
+      inflight_.push_back(item);
     }
     if (item->cancelled) {
-      item->reply.set_value({{"error", "Request timed out"}});
+      item->Resolve({{"error", "Request timed out"}});
       continue;
     }
     try {
-      item->reply.set_value(handler_(item->name, item->arguments));
+      handler_(item->name, item->arguments,
+               [item](json reply) { item->Resolve(std::move(reply)); });
     } catch (const std::exception &e) {
-      item->reply.set_value({{"error", e.what()}});
+      item->Resolve({{"error", e.what()}});
     } catch (...) {
-      item->reply.set_value({{"error", "Unknown editor error"}});
+      item->Resolve({{"error", "Unknown editor error"}});
     }
   }
 }

@@ -96,9 +96,9 @@ fs::path EmbeddedCacheDir(const std::string &path) {
     }
   };
   mix(abs.generic_string());
-  mix(std::to_string(fs::file_size(abs, ec)));
-  mix(std::to_string(
-      fs::last_write_time(abs, ec).time_since_epoch().count()));
+  mix(std::to_string(static_cast<unsigned long long>(fs::file_size(abs, ec))));
+  mix(std::to_string(static_cast<long long>(
+      fs::last_write_time(abs, ec).time_since_epoch().count())));
   char hex[17];
   std::snprintf(hex, sizeof hex, "%016llx", (unsigned long long)h);
   return ilmeee::UserDataRoot() / "cache" / "gltf" / hex;

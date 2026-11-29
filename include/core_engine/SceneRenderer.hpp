@@ -142,6 +142,17 @@ private:
   int previewHeight = 270;
   bool previewReady = false;
 
+  // On-demand offscreen target for MCP World Spectator vision so captures
+  // never disturb the Scene or Game viewport targets.
+  Offscreen spectator;
+  int spectatorWidth = 0;
+  int spectatorHeight = 0;
+  bool CreateOffscreenTarget(Offscreen &target, int w, int h, bool transferSrc,
+                             bool registerImGui);
+  void DestroyOffscreenTarget(Offscreen &target);
+  bool ReadbackOffscreenImage(VkImage image, int w, int h,
+                              std::vector<uint8_t> &rgba, bool flipY);
+
   // Pipelines
   VkPipeline spritePipeline = VK_NULL_HANDLE;
   VkPipelineLayout spritePipelineLayout = VK_NULL_HANDLE;
@@ -480,10 +491,6 @@ private:
   ilmeee::BloomPass bloomPass;
   bool bloomInitTried = false;
   void EnsureBloomPass();
-  // Compute the player camera's view/proj for the given aspect ratio.
-  // Returns false if there is no camera object in the scene.
-  bool ComputePlayerCameraMatrices(float aspect, glm::mat4 &view,
-                                   glm::mat4 &proj) const;
 
 public:
   // Load an OBJ file into the 3D mesh list. Returns true on success.
@@ -659,6 +666,10 @@ public:
   // World pose of the game camera (the audio listener). False without one.
   bool GetPlayerCameraPose(glm::vec3 &position, glm::vec3 &right,
                            glm::vec3 &forward) const;
+  // Compute the player camera's view/proj for the given aspect ratio.
+  // Returns false if there is no camera object in the scene.
+  bool ComputePlayerCameraMatrices(float aspect, glm::mat4 &view,
+                                   glm::mat4 &proj) const;
 
   // Streaming RGBA8 textures (video frames), bindable on meshes. Ids stay
   // valid until destroyed. Update copies into a staging buffer; the GPU
@@ -679,6 +690,11 @@ public:
   // row first. For screenshots and automated checks; stalls the GPU.
   bool ReadbackViewport(std::vector<uint8_t> &rgba, int &outWidth,
                         int &outHeight);
+  // Render the 3D world from an arbitrary spectator camera into a dedicated
+  // offscreen target and read back top-row-first RGBA8 pixels.
+  bool RenderSpectatorView(const glm::mat4 &view, const glm::mat4 &proj, int w,
+                           int h, bool editorOverlays, bool applyBloom,
+                           std::vector<uint8_t> &outRgba);
   int GetPreviewWidth() const { return previewWidth; }
   int GetPreviewHeight() const { return previewHeight; }
   // Translate the i-th mesh in the camera's screen plane by (dxPx, dyPx)

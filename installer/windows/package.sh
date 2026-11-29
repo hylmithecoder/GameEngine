@@ -75,6 +75,14 @@ done < <(find "$STAGE" -maxdepth 1 \( -iname '*.exe' -o -iname '*.dll' \) -print
 
 cp "$ROOT/assets/icons/app_icon.ico" "$STAGE/IlmeeeEngine.ico"
 
+# Optional built-in Zig script compiler (<prefix>/toolchain/zig/zig.exe),
+# installed alongside the editor by IlmeeeEngine.iss (recursesubdirs).
+if [ -n "${ILMEEE_BUNDLE_ZIG:-}" ] && [ -f "$ILMEEE_BUNDLE_ZIG/zig.exe" ]; then
+    echo "Bundling built-in Zig compiler ($ILMEEE_BUNDLE_ZIG)"
+    mkdir -p "$STAGE/toolchain/zig"
+    cp -a "$ILMEEE_BUNDLE_ZIG/." "$STAGE/toolchain/zig/"
+fi
+
 # MSYS2's OpenSSL looks for trusted CAs inside the MSYS2 tree, which users
 # don't have; ilmeee::net::ResolveCaFile picks up cacert.pem next to the exe
 # (wss:// collab, the Hub's workspace list).

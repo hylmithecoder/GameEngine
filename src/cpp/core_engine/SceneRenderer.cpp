@@ -46,6 +46,7 @@ SceneRenderer::~SceneRenderer() {
     if (dynamicSampler != VK_NULL_HANDLE)
       vkDestroySampler(device, dynamicSampler, nullptr);
     bloomPass.Destroy();
+    DestroyOffscreenTarget(spectator);
     DestroyOffscreenResources();
 
     // Destroy pipelines
@@ -153,6 +154,7 @@ void SceneRenderer::SetVulkanContext(VkDevice device,
         VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)) {
     offscreen.depthFormat = VK_FORMAT_D16_UNORM;
     preview.depthFormat = VK_FORMAT_D16_UNORM;
+    spectator.depthFormat = VK_FORMAT_D16_UNORM;
     cout << "[SceneRenderer] D32_SFLOAT unsupported, using D16_UNORM" << endl;
   }
 
@@ -250,61 +252,55 @@ void SceneRenderer::SetViewportSize(int newWidth, int newHeight) {
   }
 }
 
-void SceneRenderer::CreateOffscreenResources() {
-  // 1. Create Image
+bool SceneRenderer::CreateOffscreenTarget(Offscreen &target, int w, int h,
+                                          bool transferSrc,
+                                          bool registerImGui) {
+  if (device == VK_NULL_HANDLE || w <= 0 || h <= 0)
+    return false;
+  const uint32_t W = (uint32_t)w, H = (uint32_t)h;
+
   VkImageCreateInfo imageInfo{};
   imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
   imageInfo.imageType = VK_IMAGE_TYPE_2D;
-  imageInfo.format = offscreen.format;
-  imageInfo.extent.width = width;
-  imageInfo.extent.height = height;
-  imageInfo.extent.depth = 1;
+  imageInfo.format = target.format;
+  imageInfo.extent = {W, H, 1};
   imageInfo.mipLevels = 1;
   imageInfo.arrayLayers = 1;
   imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
   imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
-  // TRANSFER_SRC: ReadbackViewport copies this image back to the CPU.
-  imageInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-                    VK_IMAGE_USAGE_SAMPLED_BIT |
-                    VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+  imageInfo.usage =
+      VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+  if (transferSrc)
+    imageInfo.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+  if (vkCreateImage(device, &imageInfo, nullptr, &target.image) != VK_SUCCESS)
+    return false;
 
-  if (vkCreateImage(device, &imageInfo, nullptr, &offscreen.image) !=
-      VK_SUCCESS) {
-    throw runtime_error("Failed to create offscreen image!");
-  }
-
-  // 2. Memory Requirements & Allocation
   VkMemoryRequirements memReqs;
-  vkGetImageMemoryRequirements(device, offscreen.image, &memReqs);
-
+  vkGetImageMemoryRequirements(device, target.image, &memReqs);
   VkMemoryAllocateInfo allocInfo{};
   allocInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
   allocInfo.allocationSize = memReqs.size;
   allocInfo.memoryTypeIndex = findMemoryType(
       memReqs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-
-  if (vkAllocateMemory(device, &allocInfo, nullptr, &offscreen.memory) !=
+  if (vkAllocateMemory(device, &allocInfo, nullptr, &target.memory) !=
       VK_SUCCESS) {
-    throw runtime_error("Failed to allocate offscreen image memory!");
+    DestroyOffscreenTarget(target);
+    return false;
   }
-  vkBindImageMemory(device, offscreen.image, offscreen.memory, 0);
+  vkBindImageMemory(device, target.image, target.memory, 0);
 
-  // 3. Create ImageView
   VkImageViewCreateInfo viewInfo{};
   viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-  viewInfo.image = offscreen.image;
+  viewInfo.image = target.image;
   viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
-  viewInfo.format = offscreen.format;
-  viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-  viewInfo.subresourceRange.levelCount = 1;
-  viewInfo.subresourceRange.layerCount = 1;
-
-  if (vkCreateImageView(device, &viewInfo, nullptr, &offscreen.view) !=
+  viewInfo.format = target.format;
+  viewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  if (vkCreateImageView(device, &viewInfo, nullptr, &target.view) !=
       VK_SUCCESS) {
-    throw runtime_error("Failed to create offscreen image view!");
+    DestroyOffscreenTarget(target);
+    return false;
   }
 
-  // 4. Create Sampler
   VkSamplerCreateInfo samplerInfo{};
   samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
   samplerInfo.magFilter = VK_FILTER_LINEAR;
@@ -314,60 +310,56 @@ void SceneRenderer::CreateOffscreenResources() {
   samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
   samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
   samplerInfo.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
-  if (vkCreateSampler(device, &samplerInfo, nullptr, &offscreen.sampler) !=
+  if (vkCreateSampler(device, &samplerInfo, nullptr, &target.sampler) !=
       VK_SUCCESS) {
-    throw runtime_error("Failed to create offscreen sampler!");
+    DestroyOffscreenTarget(target);
+    return false;
   }
 
-  // 4b. Create Depth Image + view (needed for 3D rendering; 2D paths
-  // simply leave depth test disabled so the new attachment is harmless
-  // for them).
   VkImageCreateInfo depthImageInfo{};
   depthImageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
   depthImageInfo.imageType = VK_IMAGE_TYPE_2D;
-  depthImageInfo.format = offscreen.depthFormat;
-  depthImageInfo.extent.width = width;
-  depthImageInfo.extent.height = height;
-  depthImageInfo.extent.depth = 1;
+  depthImageInfo.format = target.depthFormat;
+  depthImageInfo.extent = {W, H, 1};
   depthImageInfo.mipLevels = 1;
   depthImageInfo.arrayLayers = 1;
   depthImageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
   depthImageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
   depthImageInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
   depthImageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-  if (vkCreateImage(device, &depthImageInfo, nullptr, &offscreen.depthImage) !=
+  if (vkCreateImage(device, &depthImageInfo, nullptr, &target.depthImage) !=
       VK_SUCCESS) {
-    throw runtime_error("Failed to create offscreen depth image!");
+    DestroyOffscreenTarget(target);
+    return false;
   }
   VkMemoryRequirements depthMemReqs;
-  vkGetImageMemoryRequirements(device, offscreen.depthImage, &depthMemReqs);
+  vkGetImageMemoryRequirements(device, target.depthImage, &depthMemReqs);
   VkMemoryAllocateInfo depthAllocInfo{};
   depthAllocInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
   depthAllocInfo.allocationSize = depthMemReqs.size;
   depthAllocInfo.memoryTypeIndex = findMemoryType(
       depthMemReqs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-  if (vkAllocateMemory(device, &depthAllocInfo, nullptr,
-                       &offscreen.depthMemory) != VK_SUCCESS) {
-    throw runtime_error("Failed to allocate offscreen depth memory!");
+  if (vkAllocateMemory(device, &depthAllocInfo, nullptr, &target.depthMemory) !=
+      VK_SUCCESS) {
+    DestroyOffscreenTarget(target);
+    return false;
   }
-  vkBindImageMemory(device, offscreen.depthImage, offscreen.depthMemory, 0);
+  vkBindImageMemory(device, target.depthImage, target.depthMemory, 0);
 
   VkImageViewCreateInfo depthViewInfo{};
   depthViewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-  depthViewInfo.image = offscreen.depthImage;
+  depthViewInfo.image = target.depthImage;
   depthViewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
-  depthViewInfo.format = offscreen.depthFormat;
-  depthViewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
-  depthViewInfo.subresourceRange.levelCount = 1;
-  depthViewInfo.subresourceRange.layerCount = 1;
-  if (vkCreateImageView(device, &depthViewInfo, nullptr,
-                        &offscreen.depthView) != VK_SUCCESS) {
-    throw runtime_error("Failed to create offscreen depth view!");
+  depthViewInfo.format = target.depthFormat;
+  depthViewInfo.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+  if (vkCreateImageView(device, &depthViewInfo, nullptr, &target.depthView) !=
+      VK_SUCCESS) {
+    DestroyOffscreenTarget(target);
+    return false;
   }
 
-  // 5. Create Render Pass
   VkAttachmentDescription attachments[2]{};
-  attachments[0].format = offscreen.format;
+  attachments[0].format = target.format;
   attachments[0].samples = VK_SAMPLE_COUNT_1_BIT;
   attachments[0].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
   attachments[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -376,7 +368,7 @@ void SceneRenderer::CreateOffscreenResources() {
   attachments[0].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
   attachments[0].finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
-  attachments[1].format = offscreen.depthFormat;
+  attachments[1].format = target.depthFormat;
   attachments[1].samples = VK_SAMPLE_COUNT_1_BIT;
   attachments[1].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
   attachments[1].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
@@ -385,13 +377,10 @@ void SceneRenderer::CreateOffscreenResources() {
   attachments[1].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
   attachments[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
 
-  VkAttachmentReference colorAttachmentRef{};
-  colorAttachmentRef.attachment = 0;
-  colorAttachmentRef.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-
-  VkAttachmentReference depthAttachmentRef{};
-  depthAttachmentRef.attachment = 1;
-  depthAttachmentRef.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+  VkAttachmentReference colorAttachmentRef{
+      0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+  VkAttachmentReference depthAttachmentRef{
+      1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
 
   VkSubpassDescription subpass{};
   subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
@@ -399,9 +388,6 @@ void SceneRenderer::CreateOffscreenResources() {
   subpass.pColorAttachments = &colorAttachmentRef;
   subpass.pDepthStencilAttachment = &depthAttachmentRef;
 
-  // Explicit dependencies: with async submits the previous frame may still
-  // be sampling this image (UI pass) or writing depth when the next scene
-  // pass starts, and the UI pass must see the finished colour.
   const VkSubpassDependency deps[2] = {
       {VK_SUBPASS_EXTERNAL, 0,
        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
@@ -429,65 +415,79 @@ void SceneRenderer::CreateOffscreenResources() {
   renderPassInfo.pSubpasses = &subpass;
   renderPassInfo.dependencyCount = 2;
   renderPassInfo.pDependencies = deps;
-
-  if (vkCreateRenderPass(device, &renderPassInfo, nullptr,
-                         &offscreen.renderPass) != VK_SUCCESS) {
-    throw runtime_error("Failed to create offscreen render pass!");
+  if (vkCreateRenderPass(device, &renderPassInfo, nullptr, &target.renderPass) !=
+      VK_SUCCESS) {
+    DestroyOffscreenTarget(target);
+    return false;
   }
 
-  // 6. Create Framebuffer
-  VkImageView fbAttachments[2] = {offscreen.view, offscreen.depthView};
+  VkImageView fbAttachments[2] = {target.view, target.depthView};
   VkFramebufferCreateInfo framebufferInfo{};
   framebufferInfo.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
-  framebufferInfo.renderPass = offscreen.renderPass;
+  framebufferInfo.renderPass = target.renderPass;
   framebufferInfo.attachmentCount = 2;
   framebufferInfo.pAttachments = fbAttachments;
-  framebufferInfo.width = width;
-  framebufferInfo.height = height;
+  framebufferInfo.width = W;
+  framebufferInfo.height = H;
   framebufferInfo.layers = 1;
-
   if (vkCreateFramebuffer(device, &framebufferInfo, nullptr,
-                          &offscreen.framebuffer) != VK_SUCCESS) {
-    throw runtime_error("Failed to create offscreen framebuffer!");
+                          &target.framebuffer) != VK_SUCCESS) {
+    DestroyOffscreenTarget(target);
+    return false;
   }
 
-  // 7. Descriptor Set for ImGui
-  offscreen.descriptorSet =
-      ImGui_ImplVulkan_AddTexture(offscreen.sampler, offscreen.view,
-                                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+  if (registerImGui) {
+    target.descriptorSet = ImGui_ImplVulkan_AddTexture(
+        target.sampler, target.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+  }
+  return true;
+}
+
+void SceneRenderer::DestroyOffscreenTarget(Offscreen &target) {
+  if (device == VK_NULL_HANDLE)
+    return;
+  if (target.view != VK_NULL_HANDLE)
+    bloomPass.Release(target.view);
+  if (target.framebuffer != VK_NULL_HANDLE)
+    vkDestroyFramebuffer(device, target.framebuffer, nullptr);
+  if (target.renderPass != VK_NULL_HANDLE)
+    vkDestroyRenderPass(device, target.renderPass, nullptr);
+  if (target.sampler != VK_NULL_HANDLE)
+    vkDestroySampler(device, target.sampler, nullptr);
+  if (target.view != VK_NULL_HANDLE)
+    vkDestroyImageView(device, target.view, nullptr);
+  if (target.image != VK_NULL_HANDLE)
+    vkDestroyImage(device, target.image, nullptr);
+  if (target.memory != VK_NULL_HANDLE)
+    vkFreeMemory(device, target.memory, nullptr);
+  if (target.depthView != VK_NULL_HANDLE)
+    vkDestroyImageView(device, target.depthView, nullptr);
+  if (target.depthImage != VK_NULL_HANDLE)
+    vkDestroyImage(device, target.depthImage, nullptr);
+  if (target.depthMemory != VK_NULL_HANDLE)
+    vkFreeMemory(device, target.depthMemory, nullptr);
+
+  target.framebuffer = VK_NULL_HANDLE;
+  target.renderPass = VK_NULL_HANDLE;
+  target.sampler = VK_NULL_HANDLE;
+  target.view = VK_NULL_HANDLE;
+  target.image = VK_NULL_HANDLE;
+  target.memory = VK_NULL_HANDLE;
+  target.depthView = VK_NULL_HANDLE;
+  target.depthImage = VK_NULL_HANDLE;
+  target.depthMemory = VK_NULL_HANDLE;
+  target.descriptorSet = VK_NULL_HANDLE;
+}
+
+void SceneRenderer::CreateOffscreenResources() {
+  if (!CreateOffscreenTarget(offscreen, width, height, /*transferSrc=*/true,
+                             /*registerImGui=*/true)) {
+    throw runtime_error("Failed to create offscreen target!");
+  }
 }
 
 void SceneRenderer::DestroyOffscreenResources() {
-  bloomPass.Release(offscreen.view); // its chain samples/writes this view
-  if (offscreen.framebuffer != VK_NULL_HANDLE)
-    vkDestroyFramebuffer(device, offscreen.framebuffer, nullptr);
-  if (offscreen.renderPass != VK_NULL_HANDLE)
-    vkDestroyRenderPass(device, offscreen.renderPass, nullptr);
-  if (offscreen.sampler != VK_NULL_HANDLE)
-    vkDestroySampler(device, offscreen.sampler, nullptr);
-  if (offscreen.view != VK_NULL_HANDLE)
-    vkDestroyImageView(device, offscreen.view, nullptr);
-  if (offscreen.image != VK_NULL_HANDLE)
-    vkDestroyImage(device, offscreen.image, nullptr);
-  if (offscreen.memory != VK_NULL_HANDLE)
-    vkFreeMemory(device, offscreen.memory, nullptr);
-  if (offscreen.depthView != VK_NULL_HANDLE)
-    vkDestroyImageView(device, offscreen.depthView, nullptr);
-  if (offscreen.depthImage != VK_NULL_HANDLE)
-    vkDestroyImage(device, offscreen.depthImage, nullptr);
-  if (offscreen.depthMemory != VK_NULL_HANDLE)
-    vkFreeMemory(device, offscreen.depthMemory, nullptr);
-
-  offscreen.framebuffer = VK_NULL_HANDLE;
-  offscreen.renderPass = VK_NULL_HANDLE;
-  offscreen.sampler = VK_NULL_HANDLE;
-  offscreen.view = VK_NULL_HANDLE;
-  offscreen.image = VK_NULL_HANDLE;
-  offscreen.memory = VK_NULL_HANDLE;
-  offscreen.depthView = VK_NULL_HANDLE;
-  offscreen.depthImage = VK_NULL_HANDLE;
-  offscreen.depthMemory = VK_NULL_HANDLE;
-  offscreen.descriptorSet = VK_NULL_HANDLE;
+  DestroyOffscreenTarget(offscreen);
 }
 
 uint32_t SceneRenderer::findMemoryType(uint32_t typeFilter,
@@ -4416,13 +4416,13 @@ bool SceneRenderer::RenderGameView() {
   return true;
 }
 
-bool SceneRenderer::ReadbackViewport(std::vector<uint8_t> &rgba,
-                                     int &outWidth, int &outHeight) {
-  if (device == VK_NULL_HANDLE || offscreen.image == VK_NULL_HANDLE ||
-      width <= 0 || height <= 0)
+bool SceneRenderer::ReadbackOffscreenImage(VkImage image, int w, int h,
+                                           std::vector<uint8_t> &rgba,
+                                           bool flipY) {
+  if (device == VK_NULL_HANDLE || image == VK_NULL_HANDLE || w <= 0 || h <= 0)
     return false;
   WaitOffscreenWork();
-  const VkDeviceSize size = (VkDeviceSize)width * (VkDeviceSize)height * 4;
+  const VkDeviceSize size = (VkDeviceSize)w * (VkDeviceSize)h * 4;
 
   VkBuffer buffer = VK_NULL_HANDLE;
   VkDeviceMemory memory = VK_NULL_HANDLE;
@@ -4469,7 +4469,7 @@ bool SceneRenderer::ReadbackViewport(std::vector<uint8_t> &rgba,
   toSrc.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
   toSrc.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
   toSrc.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-  toSrc.image = offscreen.image;
+  toSrc.image = image;
   toSrc.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
   vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                        VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
@@ -4477,10 +4477,9 @@ bool SceneRenderer::ReadbackViewport(std::vector<uint8_t> &rgba,
 
   VkBufferImageCopy region{};
   region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-  region.imageExtent = {(uint32_t)width, (uint32_t)height, 1};
-  vkCmdCopyImageToBuffer(cmd, offscreen.image,
-                         VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1,
-                         &region);
+  region.imageExtent = {(uint32_t)w, (uint32_t)h, 1};
+  vkCmdCopyImageToBuffer(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                         buffer, 1, &region);
 
   VkImageMemoryBarrier back = toSrc;
   back.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
@@ -4502,13 +4501,57 @@ bool SceneRenderer::ReadbackViewport(std::vector<uint8_t> &rgba,
 
   void *mapped = nullptr;
   vkMapMemory(device, memory, 0, size, 0, &mapped);
-  rgba.assign((const uint8_t *)mapped, (const uint8_t *)mapped + size);
+  const uint8_t *src = static_cast<const uint8_t *>(mapped);
+  if (!flipY) {
+    rgba.assign(src, src + size);
+  } else {
+    rgba.resize((size_t)size);
+    const size_t row = (size_t)w * 4;
+    for (int y = 0; y < h; ++y)
+      std::copy_n(src + (size_t)(h - 1 - y) * row, row,
+                  rgba.data() + (size_t)y * row);
+  }
   vkUnmapMemory(device, memory);
   vkDestroyBuffer(device, buffer, nullptr);
   vkFreeMemory(device, memory, nullptr);
+  return true;
+}
+
+bool SceneRenderer::ReadbackViewport(std::vector<uint8_t> &rgba,
+                                     int &outWidth, int &outHeight) {
+  if (!ReadbackOffscreenImage(offscreen.image, width, height, rgba,
+                              /*flipY=*/false))
+    return false;
   outWidth = width;
   outHeight = height;
   return true;
+}
+
+bool SceneRenderer::RenderSpectatorView(const glm::mat4 &view,
+                                        const glm::mat4 &proj, int w, int h,
+                                        bool editorOverlays, bool applyBloom,
+                                        std::vector<uint8_t> &outRgba) {
+  if (device == VK_NULL_HANDLE || w <= 0 || h <= 0)
+    return false;
+  WaitOffscreenWork();
+  if (spectator.framebuffer == VK_NULL_HANDLE || spectatorWidth != w ||
+      spectatorHeight != h) {
+    DestroyOffscreenTarget(spectator);
+    if (!CreateOffscreenTarget(spectator, w, h, /*transferSrc=*/true,
+                               /*registerImGui=*/false)) {
+      spectatorWidth = spectatorHeight = 0;
+      return false;
+    }
+    spectatorWidth = w;
+    spectatorHeight = h;
+  }
+  const WorldView mode = editorOverlays ? WorldView::Editor : WorldView::Game;
+  SubmitOffscreenPass(
+      spectator, w, h,
+      [&](VkCommandBuffer cmd) { RecordWorld(cmd, view, proj, mode); },
+      applyBloom);
+  return ReadbackOffscreenImage(spectator.image, w, h, outRgba,
+                                /*flipY=*/true);
 }
 
 // ---------------------------------------------------------------------------
@@ -4518,197 +4561,15 @@ bool SceneRenderer::ReadbackViewport(std::vector<uint8_t> &rgba,
 void SceneRenderer::CreatePreviewResources() {
   if (device == VK_NULL_HANDLE)
     return;
-  const uint32_t W = (uint32_t)previewWidth, H = (uint32_t)previewHeight;
-
-  VkImageCreateInfo imageInfo{};
-  imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-  imageInfo.imageType = VK_IMAGE_TYPE_2D;
-  imageInfo.format = preview.format;
-  imageInfo.extent = {W, H, 1};
-  imageInfo.mipLevels = 1;
-  imageInfo.arrayLayers = 1;
-  imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
-  imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
-  imageInfo.usage =
-      VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-  if (vkCreateImage(device, &imageInfo, nullptr, &preview.image) != VK_SUCCESS)
-    throw std::runtime_error("Failed to create preview image!");
-  VkMemoryRequirements mr;
-  vkGetImageMemoryRequirements(device, preview.image, &mr);
-  VkMemoryAllocateInfo ai{};
-  ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-  ai.allocationSize = mr.size;
-  ai.memoryTypeIndex =
-      findMemoryType(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-  if (vkAllocateMemory(device, &ai, nullptr, &preview.memory) != VK_SUCCESS)
-    throw std::runtime_error("Failed to allocate preview memory!");
-  vkBindImageMemory(device, preview.image, preview.memory, 0);
-
-  VkImageViewCreateInfo viewInfo{};
-  viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-  viewInfo.image = preview.image;
-  viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
-  viewInfo.format = preview.format;
-  viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-  viewInfo.subresourceRange.levelCount = 1;
-  viewInfo.subresourceRange.layerCount = 1;
-  if (vkCreateImageView(device, &viewInfo, nullptr, &preview.view) !=
-      VK_SUCCESS)
-    throw std::runtime_error("Failed to create preview view!");
-
-  VkSamplerCreateInfo samplerInfo{};
-  samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
-  samplerInfo.magFilter = VK_FILTER_LINEAR;
-  samplerInfo.minFilter = VK_FILTER_LINEAR;
-  samplerInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
-  samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-  samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-  samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-  samplerInfo.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
-  if (vkCreateSampler(device, &samplerInfo, nullptr, &preview.sampler) !=
-      VK_SUCCESS)
-    throw std::runtime_error("Failed to create preview sampler!");
-
-  // Depth
-  VkImageCreateInfo depthInfo{};
-  depthInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-  depthInfo.imageType = VK_IMAGE_TYPE_2D;
-  depthInfo.format = preview.depthFormat;
-  depthInfo.extent = {W, H, 1};
-  depthInfo.mipLevels = 1;
-  depthInfo.arrayLayers = 1;
-  depthInfo.samples = VK_SAMPLE_COUNT_1_BIT;
-  depthInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
-  depthInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
-  if (vkCreateImage(device, &depthInfo, nullptr, &preview.depthImage) !=
-      VK_SUCCESS)
-    throw std::runtime_error("Failed to create preview depth image!");
-  VkMemoryRequirements dmr;
-  vkGetImageMemoryRequirements(device, preview.depthImage, &dmr);
-  VkMemoryAllocateInfo dai{};
-  dai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-  dai.allocationSize = dmr.size;
-  dai.memoryTypeIndex =
-      findMemoryType(dmr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-  if (vkAllocateMemory(device, &dai, nullptr, &preview.depthMemory) !=
-      VK_SUCCESS)
-    throw std::runtime_error("Failed to allocate preview depth memory!");
-  vkBindImageMemory(device, preview.depthImage, preview.depthMemory, 0);
-
-  VkImageViewCreateInfo dview{};
-  dview.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-  dview.image = preview.depthImage;
-  dview.viewType = VK_IMAGE_VIEW_TYPE_2D;
-  dview.format = preview.depthFormat;
-  dview.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
-  dview.subresourceRange.levelCount = 1;
-  dview.subresourceRange.layerCount = 1;
-  if (vkCreateImageView(device, &dview, nullptr, &preview.depthView) !=
-      VK_SUCCESS)
-    throw std::runtime_error("Failed to create preview depth view!");
-
-  // Own render pass (independent of the main offscreen, which resizes).
-  VkAttachmentDescription attachments[2]{};
-  attachments[0].format = preview.format;
-  attachments[0].samples = VK_SAMPLE_COUNT_1_BIT;
-  attachments[0].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-  attachments[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-  attachments[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-  attachments[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-  attachments[0].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-  attachments[0].finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-  attachments[1].format = preview.depthFormat;
-  attachments[1].samples = VK_SAMPLE_COUNT_1_BIT;
-  attachments[1].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-  attachments[1].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-  attachments[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-  attachments[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-  attachments[1].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-  attachments[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-
-  VkAttachmentReference colorRef{};
-  colorRef.attachment = 0;
-  colorRef.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-  VkAttachmentReference depthRef{};
-  depthRef.attachment = 1;
-  depthRef.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-  VkSubpassDescription subpass{};
-  subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-  subpass.colorAttachmentCount = 1;
-  subpass.pColorAttachments = &colorRef;
-  subpass.pDepthStencilAttachment = &depthRef;
-  // Same dependencies as the main offscreen pass (see there).
-  const VkSubpassDependency deps[2] = {
-      {VK_SUBPASS_EXTERNAL, 0,
-       VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
-           VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-           VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-       VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-           VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
-       VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
-           VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-       VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
-           VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
-           VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-       0},
-      {0, VK_SUBPASS_EXTERNAL, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-       VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
-       VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-       VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT, 0},
-  };
-  VkRenderPassCreateInfo rpInfo{};
-  rpInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-  rpInfo.attachmentCount = 2;
-  rpInfo.pAttachments = attachments;
-  rpInfo.subpassCount = 1;
-  rpInfo.pSubpasses = &subpass;
-  rpInfo.dependencyCount = 2;
-  rpInfo.pDependencies = deps;
-  if (vkCreateRenderPass(device, &rpInfo, nullptr, &preview.renderPass) !=
-      VK_SUCCESS)
-    throw std::runtime_error("Failed to create preview render pass!");
-
-  VkImageView fb[2] = {preview.view, preview.depthView};
-  VkFramebufferCreateInfo fbInfo{};
-  fbInfo.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
-  fbInfo.renderPass = preview.renderPass;
-  fbInfo.attachmentCount = 2;
-  fbInfo.pAttachments = fb;
-  fbInfo.width = W;
-  fbInfo.height = H;
-  fbInfo.layers = 1;
-  if (vkCreateFramebuffer(device, &fbInfo, nullptr, &preview.framebuffer) !=
-      VK_SUCCESS)
-    throw std::runtime_error("Failed to create preview framebuffer!");
-
-  preview.descriptorSet = ImGui_ImplVulkan_AddTexture(
-      preview.sampler, preview.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+  if (!CreateOffscreenTarget(preview, previewWidth, previewHeight,
+                             /*transferSrc=*/false, /*registerImGui=*/true)) {
+    throw std::runtime_error("Failed to create preview target!");
+  }
   previewReady = true;
 }
 
 void SceneRenderer::DestroyPreviewResources() {
-  if (device == VK_NULL_HANDLE)
-    return;
-  bloomPass.Release(preview.view);
-  if (preview.framebuffer != VK_NULL_HANDLE)
-    vkDestroyFramebuffer(device, preview.framebuffer, nullptr);
-  if (preview.renderPass != VK_NULL_HANDLE)
-    vkDestroyRenderPass(device, preview.renderPass, nullptr);
-  if (preview.sampler != VK_NULL_HANDLE)
-    vkDestroySampler(device, preview.sampler, nullptr);
-  if (preview.view != VK_NULL_HANDLE)
-    vkDestroyImageView(device, preview.view, nullptr);
-  if (preview.image != VK_NULL_HANDLE)
-    vkDestroyImage(device, preview.image, nullptr);
-  if (preview.memory != VK_NULL_HANDLE)
-    vkFreeMemory(device, preview.memory, nullptr);
-  if (preview.depthView != VK_NULL_HANDLE)
-    vkDestroyImageView(device, preview.depthView, nullptr);
-  if (preview.depthImage != VK_NULL_HANDLE)
-    vkDestroyImage(device, preview.depthImage, nullptr);
-  if (preview.depthMemory != VK_NULL_HANDLE)
-    vkFreeMemory(device, preview.depthMemory, nullptr);
-  preview = Offscreen{};
+  DestroyOffscreenTarget(preview);
   previewReady = false;
 }
 

@@ -27,6 +27,8 @@ struct AnimationPreviewRequest {
   int sheetFrames = 8;  // frames on the contact sheet (1..16)
   int sheetColumns = 4;
   std::string gifPath;  // "" = no GIF file
+  bool encodeGif = false; // true = populate result.gifData even when gifPath is empty
+  std::vector<std::string> textureOverrides; // optional per-material texture path overrides
 };
 
 struct AnimationPreviewResult {
@@ -34,10 +36,12 @@ struct AnimationPreviewResult {
   int sheetWidth = 0, sheetHeight = 0, columns = 0, rows = 0;
   std::vector<float> sheetTimes; // clip time of each sheet cell, row-major
   int frames = 0;
+  float duration = 0; // actual rendered clip span (seconds)
   int matchedTracks = 0, totalTracks = 0;
   std::vector<std::string> unmatchedBones; // clip tracks the rig lacks
   std::string gifPath;
   size_t gifBytes = 0;
+  std::vector<unsigned char> gifData;
   double seconds = 0; // render time
 };
 

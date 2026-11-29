@@ -18,6 +18,27 @@ API 8 (22-11-2026): `Instantiate`/`Destroy`/`OnDestroy` dan `PrefabRef`
 (lihat [Prefab](#prefab)); `AssetRef<T>::operator->` tidak pernah lagi
 men-dereference null.
 
+## Compiler script (Built-in Zig & Base Test Probe)
+
+Editor dan `GameBuilder` menguji compiler C++ lewat **Base Test Program Probe**
+(`ProbeScriptCompiler`) sebelum meng-compile skrip agar `.so`/`.dll` skrip
+dijamin kompatibel ABI (`kApiVersion`, `kComponentAbi`, exception trampoline, dan
+lifetime modul) dengan binary engine dan `IlmeeePlayer`:
+
+- **Compiler tersedia & kompatibel**: jika `ILMEEE_SCRIPT_CXX`, compiler build
+  host, Zig bawaan (`<app>/toolchain/zig/zig[.exe]`), atau compiler sistem
+  lolos probe, hasilnya langsung dipakai dan di-cache di
+  `~/.ilmeeeengine/cache/script-toolchain-probe.json`.
+- **Zig built-in / auto-setup**: rilis desktop yang di-build dengan toolchain
+  Zig (`libc++`) menyertakan Zig `0.16.0` langsung di `toolchain/zig/` (dibundel
+  oleh workflow CI Linux & Windows). Bila folder bundel tidak ada di build dev
+  `libc++`, `ResolveScriptToolchain` / `SetupZigToolchain` dapat mengunduh &
+  memverifikasi SHA-256 arsip resmi Zig `0.16.0` secara otomatis ke
+  `~/.ilmeeeengine/toolchains/zig/0.16.0/`.
+- **Build lokal GCC (`libstdc++`)**: binary dev yang di-compile GCC mengharuskan
+  compiler skrip ber-ABI `libstdc++` (mis. `g++`), karena Zig memakai `libc++`;
+  probe mendeteksi ketidakcocokan ABI tersebut secara eksplisit.
+
 ## Kerangka script
 
 ```cpp
@@ -795,6 +816,17 @@ memasang script C++ tanpa perlu membuka IDE eksternal:
 
 Semua nama script divalidasi (`[a-zA-Z][a-zA-Z0-9_]*`, bukan keyword/SDK, maks. 256 KiB per file, menolak symlink). Bila compile gagal, `ok: false` dan `diagnostics` berisi output error compiler sehingga agent MCP bisa langsung memperbaiki kode lewat `edit_script`.
 
+### World Spectator & Vision lewat MCP
+
+AI agent bisa "melihat" kondisi world 3D secara langsung (baik saat mode Stopped maupun Play) melalui `spectate_world` dan menginspeksi gerakan animasi 3D secara visual melalui `preview_animation`:
+
+| Tool | Parameter utama | Hasil |
+| --- | --- | --- |
+| `spectate_world` | Opsional `view` (`"editor"`, `"game"`, `"target"`, `"overview"`, `"custom"`), `target`, `position`, `lookAt`, `yaw`, `pitch`, `distance`, `fov`, `width`, `height`, `overlays`, `bloom`, `drawBoxes`, `applyToEditorCamera`, `savePath`, `frames` (`1..16`), `duration` (`0.2..6`), `fps` (`4..15`), `gifPath`, `visionFormat` (`"sheet"`, `"gif"`, `"both"`) | Snapshot PNG (`frames=1`) atau contact-sheet PNG + GIF teranimasi (`frames>1`), daftar `visibleObjects` & `offscreenObjects` beserta bounding box layar (`screenRect`, `normalizedRect`, `screenCoverage`), `state` tiap objek (animasi/locomotion, physics, movement, dialog, audio/video, `text_3d`, script), serta `activeDialog` & `visibleUiElements` |
+| `preview_animation` | Opsional `index` / `model`, `path` (`.ilmeeeanim`, `.vmd`, `.ilmeeecontroller`), `controllerState` (`"idle"`, `"walk"`, `"run"`), `moveSpeed`, `start`, `duration`, `fps` (`4..30`), `size` (`64..512`), `yaw`, `pitch`, `physics`, `sheetFrames`, `sheetColumns`, `gifPath`, `visionFormat` (`"sheet"`, `"gif"`, `"both"`) | Render offline CPU model PMX + SpringBone 60 Hz menjadi contact-sheet PNG ber-timestamp dan `.gif` animasi (`gifPath`, default di `.ilmeee/previews/`), lengkap dengan `matchedTracks`, `totalTracks`, `unmatchedBones`, dan attachment image MCP |
+
+Secara default `visionFormat` bernilai `"sheet"` agar attachment gambar `image/png` kompatibel di semua client LLM vision, sementara file `.gif` animasinya tetap selalu ditulis ke disk (`gifPath`) atau dapat ikut dikirim lewat `visionFormat: "gif"` / `"both"`.
+
 ### Animation authoring lewat MCP
 
 Authoring berjalan di editor native. Urutan umum: `list_scene_objects` →
@@ -811,6 +843,7 @@ bisa berubah setelah struktur scene diedit.
 | `create_animation` | `path`; opsional `index`, `name`, `duration`, `fps`, `ops`, `overwrite` | Clip `.ilmeeeanim` baru, default 3 detik / 30 FPS |
 | `generate_animation` | `index`, `path`, `type`; opsional `name`, `duration`, `intensity`, `ops`, `overwrite` | Clip prosedural sesuai role rig |
 | `edit_animation` | `path`, `ops`; opsional `index`, `output`, `name`, `overwrite` | Clip hasil edit atau salinan baru |
+| `preview_animation` | Opsional `index`/`model`, `path`, `controllerState`, `moveSpeed`, `start`, `duration`, `fps`, `size`, `yaw`, `pitch`, `physics`, `sheetFrames`, `sheetColumns`, `gifPath`, `visionFormat` | Render visual contact-sheet PNG + file GIF animasi karakter PMX |
 
 `path` dan `output` relatif terhadap project aktif. Akses keluar project,
 termasuk lewat symlink, ditolak. Output harus `.ilmeeeanim`; untuk mengedit
@@ -893,4 +926,6 @@ tetap mendapat prioritas. Kecepatan playback `speed` 0–4.
 
 Verifikasi tanpa GPU: build dan jalankan `TestAnimationTooling` serta
 `TestMcpServer`; tes tooling mencakup generator, edit atomik, konversi VMD,
-pagination, sampling FK, batas project/symlink, dan round trip HTTP.
+pagination, sampling FK, offline animation preview PNG/GIF + SpringBone, overlay
+contact-sheet, batas project/symlink, dan round trip HTTP (sync + async + image
+attachment MCP).

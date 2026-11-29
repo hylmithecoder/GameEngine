@@ -28,6 +28,28 @@ const char *ScriptTypeName(ilmeee::ScriptValueType type) {
   default: return "List";
   }
 }
+
+void RenderScriptStatusText(ilmeee::NativeScripts &nativeScripts,
+                            bool scriptReady, const char *notReadyMsg) {
+  const auto tc = nativeScripts.ToolchainStatus();
+  if (tc.state == ilmeee::ScriptToolchainState::InstallingZig) {
+    ImGui::TextWrapped("Setting up built-in Zig compiler... see Console > Output.");
+    return;
+  }
+  if (tc.state == ilmeee::ScriptToolchainState::Probing) {
+    ImGui::TextWrapped("Verifying C++ compiler compatibility...");
+    return;
+  }
+  if (tc.state == ilmeee::ScriptToolchainState::Unavailable) {
+    ImGui::TextWrapped("Compiler unavailable: %s", tc.error.c_str());
+    if (ImGui::SmallButton("Setup Zig / Re-check Compiler"))
+      nativeScripts.EnsureToolchainAsync(true, true);
+    return;
+  }
+  if (!scriptReady)
+    ImGui::TextWrapped("%s", nativeScripts.IsCompiling() ? "Compiling..."
+                                                         : notReadyMsg);
+}
 } // namespace
 
 void MainWindow::RenderNativeScriptAddMenu(size_t meshIndex) {
@@ -87,11 +109,9 @@ void MainWindow::RenderNativeScriptBindings(std::vector<ilmeee::NativeScriptBind
       if (SmallButton("Recompile"))
         nativeScripts.CompileAll();
       EndDisabled();
-      if (!nativeScripts.Ready(binding.source))
-        TextWrapped("%s", nativeScripts.IsCompiling()
-                              ? "Compiling..."
-                              : "Script is not ready. See compiler errors in "
-                                "Console > Output.");
+      RenderScriptStatusText(
+          nativeScripts, nativeScripts.Ready(binding.source),
+          "Script is not ready. See compiler errors in Console > Output.");
       auto values = nativeScripts.Properties(binding);
       for (auto &value : values) {
         PushID(value.name.c_str());
@@ -466,11 +486,10 @@ void MainWindow::RenderDataAssetInspector() {
   if (SmallButton("Recompile"))
     nativeScripts.CompileAll();
   EndDisabled();
-  if (!nativeScripts.Ready(data.source) || !nativeScripts.IsAsset(data.source))
-    TextWrapped("%s", nativeScripts.IsCompiling()
-                          ? "Compiling..."
-                          : "Class is not a compiled ScriptableObject. See "
-                            "Console > Output.");
+  RenderScriptStatusText(
+      nativeScripts,
+      nativeScripts.Ready(data.source) && nativeScripts.IsAsset(data.source),
+      "Class is not a compiled ScriptableObject. See Console > Output.");
   if (SceneStructureLocked())
     TextWrapped("Changes apply from the next Play (assets are read-only "
                 "while playing).");

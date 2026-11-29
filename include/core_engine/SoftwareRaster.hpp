@@ -64,4 +64,20 @@ bool WritePng(const std::string &path, const std::vector<unsigned char> &rgba,
 std::vector<unsigned char> EncodePng(const std::vector<unsigned char> &rgba,
                                      int width, int height);
 
+// 2D RGBA8 overlay helpers shared by animation contact sheets and the MCP
+// world spectator (bounding boxes and timestamp badges).
+void DrawFilledRect(std::vector<unsigned char> &rgba, int width, int height,
+                    int x0, int y0, int x1, int y1,
+                    const unsigned char color[4]);
+void DrawRectOutline(std::vector<unsigned char> &rgba, int width, int height,
+                     int x0, int y0, int x1, int y1,
+                     const unsigned char color[4], int thickness = 1);
+void DrawTinyText(std::vector<unsigned char> &rgba, int width, int height,
+                  int x, int y, const std::string &text,
+                  const unsigned char color[4], int scale = 2);
+std::vector<unsigned char> BuildContactSheet(
+    const std::vector<std::vector<unsigned char>> &frames, int cellW, int cellH,
+    int columns, const std::vector<std::string> &labels, int &outWidth,
+    int &outHeight, int labelScale = 2);
+
 } // namespace ilmeee::raster

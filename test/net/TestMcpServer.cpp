@@ -50,6 +50,10 @@ int main() {
   std::atomic<int> calls{0};
   McpServer server([&](const std::string &name, const json &args) {
     ++calls;
+    if (name == "spectate_world")
+      return json{{"ok", true},
+                  {"_mcpImages",
+                   json::array({{{"mimeType", "image/png"}, {"data", "QUJD"}}})}};
     return json{{"name", name}, {"arguments", args}};
   });
   std::string error;
@@ -84,7 +88,7 @@ int main() {
   auto list = Post(port, Modern(4, "tools/list"), "test-secret", true);
   assert(list->statusCode == 200);
   const auto tools = json::parse(list->body)["result"]["tools"];
-  assert(tools.size() == 44);
+  assert(tools.size() == 46);
   for (const char *name : {"list_assets", "set_surface_texture",
                            "download_asset", "delete_object", "set_object_properties",
                            "list_prefabs", "create_prefab", "instantiate_prefab",
@@ -94,7 +98,8 @@ int main() {
                            "list_components", "add_component", "remove_component",
                            "list_scripts", "get_script", "create_script", "edit_script",
                            "get_skeleton", "get_animation", "create_animation",
-                           "edit_animation", "generate_animation", "sample_animation"}) {
+                           "edit_animation", "generate_animation", "sample_animation",
+                           "spectate_world", "preview_animation"}) {
     bool found = false;
     for (const auto &tool : tools) if (tool["name"] == name) {
       found = true;
@@ -113,6 +118,25 @@ int main() {
              call->body)["result"]["structuredContent"]["arguments"]["index"] ==
          2);
   assert(calls == 1);
+  auto imgCall =
+      Post(port,
+           Modern(8, "tools/call",
+                  {{"name", "spectate_world"}, {"arguments", json::object()}}),
+           "test-secret", true);
+  assert(imgCall->statusCode == 200);
+  {
+    const auto res = json::parse(imgCall->body)["result"];
+    assert(res["isError"] == false);
+    assert(res["structuredContent"]["ok"] == true);
+    assert(!res["structuredContent"].contains("_mcpImages"));
+    assert(res["content"].size() == 2);
+    assert(res["content"][0]["type"] == "text");
+    assert(!json::parse(res["content"][0]["text"].get<std::string>())
+                .contains("_mcpImages"));
+    assert(res["content"][1]["type"] == "image");
+    assert(res["content"][1]["mimeType"] == "image/png");
+    assert(res["content"][1]["data"] == "QUJD");
+  }
   auto init = Post(port,
                    {{"jsonrpc", "2.0"},
                     {"id", 6},
@@ -173,5 +197,57 @@ int main() {
   running = false;
   tunnelEditor.join();
   tunneled.Stop();
+
+  // Async handler overload: deferred completion on a background thread plus
+  // multi-image MCP content extraction.
+  std::thread worker;
+  McpServer asyncServer([&](const std::string &name, const json &args,
+                            McpServer::AsyncReply reply) {
+    if (worker.joinable()) worker.join();
+    worker = std::thread([name, args, reply = std::move(reply)]() mutable {
+      std::this_thread::sleep_for(15ms);
+      reply(json{{"asyncOk", true},
+                 {"tool", name},
+                 {"args", args},
+                 {"_mcpImages",
+                  json::array({{{"mimeType", "image/gif"}, {"data", "R0lG"}}})}});
+    });
+  });
+  const int aport = ix::getFreePort();
+  assert(aport > 0);
+  if (!asyncServer.Start(aport, "async-secret", error)) {
+    std::cerr << "async McpServer::Start failed on port " << aport << ": " << error << "\n";
+    return 1;
+  }
+  running = true;
+  std::thread asyncEditor([&] {
+    while (running) {
+      asyncServer.Poll();
+      std::this_thread::sleep_for(1ms);
+    }
+  });
+  auto asyncRes =
+      Post(aport,
+           Modern(9, "tools/call",
+                  {{"name", "preview_animation"},
+                   {"arguments", {{"path", "a.ilmeeeanim"}}}}),
+           "async-secret", true);
+  assert(asyncRes->statusCode == 200);
+  {
+    const auto res = json::parse(asyncRes->body)["result"];
+    assert(res["isError"] == false);
+    assert(res["structuredContent"]["asyncOk"] == true);
+    assert(res["structuredContent"]["tool"] == "preview_animation");
+    assert(!res["structuredContent"].contains("_mcpImages"));
+    assert(res["content"].size() == 2);
+    assert(res["content"][1]["type"] == "image");
+    assert(res["content"][1]["mimeType"] == "image/gif");
+    assert(res["content"][1]["data"] == "R0lG");
+  }
+  running = false;
+  asyncEditor.join();
+  asyncServer.Stop();
+  if (worker.joinable()) worker.join();
+
   std::cout << "MCP HTTP protocol checks passed\n";
 }

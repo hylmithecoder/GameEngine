@@ -1,9 +1,13 @@
+#include "core_engine/AnimationPreview.hpp"
 #include "core_engine/AnimationTooling.hpp"
+#include "core_engine/GifWriter.hpp"
+#include "core_engine/SoftwareRaster.hpp"
 #include "core_engine/net/McpServer.hpp"
 #include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -24,6 +28,58 @@ static std::string Read(const fs::path &path) {
 }
 static bool Near(const glm::quat &a, const glm::quat &b) {
   return std::abs(glm::dot(a, b)) > 0.99999f;
+}
+static void WriteTinyPmx(const fs::path &path) {
+  std::ofstream out(path, std::ios::binary);
+  auto w = [&](const void *p, size_t n) { out.write(static_cast<const char *>(p), n); };
+  auto u8 = [&](uint8_t v) { w(&v, 1); };
+  auto u16 = [&](uint16_t v) { w(&v, 2); };
+  auto i32 = [&](int32_t v) { w(&v, 4); };
+  auto f32 = [&](float v) { w(&v, 4); };
+  auto v2 = [&](float x, float y) { f32(x); f32(y); };
+  auto v3 = [&](float x, float y, float z) { f32(x); f32(y); f32(z); };
+  auto v4 = [&](float x, float y, float z, float a) { f32(x); f32(y); f32(z); f32(a); };
+  auto text = [&](const std::string &s) { i32((int32_t)s.size()); if (!s.empty()) w(s.data(), s.size()); };
+
+  w("PMX ", 4);
+  f32(2.0f);
+  u8(8);
+  const uint8_t globals[8] = {1, 0, 2, 1, 1, 4, 1, 1}; // UTF-8, u16 verts, i32 bones
+  w(globals, 8);
+  text("Tiny"); text("Tiny"); text(""); text("");
+
+  // 4 vertices forming 2 triangles: bottom bound to bone 0, top tip bound to bone 1.
+  struct V { float x, y, z; int32_t bone; };
+  const V verts[4] = {
+    {-0.4f, 0.0f, 0.0f, 0}, {0.4f, 0.0f, 0.0f, 0},
+    {0.0f, 1.0f, 0.0f, 0},  {0.6f, 1.8f, 0.25f, 1},
+  };
+  i32(4);
+  for (const auto &v : verts) {
+    v3(v.x, v.y, v.z);
+    v3(0.0f, 0.0f, 1.0f);
+    v2(0.0f, 0.0f);
+    u8(0); // BDEF1
+    i32(v.bone);
+    f32(0.0f);
+  }
+  i32(6);
+  const uint16_t idx[6] = {0, 1, 2, 0, 2, 3};
+  for (uint16_t k : idx) u16(k);
+  i32(0); // 0 textures
+  i32(1); // 1 material
+  text("Mat"); text("Mat");
+  v4(0.9f, 0.4f, 0.2f, 1.0f);
+  v3(0, 0, 0); f32(0); v3(0.2f, 0.2f, 0.2f);
+  u8(0); v4(0, 0, 0, 0); f32(0);
+  u8(0xff); u8(0xff); u8(0); u8(1); u8(0);
+  text(""); i32(6);
+
+  i32(2); // 2 bones
+  text("センター"); text("Center");
+  v3(0.0f, 0.0f, 0.0f); i32(-1); i32(0); u16(0); v3(0.0f, 1.0f, 0.0f);
+  text("髪先"); text("HairTip");
+  v3(0.4f, 1.0f, 0.0f); i32(0); i32(0); u16(0); v3(0.2f, 0.8f, 0.0f);
 }
 
 int main() {
@@ -239,6 +295,70 @@ int main() {
   CHECK(http("sample_animation", {{"path", "http.ilmeeeanim"}, {"time", 0}})["isError"] == false);
   const auto failure = http("edit_animation", {{"path", "http.ilmeeeanim"}, {"ops", json::array({{{"op", "bad"}}})}});
   CHECK(failure["isError"] == true && !failure.contains("structuredContent"));
+
+  // Offline CPU preview rasterizer, contact sheet + GIF writer (no GPU needed).
+  const fs::path tinyPmx = project / "tiny.pmx";
+  WriteTinyPmx(tinyPmx);
+  AnimationClip previewClip;
+  previewClip.name = "Spin";
+  previewClip.duration = 1.0f;
+  BoneKeyframe kf0, kf1, kf2;
+  kf0.time = 0.0f;
+  kf1.time = 0.5f;
+  kf1.value.rotation = EulerDegreesToQuat({0.0f, 45.0f, 0.0f});
+  kf2.time = 1.0f;
+  SetBoneKey(previewClip, "センター", kf0);
+  SetBoneKey(previewClip, "センター", kf1);
+  SetBoneKey(previewClip, "センター", kf2);
+  SetBoneKey(previewClip, "MissingBone", kf0);
+
+  AnimationPreviewRequest preReq;
+  preReq.modelPath = tinyPmx.string();
+  preReq.clip = previewClip;
+  preReq.physics = false;
+  preReq.fps = 8.0f;
+  preReq.size = 96;
+  preReq.sheetFrames = 4;
+  preReq.sheetColumns = 2;
+  preReq.encodeGif = true;
+  preReq.gifPath = (project / "preview.gif").string();
+  AnimationPreviewResult preRes;
+  CHECK(RenderAnimationPreview(preReq, preRes, error));
+  CHECK(preRes.sheetWidth == 198 && preRes.sheetHeight == 198);
+  CHECK(preRes.columns == 2 && preRes.rows == 2 && preRes.sheetTimes.size() == 4);
+  CHECK(preRes.sheetPng.size() > 32 && preRes.sheetPng[0] == 0x89 && preRes.sheetPng[1] == 'P');
+  CHECK(preRes.matchedTracks == 1 && preRes.totalTracks == 2);
+  CHECK(preRes.unmatchedBones.size() == 1 && preRes.unmatchedBones[0] == "MissingBone");
+  CHECK(preRes.gifData.size() > 24 && preRes.gifData[0] == 'G' && preRes.gifData[4] == '9' &&
+        preRes.gifData.back() == 0x3B);
+  const std::string gifOnDisk = Read(project / "preview.gif");
+  CHECK(gifOnDisk.size() == preRes.gifData.size() &&
+        std::memcmp(gifOnDisk.data(), preRes.gifData.data(), gifOnDisk.size()) == 0);
+
+  // Physics SpringBone pass should execute cleanly alongside preview rendering.
+  SpringBoneChain chain;
+  chain.rootBone = "髪先";
+  chain.stiffness = 2.0f;
+  chain.gravity = 8.0f;
+  preReq.physics = true;
+  preReq.springBones.enabled = true;
+  preReq.springBones.wind = {8.0f, 0.0f, 0.0f};
+  preReq.springBones.chains = {chain};
+  preReq.gifPath.clear();
+  AnimationPreviewResult physRes;
+  CHECK(RenderAnimationPreview(preReq, physRes, error));
+  CHECK(!physRes.sheetPng.empty() && !physRes.gifData.empty());
+  CHECK(physRes.sheetPng != preRes.sheetPng);
+
+  // Overlay box + bitmap label + contact sheet helper used by World Spectator.
+  std::vector<unsigned char> cellA(64 * 64 * 4, 24), cellB(64 * 64 * 4, 48);
+  const unsigned char cyan[4] = {0, 220, 255, 255};
+  raster::DrawRectOutline(cellA, 64, 64, 8, 8, 52, 52, cyan, 2);
+  raster::DrawTinyText(cellA, 64, 64, 10, 10, "T=0.00S", cyan, 1);
+  int sw = 0, sh = 0;
+  const auto sheetRgba = raster::BuildContactSheet({cellA, cellB}, 64, 64, 2, {"0.00s", "0.50s"}, sw, sh, 1);
+  CHECK(sw == 134 && sh == 68 && sheetRgba.size() == 134u * 68u * 4u);
+
   running = false;
   editor.join();
   server.Stop();

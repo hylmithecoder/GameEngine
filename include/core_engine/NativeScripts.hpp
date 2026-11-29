@@ -1,6 +1,7 @@
 #pragma once
 #include "NativeScriptTypes.hpp"
 #include "core/Component.hpp"
+#include <atomic>
 #include <filesystem>
 #include <functional>
 #include <future>
@@ -13,6 +14,7 @@ namespace ilmeee {
 struct ScriptCompileOptions {
   std::filesystem::path project, sdkInclude, cache;
   std::string compiler = "c++";
+  std::vector<std::string> compilerArgs; // extra args before compile flags (e.g. {"c++"} for zig)
   // Empty: desktop. Android modules use the exact NDK recorded by the player.
   std::string androidAbi;
   int androidApi = 26;
@@ -22,6 +24,40 @@ struct CompiledScript {
   std::filesystem::path library;
   bool ok = false;
 };
+enum class ScriptToolchainState {
+  Unknown,
+  Probing,
+  InstallingZig,
+  Ready,
+  Unavailable,
+};
+struct ScriptToolchainStatus {
+  ScriptToolchainState state = ScriptToolchainState::Unknown;
+  std::string compiler;
+  std::vector<std::string> compilerArgs;
+  std::string hostAbi;      // "libc++" (Zig/Clang) or "libstdc++" (GCC)
+  std::string compilerKind; // "zig", "clang", "gcc", "custom"
+  std::string summary;      // concise status line for Console / Inspector
+  std::string error;        // actionable error when Unavailable
+  bool cached = false;
+  bool bundledZig = false;
+  bool isZig = false;
+};
+bool ParseCompilerCommand(const std::string &command, std::string &program,
+                          std::vector<std::string> &args);
+std::string FormatCompilerCommand(const ScriptCompileOptions &options);
+std::string HostScriptAbiName();
+bool HostUsesLibcxx();
+bool ProbeScriptCompiler(const ScriptCompileOptions &options, std::string &error,
+                         std::string *summary = nullptr);
+bool SetupZigToolchain(
+    std::filesystem::path &outZigExe, std::string &error,
+    const std::function<void(const std::string &)> &log = {});
+ScriptToolchainStatus ResolveScriptToolchain(
+    const std::filesystem::path &project, ScriptCompileOptions &outOptions,
+    bool allowAutoSetup = false,
+    const std::function<void(const std::string &)> &log = {},
+    bool forceReprobe = false);
 ScriptCompileOptions
 DefaultScriptCompileOptions(const std::filesystem::path &project);
 ScriptCompileOptions AndroidScriptCompileOptions(
@@ -47,6 +83,11 @@ public:
   CompiledScript CompileAndLoad(const std::string &source);
   void Poll();
   bool IsCompiling() const;
+  bool IsSettingUpToolchain() const;
+  ScriptToolchainStatus ToolchainStatus() const;
+  void EnsureToolchainAsync(bool allowAutoSetup = true, bool forceReprobe = false);
+  bool EnsureToolchainSync(bool allowAutoSetup, std::string &error,
+                           bool forceReprobe = false);
   bool Ready(const std::string &source) const;
   // The source's class is a ScriptableObject (data asset), not a Component.
   bool IsAsset(const std::string &source) const;
@@ -79,6 +120,11 @@ private:
   struct Module;
   struct Instance;
   struct LoadedAsset;
+  bool InvokeCall(Component *component, const std::shared_ptr<Module> &module,
+                  int op, float dt, uint64_t otherId, std::string &error) const;
+  bool InvokeDescribe(const std::shared_ptr<Module> &module,
+                      Component *component, ScriptProperties &properties,
+                      std::string &error) const;
   static const ScriptableObject *ResolveAsset(void *self, const char *path,
                                               const char *className);
   std::filesystem::path assetRoot_;
@@ -86,6 +132,10 @@ private:
   std::unordered_map<std::string, std::unique_ptr<LoadedAsset>> assets_;
   std::set<std::string> failedAssets_; // warned once per Play
   ScriptCompileOptions options_;
+  ScriptToolchainStatus toolchain_;
+  std::future<ScriptToolchainStatus> toolchainJob_;
+  std::atomic<bool> installingZig_{false};
+  bool compileAfterToolchain_ = false;
   std::future<std::vector<CompiledScript>> job_;
   std::string jobProject_;
   bool pending_ = false;

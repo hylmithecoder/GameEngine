@@ -349,10 +349,11 @@ std::string ModelThumbnailCache::Request(const std::string &modelPath) {
     return {};
   }
   // FNV-1a over everything that should invalidate the picture.
-  const std::string key = modelPath + '|' + std::to_string(size) + '|' +
-                          std::to_string(mtime.time_since_epoch().count()) +
-                          '|' + std::to_string(kThumbnailVersion) + '|' +
-                          std::to_string(kThumbnailSize);
+  const std::string key =
+      modelPath + '|' + std::to_string(static_cast<unsigned long long>(size)) +
+      '|' + std::to_string(static_cast<long long>(mtime.time_since_epoch().count())) +
+      '|' + std::to_string(kThumbnailVersion) + '|' +
+      std::to_string(kThumbnailSize);
   uint64_t hash = 1469598103934665603ull;
   for (unsigned char c : key) {
     hash ^= c;

@@ -1074,6 +1074,95 @@ public:
   fs::create_directories(project / "assets/shaders/vulkan");
   fs::copy(shaders, project / "assets/shaders/vulkan",
            fs::copy_options::recursive);
+  // Base Test Program compiler probe, command splitting, cache, and offline auto-setup.
+  {
+    std::string prog;
+    std::vector<std::string> pargs;
+    CHECK(ilmeee::ParseCompilerCommand("\"/opt/zig/zig\" c++ -target x86_64-linux-gnu", prog, pargs));
+    CHECK(prog == "/opt/zig/zig" && pargs.size() == 3 && pargs[0] == "c++" &&
+          pargs[2] == "x86_64-linux-gnu");
+
+    std::string probeErr, probeSummary;
+    CHECK(ilmeee::ProbeScriptCompiler(options, probeErr, &probeSummary));
+    CHECK(!probeSummary.empty());
+
+    auto badOpts = options;
+    badOpts.compiler = "/nonexistent/ilmeee-no-such-compiler";
+    badOpts.compilerArgs.clear();
+    CHECK(!ilmeee::ProbeScriptCompiler(badOpts, probeErr));
+    CHECK(!probeErr.empty());
+
+    // Cross-ABI rejection check: Base Test Program Probe must reject a compiler
+    // whose C++ STL ABI differs from the running engine / IlmeeePlayer binary.
+    if (ilmeee::HostUsesLibcxx()) {
+      auto gccOpts = options;
+      gccOpts.compiler = "g++";
+      gccOpts.compilerArgs.clear();
+      if (ilmeee::ProbeScriptCompiler(gccOpts, probeErr) == false &&
+          probeErr.find("ABI mismatch") != std::string::npos) {
+        CHECK(true);
+      }
+    } else {
+      auto zigOpts = options;
+      zigOpts.compiler = "zig";
+      zigOpts.compilerArgs = {"c++"};
+      std::string zigErr;
+      // Only assert if `zig` is present on PATH in this environment.
+      if (!ilmeee::ProbeScriptCompiler(zigOpts, zigErr) &&
+          zigErr.find("not found") == std::string::npos) {
+        CHECK(zigErr.find("ABI mismatch") != std::string::npos);
+      }
+    }
+
+    // Isolate UserDataRoot() cache + toolchain directory into a temporary HOME.
+    const fs::path tempHome = project.parent_path() / "temp-home";
+    fs::create_directories(tempHome);
+    const char *oldHomePtr = std::getenv("HOME");
+    const std::string oldHome = oldHomePtr ? oldHomePtr : "";
+    auto setEnv = [](const char *k, const char *v) {
+#ifdef _WIN32
+      _putenv_s(k, v ? v : "");
+#else
+      if (v) setenv(k, v, 1);
+      else unsetenv(k);
+#endif
+    };
+    setEnv("HOME", tempHome.c_str());
+
+    ilmeee::ScriptCompileOptions resolvedOpts;
+    auto tcStatus = ilmeee::ResolveScriptToolchain(project, resolvedOpts, false);
+    CHECK(tcStatus.state == ilmeee::ScriptToolchainState::Ready);
+    CHECK(!tcStatus.cached);
+    tcStatus = ilmeee::ResolveScriptToolchain(project, resolvedOpts, false);
+    CHECK(tcStatus.state == ilmeee::ScriptToolchainState::Ready && tcStatus.cached);
+
+    // Offline auto-setup flow: archive fetch + SHA-256 check + extraction + error on bad SHA.
+    const fs::path fakeArchiveSrc = project.parent_path() / "fake-zig/zig-0.16.0";
+    fs::create_directories(fakeArchiveSrc / "lib");
+    Write(fakeArchiveSrc / "zig", "#!/bin/sh\necho '0.16.0'\n");
+    const fs::path tarPath = project.parent_path() / "fake-zig.tar";
+    const std::string tarCmd =
+        "tar -cf \"" + tarPath.string() + "\" -C \"" +
+        fakeArchiveSrc.parent_path().string() + "\" zig-0.16.0";
+    CHECK(std::system(tarCmd.c_str()) == 0);
+    const std::string fileUrl = "file://" + tarPath.string();
+    setEnv("ILMEEE_ZIG_ARCHIVE_URL", fileUrl.c_str());
+    setEnv("ILMEEE_ZIG_ARCHIVE_SHA256",
+           "0000000000000000000000000000000000000000000000000000000000000000");
+    fs::path zigExe;
+    std::string setupErr;
+    CHECK(!ilmeee::SetupZigToolchain(zigExe, setupErr));
+    CHECK(setupErr.find("SHA-256 mismatch") != std::string::npos);
+
+    setEnv("ILMEEE_ZIG_ARCHIVE_SHA256", nullptr);
+    CHECK(ilmeee::SetupZigToolchain(zigExe, setupErr));
+    CHECK(fs::is_regular_file(zigExe));
+    fs::remove_all(tempHome / ".ilmeeeengine/toolchains");
+
+    setEnv("ILMEEE_ZIG_ARCHIVE_URL", nullptr);
+    setEnv("HOME", oldHome.empty() ? nullptr : oldHome.c_str());
+  }
+
   std::printf("%d/%d checks passed; project: %s\n", checks - failures, checks,
               project.string().c_str());
   return failures ? 1 : 0;

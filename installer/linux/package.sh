@@ -47,6 +47,14 @@ fi
 echo "Bundling shared libraries"
 bash "$ROOT/scripts/bundle-deps.sh" "$STAGE"
 
+# Optional built-in Zig script compiler toolchain (<prefix>/toolchain/zig/zig).
+if [ -n "${ILMEEE_BUNDLE_ZIG:-}" ] && [ -x "$ILMEEE_BUNDLE_ZIG/zig" ]; then
+    echo "Bundling built-in Zig compiler ($ILMEEE_BUNDLE_ZIG)"
+    mkdir -p "$STAGE/toolchain/zig"
+    cp -a "$ILMEEE_BUNDLE_ZIG/." "$STAGE/toolchain/zig/"
+    chmod 755 "$STAGE/toolchain/zig/zig"
+fi
+
 # bin/ilmeee: finds the host GPU driver (also on NixOS) and GTK schemas.
 install -m 755 "$ROOT/scripts/launcher.sh" "$STAGE/bin/ilmeee"
 

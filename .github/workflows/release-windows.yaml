@@ -22,6 +22,11 @@ on:
 permissions:
   contents: write # create the GitHub Release on tags
 
+env:
+  ZIG_VERSION: "0.16.0"
+  ZIG_SHA256: "68659eb5f1e4eb1437a722f1dd889c5a322c9954607f5edcf337bc3684a75a7e"
+  ZIG_PREFIX: /c/ilmeee-zig
+
 concurrency:
   group: release-windows-${{ github.ref }}
   cancel-in-progress: false
@@ -59,6 +64,71 @@ jobs:
             ca-certificates:p
             stb:p
             ntldd:p
+            unzip:p
+
+      - name: Cache built-in Zig compiler
+        id: zig-cache
+        uses: actions/cache@v4
+        with:
+          path: C:\ilmeee-zig
+          key: windows-zig-${{ env.ZIG_VERSION }}-x64
+
+      - name: Install Zig (${{ env.ZIG_VERSION }})
+        run: |
+          set -euo pipefail
+          Z="${ZIG_PREFIX}/zig-${ZIG_VERSION}"
+          if [ ! -f "$Z/zig.exe" ]; then
+            mkdir -p "$ZIG_PREFIX"
+            mkdir -p /tmp/zig-dl && cd /tmp/zig-dl
+            curl -fsSL -o zig.zip "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-windows-${ZIG_VERSION}.zip"
+            echo "${ZIG_SHA256}  zig.zip" | sha256sum -c -
+            unzip -q zig.zip
+            rm -rf "$Z"
+            mv "zig-x86_64-windows-${ZIG_VERSION}" "$Z"
+          fi
+          mkdir -p "$ZIG_PREFIX/bin"
+          Z_WIN="$(cygpath -w "$Z/zig.exe" | sed 's/\\/\\\\/g')"
+          cat > /tmp/zig-wrap.c <<EOF
+          #include <process.h>
+          #include <stdlib.h>
+          #include <string.h>
+          static char *qarg(const char *s) {
+            if (*s && !strpbrk(s, " \t\n\v\"")) return (char *)s;
+            size_t len = strlen(s);
+            char *buf = (char *)malloc(len * 2 + 4), *p = buf;
+            *p++ = '"';
+            for (size_t i = 0;;) {
+              size_t sl = 0;
+              while (s[i] == '\\') { ++i; ++sl; }
+              if (!s[i]) { while (sl--) { *p++ = '\\'; *p++ = '\\'; } break; }
+              if (s[i] == '"') {
+                while (sl--) { *p++ = '\\'; *p++ = '\\'; }
+                *p++ = '\\'; *p++ = '"';
+              } else {
+                while (sl--) *p++ = '\\';
+                *p++ = s[i];
+              }
+              ++i;
+            }
+            *p++ = '"'; *p = '\0';
+            return buf;
+          }
+          int main(int argc, char **argv) {
+            char **out = (char **)malloc(sizeof(char *) * (argc + 4));
+            out[0] = qarg("$Z_WIN");
+            out[1] = ILMEEE_ZIG_MODE;
+            out[2] = "-target";
+            out[3] = "x86_64-windows-gnu";
+            for (int i = 1; i < argc; ++i) out[i + 3] = qarg(argv[i]);
+            out[argc + 3] = NULL;
+            return _spawnv(_P_WAIT, "$Z_WIN", (const char *const *)out);
+          }
+          EOF
+          "$Z/zig.exe" cc -target x86_64-windows-gnu -DILMEEE_ZIG_MODE='"cc"' /tmp/zig-wrap.c -o "$ZIG_PREFIX/bin/zig-cc.exe"
+          "$Z/zig.exe" cc -target x86_64-windows-gnu -DILMEEE_ZIG_MODE='"c++"' /tmp/zig-wrap.c -o "$ZIG_PREFIX/bin/zig-cxx.exe"
+          echo "ILMEEE_ZIG_DIR=$Z" >> "$GITHUB_ENV"
+          echo "CC=$(cygpath -m "$ZIG_PREFIX/bin/zig-cc.exe")" >> "$GITHUB_ENV"
+          echo "CXX=$(cygpath -m "$ZIG_PREFIX/bin/zig-cxx.exe")" >> "$GITHUB_ENV"
 
       - name: Version
         id: version
@@ -72,7 +142,7 @@ jobs:
           fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "Version: $v"
-          gcc --version | head -1; cmake --version | head -1
+          "$ILMEEE_ZIG_DIR/zig.exe" version; cmake --version | head -1
 
       # Release build for distribution (local development stays Debug).
       - name: Configure
@@ -114,6 +184,8 @@ jobs:
         run: choco install innosetup -y --no-progress
 
       - name: Package (zip + installer)
+        env:
+          ILMEEE_BUNDLE_ZIG: ${{ env.ILMEEE_ZIG_DIR }}
         run: installer/windows/package.sh build "${{ steps.version.outputs.version }}"
 
       # Two artifacts, so the installer can be downloaded on its own.

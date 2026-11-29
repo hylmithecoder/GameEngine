@@ -875,6 +875,16 @@ public:
     CopyScenes();
     if (!nativeSources_.empty()) {
       auto options = DefaultScriptCompileOptions(root_);
+      if (!android) {
+        Say("Verifying compatible script compiler for IlmeeePlayer ...");
+        const auto tc = ResolveScriptToolchain(
+            root_, options, true,
+            [&](const std::string &msg) { Say("  " + msg); });
+        if (tc.state != ScriptToolchainState::Ready)
+          throw std::runtime_error("Script compiler check failed:\n" + tc.error);
+        Say("  Compiler ready: " + tc.summary +
+            (tc.bundledZig ? " [bundled Zig]" : tc.isZig ? " [Zig]" : ""));
+      }
       options.cache = stage_ / ".native-script-build";
       nlohmann::json modules = nlohmann::json::array();
       std::map<std::string, ScriptCompileOptions> androidOptions;
