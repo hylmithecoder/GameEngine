@@ -45,10 +45,13 @@ int main(int argc, char **argv) {
   const auto source = "assets/scripts/Probe.cpp";
   Write(project / source, R"cpp(
 #include "Probe.hpp"
+#include <cmath>
 void Probe::DescribeProperties(ScriptProperties &p) { p.Field("Speed", speed); p.Field("Target", target); }
 void Probe::Start() { Log("started"); gameObject.Translate({1, 0, 0}); Log("x=" + std::to_string(gameObject.GetPosition().x)); }
 void Probe::Update(float dt) {
-  gameObject.Translate({speed * dt, 0, 0});
+  // exp(dt*0) == 1 and sin(dt)*0 == 0, but neither folds away: the module
+  // must link libm (NDK clang++ invoked through its real name does that).
+  gameObject.Translate({speed * dt * std::exp(dt * 0.0f), std::sin(dt) * 0.0f, 0});
   if (target.IsValid()) target.Get().Translate({0, dt, 0});
 }
 )cpp");

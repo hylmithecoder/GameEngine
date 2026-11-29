@@ -471,6 +471,9 @@ std::vector<std::string> FindOnPath(const std::vector<std::string> &names) {
   return found;
 }
 
+// Absolute path of `program` WITHOUT resolving symlinks: compiler drivers
+// pick their mode from the name they are invoked as (NDK `clang++` is a
+// symlink to `clang`; invoked as `clang` it links neither libc++ nor libm).
 std::string ResolveExecutablePath(const std::string &program) {
   if (program.empty())
     return "";
@@ -479,8 +482,8 @@ std::string ResolveExecutablePath(const std::string &program) {
       program.find('\\') != std::string::npos) {
     const fs::path p(program);
     if (fs::is_regular_file(p, ec)) {
-      const fs::path c = fs::weakly_canonical(p, ec);
-      return ec ? fs::absolute(p, ec).string() : c.string();
+      const fs::path a = fs::absolute(p, ec);
+      return ec ? p.string() : a.lexically_normal().string();
     }
     return "";
   }
@@ -494,8 +497,8 @@ std::string ResolveExecutablePath(const std::string &program) {
 #endif
   if (hits.empty())
     return "";
-  const fs::path c = fs::weakly_canonical(hits.front(), ec);
-  return ec ? hits.front() : c.string();
+  const fs::path a = fs::absolute(hits.front(), ec);
+  return ec ? hits.front() : a.lexically_normal().string();
 }
 
 fs::path ResolveSdkIncludeDir() {

@@ -6,7 +6,8 @@
 #
 # Environment (all optional):
 #   ANDROID_HOME     SDK folder              (default ~/Android/Sdk)
-#   ANDROID_NDK      NDK folder              (default: newest in $ANDROID_HOME/ndk)
+#   ANDROID_NDK      NDK folder              (default: an installed r27+ NDK, else
+#                    the pinned one is installed — see scripts/android/setup-sdk.sh)
 #   ILMEEE_ABI       arm64-v8a | x86_64 ...  (default arm64-v8a)
 #   BUILD_TYPE       Release | Debug         (default Release; Debug ~-O0
 #                    is several times slower on phones)
@@ -19,10 +20,8 @@
 set -euo pipefail
 
 ENGINE="$(cd "$(dirname "$0")/../.." && pwd)"
-ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
-if [[ -z "${ANDROID_NDK:-}" ]]; then
-  ANDROID_NDK="$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -1 || true)"
-fi
+# Reuse an installed NDK (r27+), else install the pinned one (setup-sdk.sh).
+eval "$("$ENGINE/scripts/android/setup-sdk.sh" --env)"
 ABI="${ILMEEE_ABI:-arm64-v8a}"
 BUILD_TYPE="${BUILD_TYPE:-Release}"
 CACHE="$HOME/.ilmeeeengine/android"
