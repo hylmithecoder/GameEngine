@@ -1,5 +1,7 @@
 #include "../../../include/core_engine/ModelThumbnail.hpp"
 #include "../../../include/core_engine/PMXLoader.hpp"
+#include "../../../include/core_engine/GltfModel.hpp"
+#include "../../../include/core_engine/ModelFormats.hpp"
 #include "../../../include/core_engine/SoftwareRaster.hpp"
 #include "../../../include/core_engine/UserDataDir.hpp"
 
@@ -254,12 +256,32 @@ bool LoadFbxThumb(const std::string &path, ThumbMesh &out) {
   return !out.positions.empty();
 }
 
+// glTF is indexed; the rasterizer wants one position per corner.
+bool LoadGltfThumb(const std::string &path, ThumbMesh &out) {
+  gltf::Model model;
+  std::string error;
+  if (!gltf::Load(path, model, error))
+    return false;
+  for (const auto &p : model.parts) {
+    Part part;
+    part.first = (uint32_t)out.positions.size();
+    part.color = p.baseColor;
+    part.texture = p.texturePath;
+    for (uint32_t i = p.indexOffset; i < p.indexOffset + p.indexCount; ++i) {
+      const gltf::Vertex &v = model.vertices[model.indices[i]];
+      out.positions.push_back(v.pos);
+      out.uvs.push_back(v.uv);
+    }
+    part.count = (uint32_t)out.positions.size() - part.first;
+    if (part.count)
+      out.parts.push_back(std::move(part));
+  }
+  return !out.positions.empty();
+}
+
 } // namespace
 
-bool IsPreviewableModel(const std::string &path) {
-  const std::string ext = Lowercase(fs::path(path).extension().string());
-  return ext == ".pmx" || ext == ".obj" || ext == ".fbx";
-}
+bool IsPreviewableModel(const std::string &path) { return IsModelPath(path); }
 
 bool RenderModelThumbnail(const std::string &modelPath,
                           const std::string &pngPath, int size,
@@ -269,7 +291,8 @@ bool RenderModelThumbnail(const std::string &modelPath,
   const bool loaded = ext == ".pmx"   ? LoadPmxThumb(modelPath, mesh)
                       : ext == ".obj" ? LoadObjThumb(modelPath, mesh)
                       : ext == ".fbx" ? LoadFbxThumb(modelPath, mesh)
-                                      : false;
+                      : (ext == ".gltf" || ext == ".glb") ? LoadGltfThumb(modelPath, mesh)
+                                                          : false;
   if (!loaded) {
     error = "no geometry";
     return false;

@@ -174,6 +174,13 @@ add_library(ufbx STATIC ${CMAKE_SOURCE_DIR}/vendor/ufbx/ufbx.c)
 target_include_directories(ufbx PUBLIC ${CMAKE_SOURCE_DIR}/vendor/ufbx)
 target_link_libraries(ufbx PUBLIC m)
 
+# glTF 2.0 importer: vendored cgltf (MIT, vendor/cgltf) + the engine's loader
+# (static meshes, materials, embedded textures). Linked wherever ufbx is.
+add_library(ilmeee_gltf STATIC ${CMAKE_SOURCE_DIR}/src/cpp/core_engine/GltfModel.cpp)
+target_include_directories(ilmeee_gltf PUBLIC ${CMAKE_SOURCE_DIR}/vendor/cgltf
+    ${CMAKE_SOURCE_DIR}/include)
+target_link_libraries(ilmeee_gltf PUBLIC glm::glm)
+
 # stb_image — header-only; compiled once here so every target links the same
 # single definition instead of each TU trying to emit its own.
 add_library(stb_impl STATIC ${CMAKE_SOURCE_DIR}/vendor/stb_impl.c
@@ -283,6 +290,8 @@ target_compile_definitions(TestAnimationTooling PRIVATE ILMEEE_TEST_MOTION_DIR="
 
 add_executable(TestSceneFormat test/TestSceneFormat.cpp)
 target_link_libraries(TestSceneFormat PRIVATE glm::glm)
+add_executable(TestGltf test/TestGltf.cpp)
+target_link_libraries(TestGltf PRIVATE ilmeee_gltf)
 
 add_executable(TestPhysics test/TestPhysics.cpp src/cpp/core_engine/PhysicsWorld.cpp)
 target_link_libraries(TestPhysics PRIVATE glm::glm)
@@ -336,7 +345,7 @@ add_executable(TestGameBuild test/TestGameBuild.cpp
     src/cpp/core_engine/PMXLoader.cpp)
 target_include_directories(TestGameBuild PRIVATE ${CMAKE_SOURCE_DIR}/include
     ${GTK3_INCLUDE_DIRS} ${LIBNOTIFY_INCLUDE_DIRS})
-target_link_libraries(TestGameBuild PRIVATE glm::glm ufbx ${GTK3_LIBRARIES}
+target_link_libraries(TestGameBuild PRIVATE glm::glm ufbx ilmeee_gltf ${GTK3_LIBRARIES}
     ${LIBNOTIFY_LIBRARIES} pthread ${CMAKE_DL_LIBS} PkgConfig::SDL3)
 target_include_directories(TestGameBuild PRIVATE ${JSON_DIR})
 target_compile_definitions(TestGameBuild PRIVATE ILMEEE_SCRIPT_COMPILER="${CMAKE_CXX_COMPILER}")
@@ -394,6 +403,7 @@ target_link_libraries(IlmeeePlayer PRIVATE
     KTX::ktx
     glm::glm
     ufbx
+    ilmeee_gltf
     ${FFMPEG_LIBRARIES}
     ${GTK3_LIBRARIES}
     curl
@@ -801,6 +811,7 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     discord-gamesdk
     curl
     ufbx
+    ilmeee_gltf
 )
 
 target_link_libraries(TestBackground PRIVATE

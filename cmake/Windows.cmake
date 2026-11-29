@@ -66,6 +66,11 @@ set(IMGUI_SOURCES
 add_library(ufbx STATIC ${CMAKE_SOURCE_DIR}/vendor/ufbx/ufbx.c)
 target_include_directories(ufbx PUBLIC ${CMAKE_SOURCE_DIR}/vendor/ufbx)
 
+add_library(ilmeee_gltf STATIC ${CMAKE_SOURCE_DIR}/src/cpp/core_engine/GltfModel.cpp)
+target_include_directories(ilmeee_gltf PUBLIC ${CMAKE_SOURCE_DIR}/vendor/cgltf
+    ${CMAKE_SOURCE_DIR}/include)
+target_link_libraries(ilmeee_gltf PUBLIC glm::glm)
+
 add_library(stb_impl STATIC ${CMAKE_SOURCE_DIR}/vendor/stb_impl.c
     ${CMAKE_SOURCE_DIR}/vendor/stb_vorbis_impl.c)
 target_include_directories(stb_impl PUBLIC ${STB_INCLUDE_DIRS})
@@ -111,7 +116,7 @@ endif()
 
 set(ILMEEE_WINDOWS_TESTS
     TestNetProtocol TestWsTransport TestCollabClient TestProjectSync TestLanDiscovery TestMcpServer
-    TestSceneFormat TestTransformMath TestPhysics TestMovementScripts TestProcess)
+    TestSceneFormat TestGltf TestTransformMath TestPhysics TestMovementScripts TestProcess)
 
 add_executable(TestProcess test/TestProcess.cpp)
 target_link_libraries(TestProcess PRIVATE ilmeee_net)
@@ -129,6 +134,8 @@ add_executable(TestMcpServer test/net/TestMcpServer.cpp)
 target_link_libraries(TestMcpServer PRIVATE ilmeee_net ixwebsocket)
 add_executable(TestSceneFormat test/TestSceneFormat.cpp)
 target_link_libraries(TestSceneFormat PRIVATE glm::glm)
+add_executable(TestGltf test/TestGltf.cpp)
+target_link_libraries(TestGltf PRIVATE ilmeee_gltf)
 add_executable(TestTransformMath test/TestTransformMath.cpp)
 target_link_libraries(TestTransformMath PRIVATE glm::glm)
 add_executable(TestPhysics test/TestPhysics.cpp src/cpp/core_engine/PhysicsWorld.cpp)
@@ -193,6 +200,7 @@ target_link_libraries(IlmeeePlayer PRIVATE
     KTX::ktx
     glm::glm
     ufbx
+    ilmeee_gltf
     stb_impl
     PkgConfig::FFMPEG
     PkgConfig::CURL
@@ -347,6 +355,7 @@ target_link_libraries(GameEngineSDL PRIVATE
     OpenGL::GL
     glm::glm
     ufbx
+    ilmeee_gltf
     stb_impl
     PkgConfig::FFMPEG
     PkgConfig::CURL

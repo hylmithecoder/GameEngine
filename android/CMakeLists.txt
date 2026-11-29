@@ -78,6 +78,7 @@ add_library(main SHARED
     ${ENGINE_ROOT}/vendor/stb_impl.c
     ${ENGINE_ROOT}/vendor/stb_vorbis_impl.c
     ${ENGINE_ROOT}/vendor/ufbx/ufbx.c
+    ${ENGINE_ROOT}/src/cpp/core_engine/GltfModel.cpp
     ${IMGUI_DIR}/imgui.cpp
     ${IMGUI_DIR}/imgui_demo.cpp
     ${IMGUI_DIR}/imgui_draw.cpp
@@ -92,6 +93,7 @@ target_include_directories(main PRIVATE
     ${ENGINE_ROOT}/include
     ${ENGINE_ROOT}/include/vulkan
     ${ENGINE_ROOT}/vendor/ufbx
+    ${ENGINE_ROOT}/vendor/cgltf
     ${ENGINE_ROOT}/vendor/nlohmann
     ${GLM_INCLUDE_DIR}
     ${STB_INCLUDE_DIR}

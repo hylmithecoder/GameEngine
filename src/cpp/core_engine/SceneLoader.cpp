@@ -142,14 +142,8 @@ int LoadSceneEntity(SceneRenderer &renderer, const SceneEntity &e,
     break;
   case PrimitiveKind::ExternalObj: {
     const std::string full = ResolveAssetPath(e.externalPath, projectRoot);
-    const std::string ext = LowerExtension(Utf8Path(full));
-    // Auto-detect by extension: .pmx → PMX, .fbx → FBX, else OBJ.
-    if (ext == ".pmx")
-      ok = renderer.LoadPMXMesh(full);
-    else if (ext == ".fbx")
-      ok = renderer.LoadFbxMesh(full);
-    else
-      ok = renderer.LoadObjMesh(full);
+    // Loader picked by extension (.pmx / .fbx / .gltf / .glb, else OBJ).
+    ok = renderer.LoadModelFile(full);
     break;
   }
   case PrimitiveKind::ExternalPmx:

@@ -1,6 +1,8 @@
 #include "../../../include/core_engine/SceneRenderer.hpp"
 #include "../../../include/core_engine/Debugger.hpp"
 #include "../../../include/core_engine/PMXLoader.hpp"
+#include "../../../include/core_engine/GltfModel.hpp"
+#include "../../../include/core_engine/ModelFormats.hpp"
 #include <VkTools.hpp>
 #include <algorithm>
 #include <cctype>
@@ -2358,6 +2360,91 @@ bool SceneRenderer::LoadFbxMesh(const std::string &path) {
   return true;
 }
 
+bool SceneRenderer::LoadGltfMesh(const std::string &path) {
+  if (device == VK_NULL_HANDLE) {
+    cout << "[glTF] Vulkan context not ready, deferring load: " << path << endl;
+    return false;
+  }
+  ilmeee::gltf::Model model;
+  std::string error;
+  if (!ilmeee::gltf::Load(path, model, error)) {
+    cout << "[glTF] Failed to load " << path << ": " << error << endl;
+    return false;
+  }
+  for (const auto &w : model.warnings)
+    cout << "[glTF] " << path << ": " << w << endl;
+
+  std::vector<MeshVertex> verts(model.vertices.size());
+  for (size_t i = 0; i < verts.size(); ++i)
+    verts[i] = {model.vertices[i].pos, model.vertices[i].normal, model.vertices[i].uv};
+
+  std::vector<SubMesh> submeshes;
+  int loadedTextures = 0;
+  for (const auto &part : model.parts) {
+    SubMesh sm;
+    sm.indexOffset = part.indexOffset;
+    sm.indexCount = part.indexCount;
+    sm.name = part.name.empty() ? "Material " + std::to_string(submeshes.size()) : part.name;
+    sm.diffuse = glm::vec3(part.baseColor);
+    if (!part.texturePath.empty()) {
+      VkDescriptorSet ds = textureManager.GetTextureDescriptor(part.texturePath);
+      if (ds != VK_NULL_HANDLE) {
+        sm.texturePath = part.texturePath;
+        sm.textureDescriptor = ds;
+        sm.hasTexture = true;
+        ++loadedTextures;
+      } else {
+        cout << "[glTF] Texture not loadable (format?): " << part.texturePath << endl;
+      }
+    }
+    submeshes.push_back(std::move(sm));
+  }
+
+  Mesh3D mesh;
+  mesh.path = path;
+  mesh.aabbMin = model.boundsMin;
+  mesh.aabbMax = model.boundsMax;
+  mesh.vertexCount = (uint32_t)verts.size();
+  mesh.submeshes = std::move(submeshes);
+
+  // Same auto-fit as OBJ/PMX/FBX: center + longest axis ~1.5 units.
+  const glm::vec3 center = (model.boundsMin + model.boundsMax) * 0.5f;
+  const glm::vec3 extent = model.boundsMax - model.boundsMin;
+  const float longest = std::max(extent.x, std::max(extent.y, extent.z));
+  const float fitScale = (longest > 1e-6f) ? (1.5f / longest) : 1.0f;
+  mesh.autoFit = glm::translate(glm::scale(glm::mat4(1.0f), glm::vec3(fitScale)), -center);
+
+  mesh.cpuPositions.resize(verts.size());
+  for (size_t i = 0; i < verts.size(); ++i)
+    mesh.cpuPositions[i] = verts[i].pos;
+  mesh.cpuIndices = model.indices;
+
+  if (!UploadMeshBuffers(mesh, verts, model.indices)) {
+    cout << "[glTF] Failed to upload mesh buffers" << endl;
+    DestroyMesh(mesh);
+    return false;
+  }
+  const std::string stem = std::filesystem::path(path).stem().string();
+  mesh.displayName = stem.empty() ? "glTFModel" : stem;
+
+  cout << "[glTF] Loaded " << path << " - verts: " << verts.size()
+       << ", tris: " << (model.indices.size() / 3) << ", surfaces: " << mesh.submeshes.size()
+       << " (" << loadedTextures << " textured)" << endl;
+  meshes3d.push_back(std::move(mesh));
+  return true;
+}
+
+bool SceneRenderer::LoadModelFile(const std::string &path) {
+  const std::string ext = ilmeee::ModelExtension(path);
+  if (ext == ".pmx")
+    return LoadPMXMesh(path);
+  if (ext == ".fbx")
+    return LoadFbxMesh(path);
+  if (ext == ".gltf" || ext == ".glb")
+    return LoadGltfMesh(path);
+  return LoadObjMesh(path);
+}
+
 void SceneRenderer::UpdateCamera3D(const ViewportInput &in) {
   if (!in.hovered)
     return;
@@ -3568,15 +3655,7 @@ bool SceneRenderer::RestoreEditorSnapshot(const EditorSnapshot &snapshot) {
       it->second.pop_back();
       loaded = true;
     } else if (!entity.path.empty()) {
-      std::string ext = std::filesystem::path(entity.path).extension().string();
-      std::transform(ext.begin(), ext.end(), ext.begin(),
-                     [](unsigned char c) { return (char)std::tolower(c); });
-      if (ext == ".pmx")
-        loaded = LoadPMXMesh(entity.path);
-      else if (ext == ".fbx")
-        loaded = LoadFbxMesh(entity.path);
-      else
-        loaded = LoadObjMesh(entity.path);
+      loaded = LoadModelFile(entity.path);
     } else {
       // A nameless non-light/camera mesh cannot be reconstructed without an
       // asset path. Keep the history operation deterministic and report it

@@ -1,5 +1,6 @@
 #include "../../../include/core_engine/ModelDependencies.hpp"
 #include "../../../include/core_engine/PMXLoader.hpp"
+#include "../../../include/core_engine/GltfModel.hpp"
 #include <algorithm>
 #include <cctype>
 #include <fstream>
@@ -158,6 +159,20 @@ bool ListModelDependencies(const fs::path &model,
     return PmxDeps(model, c, error);
   if (ext == ".fbx")
     return FbxDeps(model, c, error);
+  if (ext == ".gltf" || ext == ".glb") {
+    // .bin buffers and image files next to a .gltf (a .glb is usually
+    // self-contained and lists nothing).
+    std::vector<gltf::Dependency> deps;
+    std::string err;
+    if (!gltf::ListDependencies(model.string(), deps, err)) {
+      if (error)
+        *error = err;
+      return false;
+    }
+    for (const auto &d : deps)
+      c.Add(d.source, d.relative);
+    return true;
+  }
   return ObjDeps(model, c, error);
 }
 

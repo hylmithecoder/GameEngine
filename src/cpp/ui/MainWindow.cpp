@@ -256,6 +256,8 @@ void MainWindow::OnUpdate(float deltaTime) {
   if (builder.IsStopped()) nativeScripts.Poll();
   if (mcpServer)
     mcpServer->Poll();
+  // The watcher thread only flags changes; the tree is rebuilt here.
+  projectHandler.HandleFileChanges();
   UpdateCollab(deltaTime);
   PollGameBuild();
   // Each play session starts with fresh rig angles and jump state; Builder

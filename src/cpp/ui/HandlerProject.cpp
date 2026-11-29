@@ -1573,27 +1573,42 @@ void HandlerProject::FileWatcherLoop() {
   }
 }
 
-void HandlerProject::SnapshotProjectFiles() {
-  std::lock_guard<std::mutex> lock(fileWatcherMutex);
-  try {
-    // Clear existing timestamps
-    fileTimestamps.clear();
-
-    // Recursively scan the project directory
-    for (const auto &entry : fs::recursive_directory_iterator(projectPath)) {
-      const auto path = entry.path().string();
-      const auto lastWriteTime = fs::last_write_time(entry);
-      const auto timePoint =
-          std::chrono::time_point_cast<std::chrono::system_clock::duration>(
-              lastWriteTime - fs::file_time_type::clock::now() +
-              std::chrono::system_clock::now());
-      const auto timestamp = std::chrono::system_clock::to_time_t(timePoint);
-
-      fileTimestamps[path] = timestamp;
+namespace {
+// Files the watcher reports: everything in the project except build output,
+// VCS data and the editor's own per-project state (sync cache, compiled
+// scripts), which change on their own and would refresh the tree for nothing.
+// error_code iteration: one unreadable folder no longer aborts the scan.
+std::unordered_map<std::string, std::time_t> WatchedFileTimes(const std::string &root) {
+  std::unordered_map<std::string, std::time_t> out;
+  if (root.empty())
+    return out;
+  std::error_code ec;
+  for (auto it = fs::recursive_directory_iterator(
+           root, fs::directory_options::skip_permission_denied, ec);
+       !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+    const std::string name = it->path().filename().string();
+    std::error_code fec;
+    if (it->is_directory(fec)) {
+      if (name == "build" || name == ".git" || name == ".ilmeee" || name == ".cache" ||
+          name == ".native-script-build")
+        it.disable_recursion_pending();
+      continue;
     }
-  } catch (const fs::filesystem_error &e) {
-    cerr << "Error in SnapshotProjectFiles: " << e.what() << endl;
+    const auto t = fs::last_write_time(it->path(), fec);
+    if (fec)
+      continue;
+    const auto tp = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
+        t - fs::file_time_type::clock::now() + std::chrono::system_clock::now());
+    out[it->path().string()] = std::chrono::system_clock::to_time_t(tp);
   }
+  return out;
+}
+} // namespace
+
+void HandlerProject::SnapshotProjectFiles() {
+  auto snapshot = WatchedFileTimes(projectPath);
+  std::lock_guard<std::mutex> lock(fileWatcherMutex);
+  fileTimestamps = std::move(snapshot);
 }
 
 bool HandlerProject::CheckForFileChanges() {
@@ -1609,15 +1624,8 @@ bool HandlerProject::CheckForFileChanges() {
     // Create a copy of current timestamps to identify deleted files
     auto currentTimestamps = fileTimestamps;
 
-    // Recursively scan the project directory for new/modified files
-    for (const auto &entry : fs::recursive_directory_iterator(projectPath)) {
-      const auto path = entry.path().string();
-      const auto lastWriteTime = fs::last_write_time(entry);
-      const auto timePoint =
-          std::chrono::time_point_cast<std::chrono::system_clock::duration>(
-              lastWriteTime - fs::file_time_type::clock::now() +
-              std::chrono::system_clock::now());
-      const auto timestamp = std::chrono::system_clock::to_time_t(timePoint);
+    // Scan the project for new/modified files
+    for (const auto &[path, timestamp] : WatchedFileTimes(projectPath)) {
 
       // Remove from the current timestamps map (remaining entries will be
       // deleted files)
@@ -1702,8 +1710,9 @@ void HandlerProject::HandleFileChanges() {
     // Reset flag
     fileChangesDetected = false;
 
-    // Rebuild asset tree to reflect changes
-    BuildAssetTree(projectPath);
+    // Rebuild asset tree to reflect changes (new downloads, external edits)
+    if (!projectPath.empty())
+      rootAsset = BuildAssetTree(projectPath);
 
     // Log that assets were refreshed
     cout << "Asset tree refreshed due to file changes" << endl;

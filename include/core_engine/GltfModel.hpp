@@ -1,0 +1,63 @@
+// glTF 2.0 (.gltf + .bin + images, or binary .glb) import via vendored cgltf.
+//
+// Renderer-independent: produces indexed triangles + one part per material,
+// already in the engine's space. glTF is right-handed, Y-up, meters with a
+// top-left UV origin -- the same conventions the engine uses -- so nothing is
+// flipped or rescaled here; SceneRenderer applies its usual auto-fit.
+//
+// Static geometry for now (world / props / environment): node transforms are
+// baked, skins, morph targets and animations are ignored (reported in
+// `warnings`). Textures embedded in a .glb (or as data: URIs) are written once
+// to <UserDataRoot>/cache/gltf/<key>/ so the path-based TextureManager can load
+// them. Files that need Draco / meshopt decompression are refused with a clear
+// error rather than drawn wrong.
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <glm/glm.hpp>
+#include <string>
+#include <vector>
+
+namespace ilmeee::gltf {
+
+struct Vertex {
+  glm::vec3 pos{0.0f};
+  glm::vec3 normal{0.0f, 1.0f, 0.0f};
+  glm::vec2 uv{0.0f}; // top-left origin (same as Vulkan)
+};
+
+struct Part {
+  std::string name;          // material name ("" if none)
+  glm::vec4 baseColor{1.0f}; // base color factor (linear)
+  std::string texturePath;   // absolute path of the base color image, "" = none
+  uint32_t indexOffset = 0;
+  uint32_t indexCount = 0;
+};
+
+struct Model {
+  std::vector<Vertex> vertices;
+  std::vector<uint32_t> indices;
+  std::vector<Part> parts;
+  glm::vec3 boundsMin{0.0f}, boundsMax{0.0f};
+  std::vector<std::string> warnings; // features that were skipped
+};
+
+// True for .gltf / .glb (case-insensitive).
+bool IsGltfPath(const std::string &path);
+
+// Loads every mesh instance of the default scene (all scenes if none is
+// marked default) with its node transform baked in.
+bool Load(const std::string &path, Model &out, std::string &error);
+
+// Files a .gltf needs besides itself: external buffers (.bin) and images,
+// as {absolute source, path relative to the .gltf}. A .glb with everything
+// embedded has none. Used to package / sync models.
+struct Dependency {
+  std::filesystem::path source;
+  std::filesystem::path relative;
+};
+bool ListDependencies(const std::string &path, std::vector<Dependency> &out,
+                      std::string &error);
+
+} // namespace ilmeee::gltf

@@ -110,10 +110,10 @@ json ToolList() {
                       {"index"})}},
        {{"name", "create_object"},
         {"description",
-         "Create a primitive, 3D model (.pmx/.fbx/.obj), audio source, video "
+         "Create a primitive, 3D model (.pmx/.fbx/.obj/.gltf/.glb), audio source, video "
          "screen, light, camera, or 3D text in the stopped editor scene; "
          "records Undo. For kind=\"model\", provide path (project-relative or "
-         "external .pmx/.fbx/.obj file; see list_assets). For "
+         "external .pmx/.fbx/.obj/.gltf/.glb file; see list_assets). For "
          "kind=\"audio_source\" or \"screen\", path optionally assigns the "
          "initial audio/video clip (local, external, or http(s):// stream URL)."},
         {"inputSchema",
@@ -125,7 +125,7 @@ json ToolList() {
               {"path",
                {{"type", "string"},
                 {"description",
-                 "Model file path (.pmx/.fbx/.obj) when kind=\"model\", or "
+                 "Model file path (.pmx/.fbx/.obj/.gltf/.glb) when kind=\"model\", or "
                  "optional media clip path / http(s):// URL for audio_source "
                  "and screen."}}},
               {"name",
@@ -440,7 +440,7 @@ json ToolList() {
                     {"duration", {{"type", "number"}, {"minimum", 0.2}, {"maximum", 60}}},
                     {"intensity", {{"type", "number"}, {"minimum", 0}, {"maximum", 3}}},
                     {"name", {{"type", "string"}}}, {"ops", ops}, {"overwrite", {{"type", "boolean"}}}}, {"path", "index", "type"}));
-  add("download_asset", "Download a 3D model (.pmx/.fbx/.obj), model archive (.zip/.tar.gz/.tgz/.tar.xz/.tar), texture, audio, video or animation asset from an http(s):// URL into the project's assets/ directory. Archives are safely extracted when extract=true (default) and scanned for 3D models and textures. Set spawn=true to immediately place the downloaded/extracted 3D model into the stopped editor scene.",
+  add("download_asset", "Download a 3D model (.pmx/.fbx/.obj/.gltf/.glb), model archive (.zip/.tar.gz/.tgz/.tar.xz/.tar), texture, audio, video or animation asset from an http(s):// URL into the project's assets/ directory. Archives are safely extracted when extract=true (default) and scanned for 3D models and textures. Set spawn=true to immediately place the downloaded/extracted 3D model into the stopped editor scene.",
       ObjectSchema({{"url", {{"type", "string"}, {"minLength", 8}, {"description", "http:// or https:// URL of the asset or archive to download"}}},
                     {"destination", {{"type", "string"}, {"description", "Optional project-relative path under assets/ (file path or target directory)"}}},
                     {"extract", {{"type", "boolean"}, {"description", "Auto-extract .zip/.tar.gz/.tgz/.tar.xz/.tar archives (default true)"}}},

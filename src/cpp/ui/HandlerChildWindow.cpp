@@ -9,6 +9,7 @@
 #include "../../../include/core_engine/net/Protocol.hpp"
 #include "../../../include/ui/MainWindow.hpp"
 #include <algorithm>
+#include <core_engine/ModelFormats.hpp>
 #include <cctype>
 #include <cstdio>
 #include <filesystem>
@@ -2456,8 +2457,7 @@ void MainWindow::RenderSceneWindow() {
           const std::string fname =
               std::filesystem::path(assetPath).filename().string();
 
-          const bool isModel =
-              (ext == ".obj" || ext == ".pmx" || ext == ".fbx");
+          const bool isModel = ilmeee::IsModelPath(assetPath);
           const bool isImage =
               (ext == ".png" || ext == ".jpg" || ext == ".jpeg" ||
                ext == ".bmp" || ext == ".tga" || ext == ".gif" ||
@@ -2482,9 +2482,7 @@ void MainWindow::RenderSceneWindow() {
               projectHandler.ShowNotification("Prefab added", fname,
                                               ImVec4(0.3f, 1.0f, 0.3f, 1.0f));
           } else if (isModel) {
-            bool ok = (ext == ".pmx")   ? sceneRenderer->LoadPMXMesh(assetPath)
-                      : (ext == ".fbx") ? sceneRenderer->LoadFbxMesh(assetPath)
-                                        : sceneRenderer->LoadObjMesh(assetPath);
+            bool ok = sceneRenderer->LoadModelFile(assetPath);
             if (ok && sceneRenderer->GetMesh3DCount() > 0) {
               size_t idx = sceneRenderer->GetMesh3DCount() - 1;
               glm::vec3 world(0.0f);

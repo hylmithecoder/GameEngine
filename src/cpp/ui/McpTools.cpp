@@ -5,6 +5,7 @@
 #include "core_engine/AnimationController.hpp"
 #include "core_engine/ScriptWorkspace.hpp"
 #include <algorithm>
+#include <core_engine/ModelFormats.hpp>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -490,7 +491,7 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
     std::error_code ec;
     json assets = json::array();
     auto classify = [](const std::string &ext) -> const char * {
-      if (ext == ".pmx" || ext == ".fbx" || ext == ".obj")
+      if (ilmeee::IsModelPath(ext))
         return "model";
       if (ext == ".wav" || ext == ".ogg" || ext == ".mp3" || ext == ".flac" ||
           ext == ".m4a" || ext == ".aac" || ext == ".opus")
@@ -620,7 +621,7 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
     if (destination.empty()) {
       const std::string ext = lowerStr(std::filesystem::path(defaultFile).extension().string());
       std::string subdir = "downloads";
-      if (ext == ".pmx" || ext == ".fbx" || ext == ".obj" || isArchiveName(defaultFile))
+      if (ilmeee::IsModelPath(defaultFile) || isArchiveName(defaultFile))
         subdir = "models";
       else if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".bmp" ||
                ext == ".tga" || ext == ".gif" || ext == ".psd")
@@ -734,7 +735,7 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
             it->path().lexically_relative(root).generic_string();
         extractedFiles.push_back(rel);
         const std::string ext = lowerStr(it->path().extension().string());
-        if (ext == ".pmx" || ext == ".fbx" || ext == ".obj")
+        if (ilmeee::IsModelPath(ext))
           discoveredModels.push_back(rel);
         else if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" ||
                  ext == ".bmp" || ext == ".tga" || ext == ".gif" ||
@@ -743,7 +744,7 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
       }
     } else {
       const std::string ext = lowerStr(targetPath.extension().string());
-      if (ext == ".pmx" || ext == ".fbx" || ext == ".obj")
+      if (ilmeee::IsModelPath(ext))
         discoveredModels.push_back(relDownloaded);
       else if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" ||
                ext == ".bmp" || ext == ".tga" || ext == ".gif" ||
@@ -767,7 +768,7 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
     if (spawn) {
       if (discoveredModels.empty())
         return Error("Asset downloaded to " + relDownloaded +
-                     ", but no .pmx/.fbx/.obj 3D model was found to spawn");
+                     ", but no .pmx/.fbx/.obj/.gltf/.glb 3D model was found to spawn");
       json spawnArgs = {{"kind", "model"},
                         {"path", discoveredModels.front().get<std::string>()}};
       if (!spawnName.empty())
@@ -1598,22 +1599,16 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
 
     if (kind == "model") {
       if (rawPath.empty())
-        return Error("path (.pmx/.fbx/.obj) is required when kind is \"model\"");
+        return Error("path (.pmx/.fbx/.obj/.gltf/.glb) is required when kind is \"model\"");
       std::filesystem::path resolved(rawPath);
       if (resolved.is_relative() && !projectHandler.projectPath.empty())
         resolved = std::filesystem::path(projectHandler.projectPath) / resolved;
       std::error_code ec;
       if (!std::filesystem::is_regular_file(resolved, ec))
         return Error("Model file not found: " + rawPath);
-      std::string ext = resolved.extension().string();
-      std::transform(ext.begin(), ext.end(), ext.begin(),
-                     [](unsigned char c) { return (char)std::tolower(c); });
-      if (ext != ".pmx" && ext != ".fbx" && ext != ".obj")
-        return Error("Model path must be .pmx, .fbx, or .obj");
-      const bool ok =
-          (ext == ".pmx")   ? sceneRenderer->LoadPMXMesh(resolved.string())
-          : (ext == ".fbx") ? sceneRenderer->LoadFbxMesh(resolved.string())
-                            : sceneRenderer->LoadObjMesh(resolved.string());
+      if (!ilmeee::IsModelPath(resolved.string()))
+        return Error("Model path must be .pmx, .fbx, .obj, .gltf or .glb");
+      const bool ok = sceneRenderer->LoadModelFile(resolved.string());
       if (!ok || sceneRenderer->GetMesh3DCount() <= count)
         return Error("Failed to load model: " + rawPath);
       const size_t createdIdx = sceneRenderer->GetMesh3DCount() - 1;
