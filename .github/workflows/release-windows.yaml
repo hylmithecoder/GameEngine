@@ -88,7 +88,9 @@ jobs:
           fi
           mkdir -p "$ZIG_PREFIX/bin"
           Z_WIN="$(cygpath -w "$Z/zig.exe" | sed 's/\\/\\\\/g')"
-          cat > /tmp/zig-wrap.c <<EOF
+          # Quoted heredoc: the C source is written verbatim (an unquoted one
+          # turns '\\' into '\'); the zig.exe path comes in via -DILMEEE_ZIG_EXE.
+          cat > /tmp/zig-wrap.c <<'EOF'
           #include <process.h>
           #include <stdlib.h>
           #include <string.h>
@@ -115,17 +117,17 @@ jobs:
           }
           int main(int argc, char **argv) {
             char **out = (char **)malloc(sizeof(char *) * (argc + 4));
-            out[0] = qarg("$Z_WIN");
+            out[0] = qarg(ILMEEE_ZIG_EXE);
             out[1] = ILMEEE_ZIG_MODE;
             out[2] = "-target";
             out[3] = "x86_64-windows-gnu";
             for (int i = 1; i < argc; ++i) out[i + 3] = qarg(argv[i]);
             out[argc + 3] = NULL;
-            return _spawnv(_P_WAIT, "$Z_WIN", (const char *const *)out);
+            return _spawnv(_P_WAIT, ILMEEE_ZIG_EXE, (const char *const *)out);
           }
           EOF
-          "$Z/zig.exe" cc -target x86_64-windows-gnu -DILMEEE_ZIG_MODE='"cc"' /tmp/zig-wrap.c -o "$ZIG_PREFIX/bin/zig-cc.exe"
-          "$Z/zig.exe" cc -target x86_64-windows-gnu -DILMEEE_ZIG_MODE='"c++"' /tmp/zig-wrap.c -o "$ZIG_PREFIX/bin/zig-cxx.exe"
+          "$Z/zig.exe" cc -target x86_64-windows-gnu -DILMEEE_ZIG_EXE="\"$Z_WIN\"" -DILMEEE_ZIG_MODE='"cc"' /tmp/zig-wrap.c -o "$ZIG_PREFIX/bin/zig-cc.exe"
+          "$Z/zig.exe" cc -target x86_64-windows-gnu -DILMEEE_ZIG_EXE="\"$Z_WIN\"" -DILMEEE_ZIG_MODE='"c++"' /tmp/zig-wrap.c -o "$ZIG_PREFIX/bin/zig-cxx.exe"
           echo "ILMEEE_ZIG_DIR=$Z" >> "$GITHUB_ENV"
           echo "CC=$(cygpath -m "$ZIG_PREFIX/bin/zig-cc.exe")" >> "$GITHUB_ENV"
           echo "CXX=$(cygpath -m "$ZIG_PREFIX/bin/zig-cxx.exe")" >> "$GITHUB_ENV"
