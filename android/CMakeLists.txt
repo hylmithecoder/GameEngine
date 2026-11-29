@@ -73,6 +73,7 @@ add_library(main SHARED
     ${ENGINE_ROOT}/src/cpp/core_engine/TextureManager.cpp
     ${ENGINE_ROOT}/src/cpp/core_engine/PMXLoader.cpp
     ${ENGINE_ROOT}/src/cpp/vulkan/VulkanBase.cpp
+    ${ENGINE_ROOT}/src/cpp/vulkan/VulkanDiagnostics.cpp
     ${ENGINE_ROOT}/src/cpp/vulkan/VkTools.cpp
     ${ENGINE_ROOT}/vendor/stb_impl.c
     ${ENGINE_ROOT}/vendor/stb_vorbis_impl.c

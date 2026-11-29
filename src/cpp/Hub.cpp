@@ -47,6 +47,7 @@
 #include <core_engine/net/LanDiscovery.hpp>
 #include <core_engine/net/CollabClient.hpp>
 #include <core_engine/net/ProjectSync.hpp>
+#include <hub/HubIcons.hpp>
 #include <json.hpp>
 #include <nfd.hpp>
 
@@ -162,11 +163,31 @@ struct McpSettings {
 // deep debugging.
 // ---------------------------------------------------------------------------
 
+enum class LogLevel { Info, Success, Warning, Error };
+
 struct LogEntry {
-  std::string channel; // "Hub" or "Editor:<pid>"
+  std::string channel; // "Hub", "LAN server" or "Editor:<pid>"
   std::string time;    // "HH:MM:SS"
   std::string text;
+  LogLevel level = LogLevel::Info;
 };
+
+// Level from the line itself: the engine prints "[ERROR]" / "[WARNING]" /
+// "[SUCCESS]" / "[CRASH]", the Rust server " ERROR " / " WARN ", and the Hub's
+// own messages say "failed".
+static LogLevel DetectLogLevel(const std::string &t) {
+  auto has = [&](const char *s) { return t.find(s) != std::string::npos; };
+  if (has("[ERROR]") || has("[CRASH]") || has("[FATAL]") || has(" ERROR ") ||
+      has("error:") || has("panicked") || has("failed:") || has(" failed ") ||
+      has("FAILED"))
+    return LogLevel::Error;
+  if (has("[WARNING]") || has("[WARN]") || has(" WARN ") || has("warning:") ||
+      has("Warning:"))
+    return LogLevel::Warning;
+  if (has("[SUCCESS]"))
+    return LogLevel::Success;
+  return LogLevel::Info;
+}
 
 class LogStore {
 public:
@@ -182,7 +203,8 @@ public:
     std::snprintf(tbuf, sizeof(tbuf), "%02d:%02d:%02d", tm.tm_hour, tm.tm_min,
                   tm.tm_sec);
     std::lock_guard<std::mutex> lk(mu);
-    entries.push_back({std::move(channel), tbuf, std::move(text)});
+    const LogLevel level = DetectLogLevel(text);
+    entries.push_back({std::move(channel), tbuf, std::move(text), level});
     while (entries.size() > kMax)
       entries.pop_front();
     bumped = true;
@@ -208,6 +230,43 @@ private:
   mutable std::mutex mu;
   std::deque<LogEntry> entries;
   bool bumped = false;
+};
+
+// Banners at the top of the Hub ("the editor could not start"), posted from
+// reader threads, shown and dismissed on the UI thread.
+struct HubNotice {
+  std::string title, detail;
+  std::string channel; // console channel "Show log" jumps to ("" = none)
+  bool error = true;
+};
+
+class NoticeBoard {
+public:
+  void Post(HubNotice n) {
+    std::lock_guard<std::mutex> lk(mu);
+    // One banner per channel: a newer one replaces it.
+    items.erase(std::remove_if(items.begin(), items.end(),
+                               [&](const HubNotice &o) {
+                                 return !n.channel.empty() && o.channel == n.channel;
+                               }),
+                items.end());
+    items.push_back(std::move(n));
+    while (items.size() > 4)
+      items.erase(items.begin());
+  }
+  std::vector<HubNotice> Snapshot() {
+    std::lock_guard<std::mutex> lk(mu);
+    return items;
+  }
+  void Dismiss(size_t i) {
+    std::lock_guard<std::mutex> lk(mu);
+    if (i < items.size())
+      items.erase(items.begin() + (long)i);
+  }
+
+private:
+  std::mutex mu;
+  std::vector<HubNotice> items;
 };
 
 // Strip ANSI escape sequences (the editor's Debug::Log writes colored
@@ -466,6 +525,26 @@ public:
     logStore.Push("Hub", "IlmeeeHub started.");
   }
 
+  // Debug screenshots (ILMEEE_HUB_PAGE): start on a page, with sample log
+  // lines and a notice so every console / banner state is visible.
+  void ShowPageForScreenshot(const std::string &page) {
+    currentSection = page == "online"     ? Section::Online
+                     : page == "settings" ? Section::Settings
+                     : page == "templates" ? Section::Templates
+                                           : Section::Projects;
+    logStore.Push("Editor:4242", "[INFO] Initializing Application Manager...");
+    logStore.Push("Editor:4242", "[WARNING] [VulkanCheck]   GPU: Intel");
+    logStore.Push("Editor:4242",
+                  "[ERROR] Window could not be created! SDL Error: Installed Vulkan doesn't "
+                  "implement the VK_KHR_surface extension");
+    logStore.Push("LAN server", "INFO ilmeee_realtime: listening on 0.0.0.0:9230");
+    logStore.Push("Hub", "[SUCCESS] 'My-First-Project' is up to date: 260 files (625.8 MB)");
+    notices.Post({"The editor could not start: Vulkan is not available",
+                  "Your GPU driver has no working Vulkan. The log lists what was found on "
+                  "this computer and what to install.",
+                  "Editor:4242", true});
+  }
+
   ~IlmeeeHub() {
     // Coupling editor lifetime to Hub keeps the log capture loop honest
     // — without termination the child's pipe would never EOF and the
@@ -576,8 +655,12 @@ public:
     child->alive.store(true);
 
     LogStore *store = &logStore;
+    NoticeBoard *board = &notices;
     const std::string label = child->label;
-    child->reader = std::thread([label, store, child]() {
+    const std::string projName = fs::path(projectPath).filename().string();
+    child->reader = std::thread([label, store, board, child, projName]() {
+      bool vulkanProblem = false;
+      std::string lastError;
       std::string buf;
       char chunk[4096];
       long n;
@@ -590,6 +673,10 @@ public:
           if (!line.empty() && line.back() == '\r')
             line.pop_back();
           std::string clean = StripAnsi(line);
+          if (clean.find("[VulkanCheck]") != std::string::npos)
+            vulkanProblem = true;
+          if (DetectLogLevel(clean) == LogLevel::Error)
+            lastError = clean;
           const std::string marker = "[MCP] Session token: ";
           const size_t tokenPos = clean.find(marker);
           if (tokenPos != std::string::npos) {
@@ -608,6 +695,15 @@ public:
       if (code == 127)
         exitMsg += " - editor binary not found or not runnable";
       store->Push("Hub", exitMsg);
+      if (vulkanProblem)
+        board->Post({"The editor could not start: Vulkan is not available",
+                     "Your GPU driver has no working Vulkan. The log lists what was found "
+                     "on this computer and what to install.",
+                     label, true});
+      else if (code != 0)
+        board->Post({"The editor for '" + projName + "' closed with an error (code " +
+                         std::to_string(code) + ")",
+                     lastError.empty() ? "See the log for details." : lastError, label, true});
     });
 
     children.push_back(child);
@@ -618,38 +714,177 @@ public:
     return true;
   }
 
+  // ---------------- Look & feel ----------------
+  // One palette for every page: neutral buttons, one accent for the main
+  // action of a block, red only for destructive things.
+  struct Pal {
+    static ImVec4 Accent() { return ImVec4(0.33f, 0.53f, 0.88f, 1.0f); }
+    static ImVec4 AccentHover() { return ImVec4(0.40f, 0.60f, 0.94f, 1.0f); }
+    static ImVec4 AccentActive() { return ImVec4(0.28f, 0.46f, 0.78f, 1.0f); }
+    static ImVec4 AccentText() { return ImVec4(0.66f, 0.79f, 0.98f, 1.0f); }
+    static ImVec4 Neutral() { return ImVec4(0.165f, 0.176f, 0.198f, 1.0f); }
+    static ImVec4 NeutralHover() { return ImVec4(0.215f, 0.230f, 0.258f, 1.0f); }
+    static ImVec4 NeutralActive() { return ImVec4(0.255f, 0.272f, 0.305f, 1.0f); }
+    static ImVec4 Card() { return ImVec4(0.112f, 0.120f, 0.135f, 1.0f); }
+    static ImVec4 CardBorder() { return ImVec4(0.22f, 0.245f, 0.28f, 0.70f); }
+    static ImVec4 Success() { return ImVec4(0.47f, 0.84f, 0.58f, 1.0f); }
+    static ImVec4 Warn() { return ImVec4(0.98f, 0.77f, 0.34f, 1.0f); }
+    static ImVec4 Error() { return ImVec4(0.98f, 0.47f, 0.44f, 1.0f); }
+    static ImVec4 Muted() { return ImVec4(0.56f, 0.60f, 0.66f, 1.0f); }
+    static ImVec4 Lan() { return ImVec4(0.45f, 0.80f, 0.60f, 1.0f); }
+  };
+
+  enum class Btn { Primary, Secondary, Ghost, Danger };
+
+  static void PushBtn(Btn k) {
+    switch (k) {
+    case Btn::Primary:
+      ImGui::PushStyleColor(ImGuiCol_Button, Pal::Accent());
+      ImGui::PushStyleColor(ImGuiCol_ButtonHovered, Pal::AccentHover());
+      ImGui::PushStyleColor(ImGuiCol_ButtonActive, Pal::AccentActive());
+      break;
+    case Btn::Secondary:
+      ImGui::PushStyleColor(ImGuiCol_Button, Pal::Neutral());
+      ImGui::PushStyleColor(ImGuiCol_ButtonHovered, Pal::NeutralHover());
+      ImGui::PushStyleColor(ImGuiCol_ButtonActive, Pal::NeutralActive());
+      break;
+    case Btn::Ghost:
+      ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
+      ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(1, 1, 1, 0.07f));
+      ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(1, 1, 1, 0.12f));
+      break;
+    case Btn::Danger:
+      ImGui::PushStyleColor(ImGuiCol_Button, Pal::Neutral());
+      ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.56f, 0.21f, 0.23f, 1.0f));
+      ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.64f, 0.24f, 0.26f, 1.0f));
+      break;
+    }
+  }
+
+  // Text button; put an HICON_* in front of the label for an icon.
+  static bool Button(const char *label, Btn k = Btn::Secondary, ImVec2 size = ImVec2(0, 0)) {
+    PushBtn(k);
+    const bool r = ImGui::Button(label, size);
+    ImGui::PopStyleColor(3);
+    return r;
+  }
+
+  // Compact button for secondary actions inside cards.
+  static bool SmallButton(const char *label, Btn k = Btn::Secondary) {
+    PushBtn(k);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8, 3));
+    const bool r = ImGui::Button(label);
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor(3);
+    return r;
+  }
+
+  // Square icon-only button (tooltip says what it does). `on` = toggled state.
+  static bool IconButton(const char *icon, const char *id, const char *tip,
+                         Btn k = Btn::Ghost, bool on = false) {
+    ImGui::PushID(id);
+    PushBtn(on ? Btn::Primary : k);
+    if (on)
+      ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.33f, 0.53f, 0.88f, 0.35f));
+    const float h = ImGui::GetFrameHeight();
+    const bool r = ImGui::Button(icon, ImVec2(h, h));
+    if (on)
+      ImGui::PopStyleColor();
+    ImGui::PopStyleColor(3);
+    ImGui::PopID();
+    if (tip)
+      ImGui::SetItemTooltip("%s", tip);
+    return r;
+  }
+
+  // Section heading inside a page: icon + title + optional one-line help.
+  static void Heading(const char *icon, const char *title, const char *help = nullptr) {
+    ImGui::Spacing();
+    ImGui::PushStyleColor(ImGuiCol_Text, Pal::AccentText());
+    ImGui::TextUnformatted(icon);
+    ImGui::PopStyleColor();
+    ImGui::SameLine(0, 8);
+    ImGui::TextUnformatted(title);
+    if (help) {
+      ImGui::PushStyleColor(ImGuiCol_Text, Pal::Muted());
+      ImGui::PushTextWrapPos(0.0f);
+      ImGui::TextUnformatted(help);
+      ImGui::PopTextWrapPos();
+      ImGui::PopStyleColor();
+    }
+    ImGui::Spacing();
+  }
+
+  // Colored status line with a leading icon.
+  static void StatusText(const char *icon, ImVec4 col, const std::string &text) {
+    ImGui::PushStyleColor(ImGuiCol_Text, col);
+    ImGui::TextUnformatted(icon);
+    ImGui::SameLine(0, 6);
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextUnformatted(text.c_str());
+    ImGui::PopTextWrapPos();
+    ImGui::PopStyleColor();
+  }
+
+  // Small rounded label (e.g. ONLINE / LAN / RUNNING).
+  static void Chip(const char *text, ImVec4 col) {
+    const ImVec2 pad(7, 2);
+    const ImVec2 ts = ImGui::CalcTextSize(text);
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(p, ImVec2(p.x + ts.x + pad.x * 2, p.y + ts.y + pad.y * 2),
+                      ImGui::GetColorU32(ImVec4(col.x, col.y, col.z, 0.16f)), 9.0f);
+    dl->AddText(ImVec2(p.x + pad.x, p.y + pad.y), ImGui::GetColorU32(col), text);
+    ImGui::Dummy(ImVec2(ts.x + pad.x * 2, ts.y + pad.y * 2));
+  }
+
   void SetupTheme() {
     ImGuiStyle &s = ImGui::GetStyle();
     ImVec4 *c = s.Colors;
     c[ImGuiCol_WindowBg] = ImVec4(0.075f, 0.080f, 0.088f, 1.0f);
     c[ImGuiCol_ChildBg] = ImVec4(0.085f, 0.090f, 0.100f, 1.0f);
-    c[ImGuiCol_PopupBg] = ImVec4(0.13f, 0.14f, 0.16f, 0.99f);
-    c[ImGuiCol_FrameBg] = ImVec4(0.15f, 0.16f, 0.18f, 1.0f);
-    c[ImGuiCol_FrameBgHovered] = ImVec4(0.19f, 0.21f, 0.24f, 1.0f);
-    c[ImGuiCol_FrameBgActive] = ImVec4(0.22f, 0.28f, 0.36f, 1.0f);
-    c[ImGuiCol_Button] = ImVec4(0.22f, 0.30f, 0.43f, 1.0f);
-    c[ImGuiCol_ButtonHovered] = ImVec4(0.28f, 0.38f, 0.52f, 1.0f);
-    c[ImGuiCol_ButtonActive] = ImVec4(0.32f, 0.43f, 0.58f, 1.0f);
+    c[ImGuiCol_PopupBg] = ImVec4(0.12f, 0.128f, 0.145f, 0.99f);
+    c[ImGuiCol_FrameBg] = ImVec4(0.135f, 0.145f, 0.163f, 1.0f);
+    c[ImGuiCol_FrameBgHovered] = ImVec4(0.17f, 0.185f, 0.21f, 1.0f);
+    c[ImGuiCol_FrameBgActive] = ImVec4(0.19f, 0.24f, 0.32f, 1.0f);
+    c[ImGuiCol_Button] = Pal::Neutral();
+    c[ImGuiCol_ButtonHovered] = Pal::NeutralHover();
+    c[ImGuiCol_ButtonActive] = Pal::NeutralActive();
     c[ImGuiCol_Header] = ImVec4(0.19f, 0.25f, 0.34f, 1.0f);
-    c[ImGuiCol_HeaderHovered] = ImVec4(0.23f, 0.30f, 0.39f, 1.0f);
-    c[ImGuiCol_HeaderActive] = ImVec4(0.27f, 0.36f, 0.48f, 1.0f);
-    c[ImGuiCol_CheckMark] = ImVec4(0.70f, 0.82f, 0.98f, 1.0f);
+    c[ImGuiCol_HeaderHovered] = ImVec4(0.21f, 0.27f, 0.36f, 1.0f);
+    c[ImGuiCol_HeaderActive] = ImVec4(0.25f, 0.33f, 0.45f, 1.0f);
+    c[ImGuiCol_Tab] = ImVec4(0.11f, 0.12f, 0.135f, 1.0f);
+    c[ImGuiCol_TabHovered] = ImVec4(0.22f, 0.30f, 0.42f, 1.0f);
+    c[ImGuiCol_TabSelected] = ImVec4(0.18f, 0.25f, 0.36f, 1.0f);
+    c[ImGuiCol_TabSelectedOverline] = Pal::Accent();
+    c[ImGuiCol_CheckMark] = Pal::AccentText();
+    c[ImGuiCol_SliderGrab] = Pal::Accent();
     c[ImGuiCol_Text] = ImVec4(0.91f, 0.93f, 0.95f, 1.0f);
-    c[ImGuiCol_TextDisabled] = ImVec4(0.56f, 0.60f, 0.65f, 1.0f);
-    c[ImGuiCol_Border] = ImVec4(0.28f, 0.31f, 0.35f, 0.55f);
-    c[ImGuiCol_Separator] = ImVec4(0.25f, 0.28f, 0.32f, 0.65f);
+    c[ImGuiCol_TextDisabled] = Pal::Muted();
+    c[ImGuiCol_Border] = ImVec4(0.24f, 0.27f, 0.31f, 0.55f);
+    c[ImGuiCol_Separator] = ImVec4(0.22f, 0.25f, 0.29f, 0.70f);
+    c[ImGuiCol_SeparatorHovered] = Pal::Accent();
+    c[ImGuiCol_SeparatorActive] = Pal::AccentHover();
+    c[ImGuiCol_ScrollbarBg] = ImVec4(0, 0, 0, 0);
+    c[ImGuiCol_ScrollbarGrab] = ImVec4(0.22f, 0.24f, 0.27f, 1.0f);
+    c[ImGuiCol_PlotHistogram] = Pal::Accent();
+    c[ImGuiCol_ModalWindowDimBg] = ImVec4(0.02f, 0.02f, 0.03f, 0.60f);
     s.WindowRounding = 7.0f;
     s.ChildRounding = 8.0f;
     s.FrameRounding = 5.0f;
     s.PopupRounding = 6.0f;
     s.GrabRounding = 4.0f;
+    s.TabRounding = 5.0f;
+    s.ScrollbarRounding = 6.0f;
+    s.ScrollbarSize = 11.0f;
     s.WindowPadding = ImVec2(14, 14);
     s.FramePadding = ImVec2(11, 7);
     s.ItemSpacing = ImVec2(9, 9);
+    s.SeparatorTextBorderSize = 1.0f;
+    s.SeparatorTextPadding = ImVec2(0, 4);
   }
 
-  // Top-level render — single full-window root, two-pane top + console
-  // strip at the bottom for the unified log feed.
+  // Top-level render: sidebar + page on top, resizable console at the bottom.
   void Render() {
     const ImGuiViewport *vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->WorkPos);
@@ -662,15 +897,38 @@ public:
     ImGui::Begin("##IlmeeeHubRoot", nullptr, flags);
     ImGui::PopStyleVar();
 
-    const float consoleHeight = consoleVisible ? 230.0f : 28.0f;
+    const float total = ImGui::GetContentRegionAvail().y;
+    const float collapsed = ImGui::GetFrameHeight() + 18.0f;
+    consoleHeight = std::clamp(consoleHeight, 140.0f, std::max(140.0f, total * 0.75f));
+    const float bottom = consoleVisible ? consoleHeight : collapsed;
+    const float splitter = consoleVisible ? 6.0f : 0.0f;
 
-    ImGui::BeginChild("##HubTop", ImVec2(0, -consoleHeight), false);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
+    ImGui::BeginChild("##HubTop", ImVec2(0, -(bottom + splitter)), false);
+    ImGui::PopStyleVar();
     DrawSidebar();
     ImGui::SameLine(0.0f, 0.0f);
     DrawMainPane();
     ImGui::EndChild();
 
+    if (consoleVisible) {
+      // Drag the strip above the console to resize it.
+      ImGui::InvisibleButton("##ConsoleSplitter", ImVec2(-1, splitter));
+      const bool hot = ImGui::IsItemHovered() || ImGui::IsItemActive();
+      if (hot)
+        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+      if (ImGui::IsItemActive())
+        consoleHeight -= ImGui::GetIO().MouseDelta.y;
+      const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+      const float mid = (a.y + b.y) * 0.5f;
+      ImGui::GetWindowDrawList()->AddLine(
+          ImVec2(a.x, mid), ImVec2(b.x, mid),
+          ImGui::GetColorU32(hot ? Pal::Accent() : ImVec4(0.20f, 0.22f, 0.25f, 1.0f)),
+          hot ? 2.0f : 1.0f);
+    }
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(9, 9));
     DrawConsole();
+    ImGui::PopStyleVar();
 
     ImGui::End();
     PollSyncJob();
@@ -680,76 +938,220 @@ public:
   }
 
   // ---------------- Console (unified log feed) ----------------
+  static ImVec4 ChannelColor(const std::string &ch) {
+    if (ch == "Hub")
+      return ImVec4(0.55f, 0.78f, 1.00f, 1.0f);
+    if (ch == "LAN server")
+      return Pal::Lan();
+    if (ch.rfind("Editor", 0) == 0)
+      return ImVec4(0.95f, 0.80f, 0.50f, 1.0f);
+    return ImVec4(0.78f, 0.70f, 0.95f, 1.0f);
+  }
+
+  static const char *LevelIcon(LogLevel l) {
+    switch (l) {
+    case LogLevel::Error: return HICON_ERROR;
+    case LogLevel::Warning: return HICON_WARN;
+    case LogLevel::Success: return HICON_CHECK;
+    default: return nullptr;
+    }
+  }
+
+  static ImVec4 LevelColor(LogLevel l) {
+    switch (l) {
+    case LogLevel::Error: return Pal::Error();
+    case LogLevel::Warning: return Pal::Warn();
+    case LogLevel::Success: return Pal::Success();
+    default: return ImVec4(0.86f, 0.88f, 0.91f, 1.0f);
+    }
+  }
+
+  // Short tab name: "Editor:1234" -> "Editor 1234 (<project>)".
+  std::string ChannelTitle(const std::string &ch) const {
+    for (const auto &c : children)
+      if (c->label == ch) {
+        const std::string proj = fs::path(c->projectPath).filename().string();
+        return "Editor " + std::to_string(c->pid) + (proj.empty() ? "" : " - " + proj) +
+               (c->alive ? "" : " (closed)");
+      }
+    return ch;
+  }
+
   void DrawConsole() {
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.05f, 0.05f, 0.07f, 1.0f));
-    ImGui::BeginChild("##Console", ImVec2(0, 0), true);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.058f, 0.061f, 0.072f, 1.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12, 9));
+    ImGui::BeginChild("##Console", ImVec2(0, 0), ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGui::PopStyleVar();
     ImGui::PopStyleColor();
 
-    // Toolbar
-    if (ImGui::ArrowButton("##ConsoleToggle",
-                           consoleVisible ? ImGuiDir_Down : ImGuiDir_Up)) {
-      consoleVisible = !consoleVisible;
+    const auto snap = logStore.Snapshot();
+    // Channels in order of first appearance; Hub first.
+    std::vector<std::string> channels{"Hub"};
+    size_t errors = 0, warnings = 0;
+    for (const auto &e : snap) {
+      if (std::find(channels.begin(), channels.end(), e.channel) == channels.end())
+        channels.push_back(e.channel);
+      errors += e.level == LogLevel::Error;
+      warnings += e.level == LogLevel::Warning;
     }
-    ImGui::SameLine();
-    ImGui::Text("Console");
-    ImGui::SameLine();
-    ImGui::TextDisabled("(%d entries)", (int)logStore.Snapshot().size());
+    for (const auto &c : children)
+      if (std::find(channels.begin(), channels.end(), c->label) == channels.end())
+        channels.push_back(c->label);
+    if (!consoleChannel.empty() &&
+        std::find(channels.begin(), channels.end(), consoleChannel) == channels.end())
+      consoleChannel.clear();
 
+    // ---- header: toggle, title, counters, channel tabs ----
+    if (IconButton(consoleVisible ? HICON_CHEVRON_DOWN : HICON_CHEVRON_UP, "toggle",
+                   consoleVisible ? "Hide the console" : "Show the console"))
+      consoleVisible = !consoleVisible;
+    ImGui::SameLine(0, 6);
+    ImGui::AlignTextToFramePadding();
+    ImGui::PushStyleColor(ImGuiCol_Text, Pal::AccentText());
+    ImGui::TextUnformatted(HICON_TERMINAL);
+    ImGui::PopStyleColor();
+    ImGui::SameLine(0, 6);
+    ImGui::TextUnformatted("Console");
+    ImGui::SameLine(0, 10);
+    if (errors) {
+      ImGui::TextColored(Pal::Error(), HICON_ERROR " %zu", errors);
+      ImGui::SameLine(0, 8);
+    }
+    if (warnings) {
+      ImGui::TextColored(Pal::Warn(), HICON_WARN " %zu", warnings);
+      ImGui::SameLine(0, 8);
+    }
+    if (!errors && !warnings) {
+      ImGui::TextDisabled("%zu lines", snap.size());
+      ImGui::SameLine(0, 8);
+    }
     if (!consoleVisible) {
       ImGui::EndChild();
       return;
     }
 
-    ImGui::SameLine();
-    if (ImGui::Button("Clear"))
-      logStore.Clear();
-    ImGui::SameLine();
-    ImGui::Checkbox("Auto-scroll", &consoleAutoScroll);
-    ImGui::SameLine();
-    ImGui::PushItemWidth(220);
-    ImGui::InputTextWithHint("##LogFilter", "Filter text...", consoleFilter,
+    ImGui::SameLine(0, 14);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10, 5));
+    auto tab = [&](const std::string &id, const std::string &title) {
+      const bool sel = consoleChannel == id;
+      PushBtn(sel ? Btn::Primary : Btn::Ghost);
+      if (sel)
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.33f, 0.53f, 0.88f, 0.30f));
+      if (ImGui::Button((title + "##ch" + id).c_str()))
+        consoleChannel = id;
+      if (sel)
+        ImGui::PopStyleColor();
+      ImGui::PopStyleColor(3);
+      ImGui::SameLine(0, 2);
+    };
+    tab("", "All");
+    for (const auto &ch : channels)
+      tab(ch, ChannelTitle(ch));
+    ImGui::PopStyleVar();
+    ImGui::NewLine();
+
+    // ---- toolbar: filter, level toggles, auto-scroll, copy, clear ----
+    ImGui::SetNextItemWidth(std::min(280.0f, ImGui::GetContentRegionAvail().x * 0.35f));
+    ImGui::InputTextWithHint("##LogFilter", HICON_SEARCH "  Filter lines...", consoleFilter,
                              IM_ARRAYSIZE(consoleFilter));
-    ImGui::PopItemWidth();
-    ImGui::SameLine();
+    ImGui::SameLine(0, 10);
+    if (IconButton(HICON_INFO, "lvlInfo", "Show info lines", Btn::Ghost, showInfo))
+      showInfo = !showInfo;
+    ImGui::SameLine(0, 2);
+    if (IconButton(HICON_WARN, "lvlWarn", "Show warnings", Btn::Ghost, showWarn))
+      showWarn = !showWarn;
+    ImGui::SameLine(0, 2);
+    if (IconButton(HICON_ERROR, "lvlErr", "Show errors", Btn::Ghost, showError))
+      showError = !showError;
 
-    // Channel selector populated from active children.
-    const char *currentChannel =
-        consoleChannel.empty() ? "All" : consoleChannel.c_str();
-    ImGui::PushItemWidth(140);
-    if (ImGui::BeginCombo("##Channel", currentChannel)) {
-      if (ImGui::Selectable("All", consoleChannel.empty()))
-        consoleChannel.clear();
-      if (ImGui::Selectable("Hub", consoleChannel == "Hub"))
-        consoleChannel = "Hub";
-      for (const auto &c : children) {
-        bool sel = consoleChannel == c->label;
-        if (ImGui::Selectable(c->label.c_str(), sel))
-          consoleChannel = c->label;
-      }
-      ImGui::EndCombo();
-    }
-    ImGui::PopItemWidth();
-
-    ImGui::Separator();
-
-    // Log scroll area
-    ImGui::BeginChild("##LogScroll", ImVec2(0, 0), false,
-                      ImGuiWindowFlags_HorizontalScrollbar);
-    auto snap = logStore.Snapshot();
-    const std::string filter = consoleFilter;
-    for (const auto &e : snap) {
+    // Lines that pass the filters (indices into snap).
+    std::vector<size_t> rows;
+    rows.reserve(snap.size());
+    std::string filter = consoleFilter;
+    std::transform(filter.begin(), filter.end(), filter.begin(),
+                   [](unsigned char ch) { return (char)std::tolower(ch); });
+    for (size_t i = 0; i < snap.size(); ++i) {
+      const auto &e = snap[i];
       if (!consoleChannel.empty() && e.channel != consoleChannel)
         continue;
-      if (!filter.empty() && e.text.find(filter) == std::string::npos &&
-          e.channel.find(filter) == std::string::npos)
+      const bool lvlOk = e.level == LogLevel::Error     ? showError
+                         : e.level == LogLevel::Warning ? showWarn
+                                                        : showInfo;
+      if (!lvlOk)
         continue;
-      ImVec4 col = (e.channel == "Hub") ? ImVec4(0.55f, 0.80f, 1.00f, 1.0f)
-                                        : ImVec4(0.95f, 0.85f, 0.55f, 1.0f);
-      ImGui::TextColored(col, "[%s][%s]", e.time.c_str(), e.channel.c_str());
-      ImGui::SameLine();
-      ImGui::TextUnformatted(e.text.c_str());
+      if (!filter.empty()) {
+        std::string low = e.text;
+        std::transform(low.begin(), low.end(), low.begin(),
+                       [](unsigned char ch) { return (char)std::tolower(ch); });
+        if (low.find(filter) == std::string::npos)
+          continue;
+      }
+      rows.push_back(i);
     }
-    bool bumped = logStore.ConsumeBump();
+
+    const float right = 3 * (ImGui::GetFrameHeight() + 2) + 8;
+    ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 10, ImGui::GetWindowWidth() - right - 12));
+    if (IconButton(HICON_SCROLL_END, "autoscroll",
+                   consoleAutoScroll ? "Auto-scroll is on" : "Auto-scroll is off",
+                   Btn::Ghost, consoleAutoScroll))
+      consoleAutoScroll = !consoleAutoScroll;
+    ImGui::SameLine(0, 2);
+    if (IconButton(HICON_COPY, "copy", "Copy the visible lines")) {
+      std::string all;
+      for (size_t i : rows)
+        all += "[" + snap[i].time + "][" + snap[i].channel + "] " + snap[i].text + "\n";
+      ImGui::SetClipboardText(all.c_str());
+    }
+    ImGui::SameLine(0, 2);
+    if (IconButton(HICON_TRASH, "clear", "Clear the console"))
+      logStore.Clear();
+
+    // ---- lines ----
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.045f, 0.047f, 0.055f, 1.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10, 6));
+    ImGui::BeginChild("##LogScroll", ImVec2(0, 0),
+                      ImGuiChildFlags_AlwaysUseWindowPadding,
+                      ImGuiWindowFlags_HorizontalScrollbar);
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor();
+    if (rows.empty()) {
+      ImGui::TextDisabled(snap.empty() ? "Nothing logged yet."
+                                       : "No lines match the filters.");
+    }
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6, 3));
+    ImGuiListClipper clip;
+    clip.Begin((int)rows.size());
+    while (clip.Step()) {
+      for (int r = clip.DisplayStart; r < clip.DisplayEnd; ++r) {
+        const auto &e = snap[rows[(size_t)r]];
+        ImGui::PushID(r);
+        ImGui::BeginGroup();
+        ImGui::TextDisabled("%s", e.time.c_str());
+        ImGui::SameLine();
+        if (consoleChannel.empty()) {
+          ImGui::TextColored(ChannelColor(e.channel), "%s", e.channel.c_str());
+          ImGui::SameLine();
+        }
+        if (const char *ic = LevelIcon(e.level)) {
+          ImGui::TextColored(LevelColor(e.level), "%s", ic);
+          ImGui::SameLine(0, 4);
+        }
+        ImGui::PushStyleColor(ImGuiCol_Text, LevelColor(e.level));
+        ImGui::TextUnformatted(e.text.c_str());
+        ImGui::PopStyleColor();
+        ImGui::EndGroup();
+        if (ImGui::BeginPopupContextItem("##line")) {
+          if (ImGui::MenuItem(HICON_COPY "  Copy line"))
+            ImGui::SetClipboardText(e.text.c_str());
+          if (ImGui::MenuItem(HICON_FILTER "  Only this source"))
+            consoleChannel = e.channel;
+          ImGui::EndPopup();
+        }
+        ImGui::PopID();
+      }
+    }
+    ImGui::PopStyleVar();
+    const bool bumped = logStore.ConsumeBump();
     if (consoleAutoScroll && bumped)
       ImGui::SetScrollHereY(1.0f);
     ImGui::EndChild();
@@ -797,7 +1199,7 @@ private:
   WsTarget pickTarget;     // ... and the server it is on
   int hostProjectIdx = 0;
   char hostRoom[64] = "";
-  bool hostUploadFiles = true; // "Go online" also publishes the project files
+  bool hostUploadFiles = true; // "Share on LAN" also publishes the project files
 
   // Project files going up to / coming down from the server (one at a time).
   struct SyncJob {
@@ -846,62 +1248,85 @@ private:
   // Log capture state.
   LogStore logStore;
   std::vector<std::shared_ptr<ChildProc>> children;
+  NoticeBoard notices;
   // Console UI state.
   bool consoleVisible = true;
   bool consoleAutoScroll = true;
+  float consoleHeight = 230.0f; // drag the splitter above the console
   char consoleFilter[128] = "";
-  // Channel filter: "" = all, "Hub" = hub only, "Editor" = any editor.
+  bool showInfo = true, showWarn = true, showError = true;
+  // Channel filter: "" = all, else one channel ("Hub", "LAN server", "Editor:<pid>").
   std::string consoleChannel = "";
 
   // ---------------- Sidebar ----------------
   void DrawSidebar() {
-    ImGui::BeginChild("##Sidebar", ImVec2(220, 0), false);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.066f, 0.070f, 0.079f, 1.0f));
+    ImGui::BeginChild("##Sidebar", ImVec2(224, 0), false);
+    ImGui::PopStyleColor();
 
-    // Logo header
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.065f, 0.070f, 0.079f, 1.0f));
-    ImGui::BeginChild("##Logo", ImVec2(0, 96), false);
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.70f, 0.82f, 0.98f, 1.0f));
-    ImGui::SetCursorPos(ImVec2(22, 24));
-    ImGui::SetWindowFontScale(1.16f);
+    // Logo
+    ImGui::SetCursorPos(ImVec2(22, 26));
+    ImGui::PushStyleColor(ImGuiCol_Text, Pal::AccentText());
+    ImGui::SetWindowFontScale(1.25f);
     ImGui::TextUnformatted("ILMEEE");
     ImGui::SetWindowFontScale(1.0f);
     ImGui::PopStyleColor();
-    ImGui::SetCursorPos(ImVec2(22, 51));
-    ImGui::TextDisabled("PROJECT HUB  /  0.1");
-    ImGui::EndChild();
-    ImGui::PopStyleColor();
+    ImGui::SetCursorPos(ImVec2(22, 54));
+    ImGui::TextDisabled("Project Hub");
 
-    ImGui::Spacing();
-    ImGui::SetCursorPos(ImVec2(20, ImGui::GetCursorPosY() + 8));
+    ImGui::SetCursorPos(ImVec2(22, 100));
     ImGui::TextDisabled("WORKSPACE");
-    ImGui::Spacing();
-    SidebarButton("Projects", Section::Projects);
-    SidebarButton("Online Workspaces", Section::Online);
-    SidebarButton("Templates", Section::Templates);
-    SidebarButton("Learn", Section::Learn);
-    SidebarButton("Settings", Section::Settings);
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 2);
+    SidebarButton(HICON_FOLDER, "Projects", Section::Projects);
+    SidebarButton(HICON_GLOBE, "Online Workspaces", Section::Online);
+    SidebarButton(HICON_TEMPLATE, "Templates", Section::Templates);
+    SidebarButton(HICON_BOOK, "Learn", Section::Learn);
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 10);
+    ImGui::SetCursorPosX(22);
+    ImGui::TextDisabled("HUB");
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 2);
+    SidebarButton(HICON_SETTINGS, "Settings", Section::Settings);
 
-    // Footer
-    ImGui::SetCursorPosY(ImGui::GetWindowHeight() - 56);
-    ImGui::Separator();
-    ImGui::TextDisabled("Engine: 0.1");
-    ImGui::TextDisabled("Vulkan · SDL3");
-
+    // Footer: what is running right now.
+    int editors = 0;
+    for (const auto &c : children)
+      editors += c->alive ? 1 : 0;
+    const float footerY = ImGui::GetWindowHeight() - 62;
+    if (ImGui::GetCursorPosY() < footerY) {
+      ImGui::SetCursorPos(ImVec2(22, footerY));
+      ImGui::PushStyleColor(ImGuiCol_Text, editors ? Pal::Success() : Pal::Muted());
+      ImGui::Text(HICON_PLAY "  %d editor%s running", editors, editors == 1 ? "" : "s");
+      ImGui::PopStyleColor();
+      ImGui::SetCursorPosX(22);
+      ImGui::TextDisabled("Engine 0.1  -  Vulkan / SDL3");
+    }
     ImGui::EndChild();
+    // Thin border between sidebar and page.
+    const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+    ImGui::GetWindowDrawList()->AddLine(ImVec2(b.x - 1, a.y), ImVec2(b.x - 1, b.y),
+                                        ImGui::GetColorU32(ImGuiCol_Separator));
   }
 
-  void SidebarButton(const char *label, Section sec) {
-    bool active = (currentSection == sec);
+  void SidebarButton(const char *icon, const char *label, Section sec) {
+    const bool active = currentSection == sec;
     ImGui::SetCursorPosX(12);
     const float width = ImGui::GetContentRegionAvail().x - 12.0f;
-    if (ImGui::Selectable(label, active, 0, ImVec2(width, 36)))
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    ImGui::PushID(label);
+    if (ImGui::Selectable("##nav", active, 0, ImVec2(width, 36)))
       currentSection = sec;
-    if (active) {
-      const ImVec2 min = ImGui::GetItemRectMin();
-      ImGui::GetWindowDrawList()->AddRectFilled(
-          min, ImVec2(min.x + 3.0f, min.y + 36.0f),
-          ImGui::GetColorU32(ImVec4(0.62f, 0.77f, 0.96f, 1.0f)));
-    }
+    ImGui::PopID();
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    if (active)
+      dl->AddRectFilled(ImVec2(p.x, p.y + 8), ImVec2(p.x + 3, p.y + 28),
+                        ImGui::GetColorU32(Pal::Accent()), 2.0f);
+    const float ty = p.y + (36 - ImGui::GetTextLineHeight()) * 0.5f;
+    const ImU32 col = ImGui::GetColorU32(active ? Pal::AccentText() : Pal::Muted());
+    dl->AddText(ImVec2(p.x + 14, ty), col, icon);
+    dl->AddText(ImVec2(p.x + 40, ty),
+                ImGui::GetColorU32(active ? ImGui::GetStyleColorVec4(ImGuiCol_Text)
+                                          : ImVec4(0.78f, 0.81f, 0.85f, 1.0f)),
+                label);
   }
 
   // ---------------- Main pane ----------------
@@ -909,18 +1334,18 @@ private:
     ImGui::BeginChild("##Main", ImVec2(0, 0), false);
 
     DrawTopBar();
-    ImGui::Separator();
-    ImGui::Spacing();
+    DrawNotices();
 
     if (!EditorAvailable()) {
-      ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.78f, 0.35f, 1.0f));
-      ImGui::PushTextWrapPos(0.0f);
-      ImGui::TextUnformatted(kEditorMissingText);
-      ImGui::PopTextWrapPos();
-      ImGui::PopStyleColor();
+      ImGui::SetCursorPosX(24);
+      ImGui::BeginGroup();
+      StatusText(HICON_WARN, Pal::Warn(), kEditorMissingText);
+      ImGui::EndGroup();
       ImGui::Spacing();
     }
 
+    ImGui::SetCursorPosX(24);
+    ImGui::BeginChild("##Page", ImVec2(ImGui::GetContentRegionAvail().x - 16, 0), false);
     switch (currentSection) {
     case Section::Projects:
       DrawProjectList();
@@ -938,62 +1363,166 @@ private:
       DrawSettingsPane();
       break;
     }
+    ImGui::EndChild();
 
     ImGui::EndChild();
   }
 
+  // Banners posted by background work (editor crashed, Vulkan missing).
+  void DrawNotices() {
+    const auto list = notices.Snapshot();
+    for (size_t i = 0; i < list.size(); ++i) {
+      const HubNotice &n = list[i];
+      const ImVec4 col = n.error ? Pal::Error() : Pal::Warn();
+      ImGui::SetCursorPosX(24);
+      ImGui::PushID((int)i);
+      ImGui::PushStyleColor(ImGuiCol_ChildBg, n.error ? ImVec4(0.150f, 0.085f, 0.090f, 1.0f)
+                                                      : ImVec4(0.150f, 0.125f, 0.070f, 1.0f));
+      ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(col.x, col.y, col.z, 0.40f));
+      ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14, 10));
+      ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8, 4));
+      ImGui::BeginChild("##notice", ImVec2(ImGui::GetContentRegionAvail().x - 16, 0),
+                        ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY |
+                            ImGuiChildFlags_AlwaysUseWindowPadding);
+      const float w = ImGui::GetWindowWidth();
+      const float buttonsW = (n.channel.empty() ? 0.0f : 110.0f) + ImGui::GetFrameHeight() + 8;
+      // Text on the left ...
+      ImGui::BeginGroup();
+      ImGui::TextColored(col, "%s", n.error ? HICON_ERROR : HICON_WARN);
+      ImGui::SameLine(0, 8);
+      ImGui::BeginGroup();
+      ImGui::PushTextWrapPos(w - buttonsW - 28);
+      ImGui::TextColored(col, "%s", n.title.c_str());
+      ImGui::TextDisabled("%s", n.detail.c_str());
+      ImGui::PopTextWrapPos();
+      ImGui::EndGroup();
+      ImGui::EndGroup();
+      // ... actions on the right, vertically centred on the text.
+      const float textH = ImGui::GetItemRectSize().y;
+      const float by = 10 + std::max(0.0f, (textH - ImGui::GetFrameHeight()) * 0.5f);
+      bool close = false, show = false;
+      ImGui::SetCursorPos(ImVec2(w - 14 - buttonsW + 8, by));
+      if (!n.channel.empty()) {
+        show = SmallButton(HICON_TERMINAL "  Show log");
+        ImGui::SameLine(0, 6);
+      }
+      close = IconButton(HICON_CLOSE, "close", "Dismiss");
+      ImGui::EndChild();
+      ImGui::PopStyleVar(2);
+      ImGui::PopStyleColor(2);
+      ImGui::PopID();
+      if (show) {
+        consoleChannel = n.channel;
+        consoleVisible = true;
+        showInfo = showWarn = showError = true;
+        consoleFilter[0] = '\0';
+      }
+      if (close || show) {
+        notices.Dismiss(i);
+        break; // indices changed
+      }
+    }
+    if (!list.empty())
+      ImGui::Spacing();
+  }
+
+  static const char *SectionSubtitle(int sec) {
+    switch (sec) {
+    case 0: return "Open a project, or create a new one";
+    case 1: return "Edit a scene together, online or on this network";
+    case 2: return "Starting points for new projects";
+    case 3: return "Guides and documentation";
+    default: return "Editor, MCP and Hub preferences";
+    }
+  }
+
   void DrawTopBar() {
     const float available = ImGui::GetContentRegionAvail().x;
-    const bool compact = available < 820.0f;
-    ImGui::BeginChild("##Topbar", ImVec2(0, compact ? 116.0f : 76.0f), false);
+    const bool projectsPage = currentSection == Section::Projects;
+    const bool compact = projectsPage && available < 820.0f;
+    ImGui::BeginChild("##Topbar", ImVec2(0, compact ? 118.0f : 78.0f), false);
     const char *title = currentSection == Section::Projects ? "Projects" :
                         currentSection == Section::Online ? "Online Workspaces" :
                         currentSection == Section::Templates ? "Templates" :
                         currentSection == Section::Learn ? "Learn" : "Settings";
-    ImGui::SetCursorPos(ImVec2(20, 13));
-    ImGui::SetWindowFontScale(1.16f);
+    ImGui::SetCursorPos(ImVec2(24, 16));
+    ImGui::SetWindowFontScale(1.22f);
     ImGui::TextUnformatted(title);
     ImGui::SetWindowFontScale(1.0f);
-    ImGui::SetCursorPos(ImVec2(20, 39));
-    ImGui::TextDisabled("Ilmeee Engine workspace");
+    ImGui::SetCursorPos(ImVec2(24, 44));
+    ImGui::TextDisabled("%s", SectionSubtitle((int)currentSection));
 
-    if (compact)
-      ImGui::SetCursorPos(ImVec2(ImGui::GetWindowWidth() - 244.0f, 20));
-    else
-      ImGui::SetCursorPos(ImVec2(ImGui::GetWindowWidth() - 264.0f, 21));
-    if (ImGui::Button("Open Folder")) {
+    // New / Open are available everywhere; search only where it searches.
+    const float newW = ImGui::CalcTextSize(HICON_PLUS "  New Project").x + 24;
+    const float openW = ImGui::CalcTextSize(HICON_FOLDER_OPEN "  Open Folder").x + 24;
+    ImGui::SetCursorPos(ImVec2(ImGui::GetWindowWidth() - newW - openW - 32, 22));
+    if (Button(HICON_FOLDER_OPEN "  Open Folder", Btn::Secondary, ImVec2(openW, 0)))
       OpenExistingProject();
-    }
+    ImGui::SetItemTooltip("Add an existing project folder and open it");
     ImGui::SameLine(0, 8);
-    if (ImGui::Button("+ New Project")) {
+    if (Button(HICON_PLUS "  New Project", Btn::Primary, ImVec2(newW, 0))) {
       showNewProjectDialog = true;
       newProjName[0] = '\0';
       // Default location: $HOME/IlmeeeProjects
       std::string home = HomeDir();
       if (!home.empty()) {
         std::string def = home + "/IlmeeeProjects";
-        std::snprintf(newProjLocation, sizeof(newProjLocation), "%s",
-                      def.c_str());
+        std::snprintf(newProjLocation, sizeof(newProjLocation), "%s", def.c_str());
       } else {
         newProjLocation[0] = '\0';
       }
       newProjError.clear();
     }
-    if (compact)
-      ImGui::SetCursorPos(ImVec2(20, 76));
-    else
-      ImGui::SetCursorPos(ImVec2(ImGui::GetWindowWidth() - 544.0f, 21));
-    ImGui::PushItemWidth(compact ? ImGui::GetWindowWidth() - 40.0f : 270.0f);
-    ImGui::InputTextWithHint("##Search", "Search projects...", searchBuffer,
-                             IM_ARRAYSIZE(searchBuffer));
-    ImGui::PopItemWidth();
+    if (projectsPage) {
+      const float searchW = compact ? ImGui::GetWindowWidth() - 48.0f : 260.0f;
+      if (compact)
+        ImGui::SetCursorPos(ImVec2(24, 76));
+      else
+        ImGui::SetCursorPos(ImVec2(ImGui::GetWindowWidth() - newW - openW - 52 - searchW, 22));
+      ImGui::SetNextItemWidth(searchW);
+      ImGui::InputTextWithHint("##Search", HICON_SEARCH "  Search projects...", searchBuffer,
+                               IM_ARRAYSIZE(searchBuffer));
+    }
     ImGui::EndChild();
+    const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+    ImGui::GetWindowDrawList()->AddLine(ImVec2(a.x, b.y - 1), ImVec2(b.x, b.y - 1),
+                                        ImGui::GetColorU32(ImGuiCol_Separator));
+    ImGui::Dummy(ImVec2(0, 4));
   }
 
   void DrawProjectList() {
     if (projects.empty()) {
-      ImGui::TextDisabled(
-          "No projects yet. Click 'Open Folder' or '+ New Project' to start.");
+      // Empty state: say what to do, with the two ways to do it.
+      ImGui::Dummy(ImVec2(0, 30));
+      const float w = ImGui::GetContentRegionAvail().x;
+      auto centered = [&](const char *t, bool muted) {
+        ImGui::SetCursorPosX(std::max(0.0f, (w - ImGui::CalcTextSize(t).x) * 0.5f));
+        if (muted)
+          ImGui::TextDisabled("%s", t);
+        else
+          ImGui::TextUnformatted(t);
+      };
+      ImGui::SetWindowFontScale(2.2f);
+      ImGui::PushStyleColor(ImGuiCol_Text, Pal::Muted());
+      centered(HICON_FOLDER, false);
+      ImGui::PopStyleColor();
+      ImGui::SetWindowFontScale(1.0f);
+      centered("No projects yet", false);
+      centered("Create a new project, or add a folder you already have.", true);
+      ImGui::Spacing();
+      const float bw = 150;
+      ImGui::SetCursorPosX(std::max(0.0f, (w - bw * 2 - 8) * 0.5f));
+      if (Button(HICON_FOLDER_OPEN "  Open Folder", Btn::Secondary, ImVec2(bw, 0)))
+        OpenExistingProject();
+      ImGui::SameLine(0, 8);
+      if (Button(HICON_PLUS "  New Project", Btn::Primary, ImVec2(bw, 0))) {
+        showNewProjectDialog = true;
+        newProjName[0] = '\0';
+        const std::string home = HomeDir();
+        std::snprintf(newProjLocation, sizeof(newProjLocation), "%s",
+                      home.empty() ? "" : (home + "/IlmeeeProjects").c_str());
+        newProjError.clear();
+      }
       return;
     }
 
@@ -1001,12 +1530,9 @@ private:
     std::transform(filter.begin(), filter.end(), filter.begin(),
                    [](unsigned char c) { return (char)std::tolower(c); });
 
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 16);
-    ImGui::TextDisabled("RECENT PROJECTS  /  %zu", projects.size());
-    ImGui::Spacing();
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 16);
-    ImGui::BeginChild("##ProjectScroll",
-                      ImVec2(ImGui::GetContentRegionAvail().x - 16, 0), false);
+    ImGui::TextDisabled("RECENT PROJECTS  -  %zu", projects.size());
+    ImGui::BeginChild("##ProjectScroll", ImVec2(0, 0), false);
+    size_t shown = 0;
     for (size_t i = 0; i < projects.size(); ++i) {
       auto &p = projects[i];
       if (!filter.empty()) {
@@ -1019,45 +1545,66 @@ private:
             lpath.find(filter) == std::string::npos)
           continue;
       }
+      ++shown;
       DrawProjectCard(p, i);
     }
+    if (!shown)
+      ImGui::TextDisabled(HICON_SEARCH "  No project matches '%s'.", searchBuffer);
     ImGui::EndChild();
   }
 
   void DrawProjectCard(ProjectEntry &p, size_t index) {
     ImGui::PushID((int)index);
-    const bool compact = ImGui::GetContentRegionAvail().x < 590.0f;
-    const float cardHeight = compact ? 152.0f : 116.0f;
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.125f, 0.135f, 0.151f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.27f, 0.30f, 0.35f, 0.75f));
-    ImGui::BeginChild("##Card", ImVec2(0, cardHeight), true,
+    const bool compact = ImGui::GetContentRegionAvail().x < 640.0f;
+    const float cardHeight = compact ? 150.0f : 112.0f;
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, Pal::Card());
+    ImGui::PushStyleColor(ImGuiCol_Border, Pal::CardBorder());
+    ImGui::BeginChild("##Card", ImVec2(0, cardHeight), ImGuiChildFlags_Borders,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     const float cardWidth = ImGui::GetWindowWidth();
     const ImVec2 cardMin = ImGui::GetWindowPos();
-    ImGui::GetWindowDrawList()->AddRectFilled(
-        ImVec2(cardMin.x + 1, cardMin.y + 12),
-        ImVec2(cardMin.x + 4, cardMin.y + cardHeight - 12),
-        ImGui::GetColorU32(p.mcpEnabled ? ImVec4(0.58f, 0.75f, 0.95f, 1.0f)
-                                        : ImVec4(0.34f, 0.39f, 0.45f, 1.0f)));
+    ImDrawList *dl = ImGui::GetWindowDrawList();
 
-    ImGui::SetCursorPos(ImVec2(18, 13));
+    bool running = false;
+    for (const auto &c : children)
+      running |= c->alive && c->projectPath == p.path;
+
+    // Icon tile
+    const ImVec2 tile(cardMin.x + 16, cardMin.y + 16);
+    dl->AddRectFilled(tile, ImVec2(tile.x + 40, tile.y + 40),
+                      ImGui::GetColorU32(ImVec4(0.33f, 0.53f, 0.88f, 0.16f)), 8.0f);
+    ImGui::SetWindowFontScale(1.45f);
+    const ImVec2 isz = ImGui::CalcTextSize(HICON_FOLDER);
+    dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
+                ImVec2(tile.x + (40 - isz.x) * 0.5f, tile.y + (40 - isz.y) * 0.5f),
+                ImGui::GetColorU32(Pal::AccentText()), HICON_FOLDER);
+    ImGui::SetWindowFontScale(1.0f);
+
+    const float x0 = 70;
+    ImGui::SetCursorPos(ImVec2(x0, 15));
     ImGui::TextUnformatted(p.name.empty() ? "(unnamed)" : p.name.c_str());
-    ImGui::SameLine(0, 12);
-    ImGui::TextDisabled("v%s", p.engineVersion.empty() ? "0.1" : p.engineVersion.c_str());
-    if (!p.lastOpened.empty() && cardWidth > 670.0f && p.name.size() < 32) {
+    ImGui::SameLine(0, 10);
+    Chip(("v" + (p.engineVersion.empty() ? std::string("0.1") : p.engineVersion)).c_str(),
+         Pal::Muted());
+    if (running) {
+      ImGui::SameLine(0, 6);
+      Chip(HICON_PLAY " RUNNING", Pal::Success());
+    }
+    if (!p.lastOpened.empty() && !compact) {
       const std::string opened = "Opened " + p.lastOpened;
-      ImGui::SetCursorPos(ImVec2(cardWidth - ImGui::CalcTextSize(opened.c_str()).x - 18, 15));
+      ImGui::SameLine(cardWidth - ImGui::CalcTextSize(opened.c_str()).x - 18);
       ImGui::TextDisabled("%s", opened.c_str());
     }
-
-    ImGui::SetCursorPos(ImVec2(18, 40));
+    ImGui::SetCursorPos(ImVec2(x0, 41));
     ImGui::TextDisabled("%s", p.path.c_str());
 
-    ImGui::SetCursorPos(ImVec2(18, 76));
-    if (ImGui::Checkbox("Use MCP", &p.mcpEnabled))
+    ImGui::SetCursorPos(ImVec2(x0, 72));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4, 3));
+    if (ImGui::Checkbox("MCP", &p.mcpEnabled))
       SaveRecentProjects(projects);
-    if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("Applies the next time this project is opened");
+    ImGui::PopStyleVar();
+    ImGui::SetItemTooltip("Let AI tools (MCP) drive the editor. Applies the next time this "
+                          "project is opened.");
     bool mcpRunning = false;
     std::string token, publicHost;
     for (const auto &child : children) {
@@ -1069,45 +1616,42 @@ private:
       token = child->mcpToken;
       break;
     }
-    ImGui::SameLine(0, 12);
-    ImGui::TextDisabled(mcpRunning ? "Active: 127.0.0.1:9220"
-                                    : p.mcpEnabled ? "On launch: 127.0.0.1:9220"
-                                                   : "Off on next launch");
-    if (!token.empty() && (compact ? cardWidth >= 335.0f : cardWidth > 760.0f)) {
-      if (compact)
-        ImGui::SetCursorPos(ImVec2(240, 111));
-      else
-        ImGui::SameLine(0, 12);
-      if (ImGui::SmallButton("Copy token"))
+    ImGui::SameLine(0, 10);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled(mcpRunning ? "Active on 127.0.0.1:9220"
+                        : p.mcpEnabled ? "On at next launch (127.0.0.1:9220)"
+                                       : "Off");
+    if (!token.empty()) {
+      ImGui::SameLine(0, 8);
+      if (IconButton(HICON_KEY, "copyToken", "Copy the MCP token"))
         ImGui::SetClipboardText(token.c_str());
-      if (!publicHost.empty() && !compact) {
-        ImGui::SameLine(0, 6);
-        if (ImGui::SmallButton("Copy URL"))
-          ImGui::SetClipboardText(
-              ("https://" + publicHost + "/mcp/" + token).c_str());
-        if (ImGui::IsItemHovered())
-          ImGui::SetTooltip("Connector URL for claude.ai (contains the token)");
+      if (!publicHost.empty()) {
+        ImGui::SameLine(0, 2);
+        if (IconButton(HICON_LINK, "copyUrl",
+                       "Copy the connector URL for claude.ai (contains the token)"))
+          ImGui::SetClipboardText(("https://" + publicHost + "/mcp/" + token).c_str());
       }
     }
 
-    ImGui::SetCursorPos(compact ? ImVec2(18, 111)
-                                : ImVec2(cardWidth - 220, 73));
-    if (ImGui::Button("Open project", ImVec2(116, 30))) {
+    const float openW = 112;
+    const float h = ImGui::GetFrameHeight();
+    ImGui::SetCursorPos(compact ? ImVec2(x0, 108) : ImVec2(cardWidth - openW - h - 26, 66));
+    if (Button(HICON_PLAY "  Open", Btn::Primary, ImVec2(openW, 0)))
       LaunchAndTouch(index);
-    }
-    ImGui::SameLine(0, 8);
-    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.19f, 0.21f, 0.24f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.27f, 0.23f, 0.25f, 1.0f));
-    const bool remove = ImGui::Button("Remove", ImVec2(78, 30));
-    ImGui::PopStyleColor(2);
+    ImGui::SetItemTooltip(running ? "Open another editor window for this project"
+                                  : "Open this project in the editor");
+    ImGui::SameLine(0, 6);
+    const bool remove = IconButton(HICON_TRASH, "remove",
+                                   "Remove from this list (the folder stays on disk)",
+                                   Btn::Danger);
     ImGui::EndChild();
     ImGui::PopStyleColor(2);
     ImGui::PopID();
     if (remove) {
-      projects.erase(projects.begin() + index);
+      projects.erase(projects.begin() + (long)index);
       SaveRecentProjects(projects);
     }
-    ImGui::Dummy(ImVec2(0, 8));
+    ImGui::Dummy(ImVec2(0, 2));
   }
 
   // ---------------- Online + LAN workspaces ----------------
@@ -1283,11 +1827,74 @@ private:
     return buf;
   }
 
-  // True for folders the Hub downloaded (the workspace cache), as opposed to
-  // a project the user made: only those are refreshed from the server on Join.
+  // collab.json "downloaded": {folder: link value} = folders the Hub filled
+  // from a workspace, as opposed to a project the user made: only those are
+  // refreshed from the server on Join. Copies from before (the old workspace
+  // cache under ~/.ilmeeeengine/workspaces) still count.
   bool IsDownloadedCopy(const std::string &path, const std::string &room, const WsTarget &t) {
+    const json j = ReadCollabJson();
+    if (auto d = j.find("downloaded"); d != j.end() && d->is_object())
+      if (auto it = d->find(path);
+          it != d->end() && it->is_string() && it->get<std::string>() == LinkValue(t, room))
+        return true;
     std::error_code ec;
     return fs::equivalent(fs::path(path), CacheDirFor(t, room), ec) && !ec;
+  }
+
+  void MarkDownloaded(const std::string &path, const std::string &room, const WsTarget &t) {
+    json j = ReadCollabJson();
+    if (!j.contains("downloaded") || !j["downloaded"].is_object())
+      j["downloaded"] = json::object();
+    j["downloaded"][path] = LinkValue(t, room);
+    WriteCollabJson(j);
+  }
+
+  // Where a workspace goes inside the folder the user picked: the folder
+  // itself when it is empty, else a new "<room>" (or "<room>-2", ...) inside
+  // it, so nothing already there is overwritten. Empty path = no free name.
+  static fs::path DownloadDirIn(const fs::path &picked, const std::string &room) {
+    auto vacant = [](const fs::path &p) {
+      std::error_code ec;
+      if (!fs::exists(p, ec))
+        return true;
+      return fs::is_directory(p, ec) && fs::is_empty(p, ec) && !ec;
+    };
+    if (vacant(picked))
+      return picked;
+    for (int i = 1; i < 100; ++i) {
+      const fs::path p = picked / ilmeee::net::PathFromUtf8(
+                                      i == 1 ? room : room + "-" + std::to_string(i));
+      if (vacant(p))
+        return p;
+    }
+    return {};
+  }
+
+  // Join without a copy: download straight into a folder the user picks
+  // (no hidden cache), then open it.
+  void DownloadIntoPickedFolder(const std::string &room, const WsTarget &t) {
+    json j = ReadCollabJson();
+    const std::string last = j.value("downloadParent", std::string());
+    nfdchar_t *out = nullptr;
+    if (NFD::PickFolder(out, last.empty() ? nullptr : last.c_str()) != NFD_OKAY || !out)
+      return;
+    const fs::path picked = ilmeee::net::PathFromUtf8(out);
+    NFD::FreePath(out);
+    const fs::path dest = DownloadDirIn(picked, room);
+    if (dest.empty()) {
+      syncMessage = "No free folder name for '" + room + "' in " +
+                    ilmeee::net::PathToUtf8(picked) + ": pick another folder.";
+      syncMessageError = true;
+      return;
+    }
+    // Next time, start the picker where the projects go.
+    j["downloadParent"] = ilmeee::net::PathToUtf8(dest == picked ? picked.parent_path() : picked);
+    WriteCollabJson(j);
+    const std::string d = ilmeee::net::PathToUtf8(dest);
+    // Linked before the download: if it stops halfway, Join resumes here.
+    LinkLocalCopy(d, room, t);
+    MarkDownloaded(d, room, t);
+    StartSync(false, d, room, /*openAfter=*/true, t);
   }
 
   // Runs PublishProject / DownloadProject on a worker; PollSyncJob opens the
@@ -1296,6 +1903,14 @@ private:
                  bool openAfter, const WsTarget &t) {
     if (syncJob.running)
       return;
+    // The online (wss) server never takes project files; it refuses them
+    // too (RT_STORE_BLOBS off), this only avoids a pointless scan.
+    if (upload && (!t.lan || t.url.rfind("wss://", 0) == 0)) {
+      syncMessage = "The online server does not store project files: everyone joins "
+                    "with their own copy.";
+      syncMessageError = true;
+      return;
+    }
     if (syncJob.thread.joinable())
       syncJob.thread.join();
     syncJob.upload = upload;
@@ -1410,17 +2025,15 @@ private:
                       HumanBytes(st.totalBytes).c_str());
       else
         std::snprintf(overlay, sizeof overlay, "%s...", st.phase.c_str());
-      ImGui::ProgressBar(frac, ImVec2(-90, 0), overlay);
+      ImGui::ProgressBar(frac, ImVec2(-100, 0), overlay);
       ImGui::SameLine();
-      if (ImGui::Button("Cancel##sync", ImVec2(80, 0)))
+      if (Button(HICON_CLOSE "  Cancel##sync", Btn::Secondary, ImVec2(90, 0)))
         syncJob.cancel = true;
       if (!st.file.empty())
         ImGui::TextDisabled("%s", st.file.c_str());
     } else if (!syncMessage.empty()) {
-      if (syncMessageError)
-        ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1.0f), "%s", syncMessage.c_str());
-      else
-        ImGui::TextColored(ImVec4(0.55f, 0.85f, 0.55f, 1.0f), "%s", syncMessage.c_str());
+      StatusText(syncMessageError ? HICON_ERROR : HICON_CHECK,
+                 syncMessageError ? Pal::Error() : Pal::Success(), syncMessage);
     }
   }
 
@@ -1472,7 +2085,11 @@ private:
              {"RT_DATA_DIR", ilmeee::net::PathToUtf8(ilmeee::UserDataRoot() / "lan-server")},
              // Shared projects are served from their own folders (linked
              // manifests), not copied into the server's data directory.
-             {"RT_ALLOW_LINKED", "1"}};
+             {"RT_ALLOW_LINKED", "1"},
+             // Other computers on the network may share onto this server.
+             // The online (wss) server never stores files: RT_STORE_BLOBS
+             // stays off there.
+             {"RT_STORE_BLOBS", "1"}};
     auto host = std::make_shared<LanHostProc>();
     host->proc = std::make_shared<ilmeee::Process>();
     std::string error;
@@ -1594,14 +2211,8 @@ private:
 
   // "ONLINE" / "LAN" chip in front of a workspace name.
   static void Badge(bool lan) {
-    const ImVec4 bg = lan ? ImVec4(0.16f, 0.42f, 0.28f, 1.0f) : ImVec4(0.18f, 0.33f, 0.55f, 1.0f);
-    ImGui::PushStyleColor(ImGuiCol_Button, bg);
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, bg);
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, bg);
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6, 1));
-    ImGui::SmallButton(lan ? "LAN" : "ONLINE");
-    ImGui::PopStyleVar();
-    ImGui::PopStyleColor(3);
+    Chip(lan ? HICON_LAN " LAN" : HICON_GLOBE " ONLINE",
+         lan ? Pal::Lan() : Pal::AccentText());
     ImGui::SameLine(0, 8);
   }
 
@@ -1635,13 +2246,14 @@ private:
     }
     ImGui::SameLine();
     ImGui::SetNextItemWidth(220);
-    ImGui::InputText("Workspace name", hostRoom, sizeof hostRoom,
-                     ImGuiInputTextFlags_CharsNoBlank);
+    ImGui::InputTextWithHint("##room", "Workspace name", hostRoom, sizeof hostRoom,
+                             ImGuiInputTextFlags_CharsNoBlank);
+    ImGui::SetItemTooltip("Workspace name (letters, digits, - _ .)");
     ImGui::SameLine();
     const std::string room = SanitizeRoomName(hostRoom);
     ImGui::BeginDisabled(room.empty() || !enabled || syncJob.running);
-    if (ImGui::Button(t.lan ? "Share on LAN" : "Go online")) {
-      if (hostUploadFiles) {
+    if (Button(t.lan ? HICON_LAN "  Share on LAN" : HICON_GLOBE "  Go online", Btn::Primary)) {
+      if (t.lan && hostUploadFiles) {
         LinkLocalCopy(hp.path, room, t);
         StartSync(true, hp.path, room, /*openAfter=*/true, t);
       } else {
@@ -1655,33 +2267,47 @@ private:
       ImGui::SetTooltip("%s", !enabled ? disabledWhy
                                        : "Opens the project and joins the workspace. A new "
                                          "(empty) workspace takes this project's current scene.");
-    ImGui::Checkbox("Upload the project files, so people without a copy can join",
-                    &hostUploadFiles);
-    if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("Only files the server does not have yet are sent. Skipped: "
-                        "build/, .git/, compiled scripts, and anything listed in the "
-                        "project's .ilmeeeignore (one folder/ or *.ext per line).");
+    if (t.lan) {
+      ImGui::Checkbox("Share the project files, so people without a copy can join",
+                      &hostUploadFiles);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Only files the server does not have yet are sent. Skipped: "
+                          "build/, .git/, compiled scripts, and anything listed in the "
+                          "project's .ilmeeeignore (one folder/ or *.ext per line).");
+    } else {
+      StatusText(HICON_INFO, Pal::Muted(),
+                 "The online server never stores project files: only the scene is shared, "
+                 "everyone joins with their own copy of the project.");
+    }
     ImGui::PopID();
   }
 
   // One workspace card (online or LAN).
   void DrawRoomCard(const ilmeee::net::CollabRoomInfo &room, const WsTarget &t) {
     ImGui::PushID((t.url + "|" + room.name).c_str());
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, t.lan ? ImVec4(0.115f, 0.145f, 0.13f, 1.0f)
-                                                  : ImVec4(0.125f, 0.135f, 0.151f, 1.0f));
-    ImGui::BeginChild("##ws", ImVec2(0, 112), true, ImGuiWindowFlags_NoScrollbar);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, Pal::Card());
+    ImGui::PushStyleColor(ImGuiCol_Border, t.lan ? ImVec4(0.30f, 0.55f, 0.42f, 0.45f)
+                                                 : Pal::CardBorder());
+    ImGui::BeginChild("##ws", ImVec2(0, 0),
+                      ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY,
+                      ImGuiWindowFlags_NoScrollbar);
+    const float cardW = ImGui::GetWindowWidth();
+    const float actionsW = 150;
+    const float textW = cardW - actionsW - 30;
+
+    ImGui::BeginGroup();
     Badge(t.lan);
     ImGui::TextUnformatted(room.name.c_str());
     ImGui::SameLine(0, 12);
-    ImGui::TextDisabled("%s%zu objects  -  active %s",
-                        t.lan ? ("on " + t.label + "  -  ").c_str() : "", room.objects,
-                        Ago(room.updatedUnix).c_str());
+    ImGui::TextDisabled("%zu objects  -  active %s", room.objects, Ago(room.updatedUnix).c_str());
+    if (t.lan)
+      ImGui::TextDisabled(HICON_SERVER "  on %s", t.label.c_str());
     if (room.peers.empty()) {
-      ImGui::TextDisabled("Nobody online");
+      ImGui::TextDisabled(HICON_USER "  Nobody online");
     } else {
+      ImGui::TextDisabled(HICON_USER);
       for (size_t i = 0; i < room.peers.size(); ++i) {
-        if (i)
-          ImGui::SameLine(0, 10);
+        ImGui::SameLine(0, i ? 10 : 6);
         ImGui::ColorButton("##pc", Rgb(room.peers[i].second), ImGuiColorEditFlags_NoTooltip,
                            ImVec2(10, 10));
         ImGui::SameLine(0, 4);
@@ -1689,92 +2315,113 @@ private:
       }
     }
     if (room.hasFiles)
-      ImGui::TextDisabled("Project files: %zu (%s), uploaded %s", room.fileCount,
+      ImGui::TextDisabled(HICON_BOX "  Project files: %zu (%s), shared %s", room.fileCount,
                           HumanBytes(room.fileBytes).c_str(), Ago(room.filesUpdatedUnix).c_str());
-    else
-      ImGui::TextDisabled("No project files on the server: joining needs your own copy");
     const std::string local = LocalCopyOf(room.name, t);
     const bool downloaded = !local.empty() && IsDownloadedCopy(local, room.name, t);
     bool openHere = false;
     for (const auto &c : children)
       openHere |= c->alive && c->collabRoom == room.name &&
                   c->collabServer == (t.lan ? t.url : std::string());
+    ImGui::PushTextWrapPos(textW);
     if (local.empty())
-      ImGui::TextDisabled(room.hasFiles ? "Not on this computer yet: Join downloads it"
-                                        : "No local copy linked yet");
+      ImGui::TextDisabled(HICON_FOLDER "  %s",
+                          room.hasFiles ? "Not on this computer yet: Join downloads it into a "
+                                          "folder you pick"
+                                        : "No copy on this computer: Join asks for your copy of "
+                                          "the project");
     else
-      ImGui::TextDisabled("%s: %s", downloaded ? "Downloaded copy" : "Your copy", local.c_str());
+      ImGui::TextDisabled(HICON_FOLDER "  %s: %s", downloaded ? "Downloaded copy" : "Your copy",
+                          local.c_str());
+    ImGui::PopTextWrapPos();
+    ImGui::EndGroup();
 
+    // Actions, right column.
     const bool busy = syncJob.running;
-    ImGui::SetCursorPos(ImVec2(ImGui::GetWindowWidth() - 132, 26));
+    const bool willDownload = local.empty() && room.hasFiles;
+    ImGui::SetCursorPos(ImVec2(cardW - actionsW - 14, 12));
+    ImGui::BeginGroup();
     ImGui::BeginDisabled(openHere || busy);
-    if (ImGui::Button(openHere ? "Open" : "Join", ImVec2(110, 30))) {
+    if (Button(openHere ? HICON_CHECK "  Open"
+               : willDownload ? HICON_DOWNLOAD "  Join"
+                              : HICON_PLAY "  Join",
+               Btn::Primary, ImVec2(actionsW, 0))) {
       if (!local.empty() && downloaded && room.hasFiles)
         StartSync(false, local, room.name, true, t); // fetch what changed, then open
       else if (!local.empty())
         OpenWorkspace(local, room.name, t);
       else if (room.hasFiles)
-        StartSync(false, ilmeee::net::PathToUtf8(CacheDirFor(t, room.name)), room.name, true, t);
+        DownloadIntoPickedFolder(room.name, t);
       else {
         pickForRoom = room.name;
         pickTarget = t;
       }
     }
     ImGui::EndDisabled();
-    if (openHere && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-      ImGui::SetTooltip("Already open in an editor started from this Hub");
-    else if (!openHere && !busy && ImGui::IsItemHovered())
-      ImGui::SetTooltip(local.empty() && room.hasFiles
-                            ? "Downloads the project into this computer's workspace cache "
-                              "and opens it"
-                        : downloaded ? "Downloads what changed, then opens it"
-                                     : "Opens your copy and joins the workspace");
-    // Secondary actions, under the main button.
-    ImGui::SetCursorPos(ImVec2(ImGui::GetWindowWidth() - 132, 62));
+    if (openHere)
+      ImGui::SetItemTooltip("Already open in an editor started from this Hub");
+    else if (!busy)
+      ImGui::SetItemTooltip("%s", willDownload
+                                      ? "Pick a folder: the project is downloaded straight into "
+                                        "it (a new subfolder if it is not empty) and opened"
+                                  : downloaded ? "Downloads what changed, then opens it"
+                                  : local.empty() ? "Choose your copy of the project, then join"
+                                                  : "Opens your copy and joins the workspace");
     ImGui::BeginDisabled(busy);
     if (!local.empty() && !downloaded) {
-      if (ImGui::SmallButton("Upload files"))
-        StartSync(true, local, room.name, false, t);
-      if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Send your copy's current files to the server, so people "
-                          "who join get them (only changed files are sent)");
-    } else if (local.empty() || downloaded) {
-      if (ImGui::SmallButton("Use my own copy")) {
+      // LAN only: the online server never stores project files.
+      if (t.lan) {
+        if (Button(HICON_UPLOAD "  Share files", Btn::Secondary, ImVec2(actionsW, 0)))
+          StartSync(true, local, room.name, false, t);
+        ImGui::SetItemTooltip("Send your copy's current files to this LAN server, so people "
+                              "who join get them (only changed files are sent)");
+      }
+    } else {
+      if (Button(HICON_LINK "  Use my copy", Btn::Secondary, ImVec2(actionsW, 0))) {
         pickForRoom = room.name;
         pickTarget = t;
       }
-      if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Link a project folder you already have instead of downloading");
+      ImGui::SetItemTooltip("Link a project folder you already have instead of downloading");
     }
     ImGui::EndDisabled();
+    ImGui::EndGroup();
+
     ImGui::EndChild();
-    ImGui::PopStyleColor();
+    ImGui::PopStyleColor(2);
     ImGui::PopID();
-    ImGui::Dummy(ImVec2(0, 4));
+    ImGui::Dummy(ImVec2(0, 2));
   }
 
   void DrawOnlinePane() {
     if (!onlineLoaded)
       LoadOnlineSettings();
     ImGui::BeginChild("##OnlineScroll", ImVec2(0, 0), false);
+    ImGui::PushStyleColor(ImGuiCol_Text, Pal::Muted());
     ImGui::TextWrapped(
-        "Edit a scene together in realtime, through the online server or a server on "
-        "this network (LAN). The scene is shared live; the project files (models, "
-        "textures, audio, scripts) are uploaded once by whoever shares the project and "
-        "downloaded by everyone who joins without a copy.");
+        "The scene is shared live. Project files (models, textures, audio, scripts) never go "
+        "to the online server: everyone brings their own copy. On LAN they can be shared, and "
+        "Join downloads them into a folder you pick.");
+    ImGui::PopStyleColor();
     ImGui::Spacing();
-    ImGui::SetNextItemWidth(420);
-    if (ImGui::InputText("Your name", onlineName, sizeof onlineName))
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled(HICON_USER);
+    ImGui::SameLine(0, 8);
+    ImGui::SetNextItemWidth(300);
+    if (ImGui::InputTextWithHint("##name", "Your name", onlineName, sizeof onlineName))
       SaveOnlineSettings(); // the editor reads the same file when it joins
+    ImGui::SetItemTooltip("Shown to the others in the workspace");
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("Your name, shown to the others");
     DrawSyncProgress();
     ImGui::Spacing();
 
     if (ImGui::BeginTabBar("##wsTabs")) {
-      if (ImGui::BeginTabItem("Online server")) {
+      if (ImGui::BeginTabItem(HICON_GLOBE "  Online server###online")) {
         DrawOnlineTab();
         ImGui::EndTabItem();
       }
-      if (ImGui::BeginTabItem("On this network (LAN)")) {
+      if (ImGui::BeginTabItem(HICON_LAN "  On this network (LAN)###lan")) {
         DrawLanTab();
         ImGui::EndTabItem();
       }
@@ -1785,19 +2432,24 @@ private:
   }
 
   void DrawOnlineTab() {
+    Heading(HICON_SERVER, "Server");
     ImGui::SetNextItemWidth(420);
-    bool changed = ImGui::InputText("Server", onlineUrl, sizeof onlineUrl);
-    ImGui::SetNextItemWidth(420);
-    changed |= ImGui::InputText("Token", onlineToken, sizeof onlineToken,
-                                showOnlineToken ? 0 : ImGuiInputTextFlags_Password);
-    ImGui::SameLine();
-    ImGui::Checkbox("Show##onlineToken", &showOnlineToken);
+    bool changed = ImGui::InputTextWithHint("##server", "wss://...", onlineUrl, sizeof onlineUrl);
+    ImGui::SetItemTooltip("Realtime server address");
+    ImGui::SetNextItemWidth(420 - ImGui::GetFrameHeight() - 4);
+    changed |= ImGui::InputTextWithHint("##token", HICON_KEY "  Token", onlineToken,
+                                        sizeof onlineToken,
+                                        showOnlineToken ? 0 : ImGuiInputTextFlags_Password);
+    ImGui::SameLine(0, 4);
+    if (IconButton(HICON_EYE, "showTok", showOnlineToken ? "Hide the token" : "Show the token",
+                   Btn::Secondary, showOnlineToken))
+      showOnlineToken = !showOnlineToken;
     if (changed)
       SaveOnlineSettings();
 
     const bool canFetch = onlineToken[0] != '\0' && onlineUrl[0] != '\0';
     ImGui::BeginDisabled(!canFetch || fetching);
-    if (ImGui::Button(fetching ? "Refreshing..." : "Refresh"))
+    if (Button(fetching ? HICON_REFRESH "  Refreshing..." : HICON_REFRESH "  Refresh"))
       RefreshRooms();
     ImGui::EndDisabled();
     if (canFetch && !fetching && ImGui::GetTime() - lastFetch > 5.0)
@@ -1811,20 +2463,20 @@ private:
       valid = roomListValid;
     }
     ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
     if (!canFetch)
-      ImGui::TextDisabled("Enter the server token to see the workspaces.");
+      ImGui::TextDisabled(HICON_KEY "  Enter the server token to see the workspaces.");
     else if (valid && !list.ok)
-      ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1.0f), "%s", list.error.c_str());
+      ImGui::TextColored(Pal::Error(), HICON_ERROR "  %s", list.error.c_str());
     else if (valid)
-      ImGui::TextDisabled("%zu workspace(s)", list.rooms.size());
+      ImGui::TextColored(Pal::Success(), HICON_CHECK "  Connected - %zu workspace(s)",
+                         list.rooms.size());
 
-    ImGui::Spacing();
-    ImGui::SeparatorText("Put a project online");
+    Heading(HICON_GLOBE, "Put a project online");
     DrawShareProject("online", OnlineTarget(), canFetch,
                      "Enter the online server token first");
 
-    ImGui::Spacing();
-    ImGui::SeparatorText("Workspaces on the online server");
+    Heading(HICON_FOLDER, "Workspaces on the online server");
     if (valid && list.ok && list.rooms.empty())
       ImGui::TextDisabled("No workspaces yet. Put a project online above.");
     const WsTarget online = OnlineTarget();
@@ -1834,14 +2486,13 @@ private:
 
   void DrawLanTab() {
     // ---- host ----
-    ImGui::SeparatorText("Host a server on this computer");
-    ImGui::TextWrapped(
-        "Everyone on the same WiFi/LAN can join, without internet. Shared projects are "
-        "served straight from their folders on this computer (no extra copy).");
-    ImGui::SetNextItemWidth(260);
+    Heading(HICON_SERVER, "Host a server on this computer",
+            "Everyone on the same WiFi/LAN can join, without internet. Shared projects are "
+            "served straight from their folders on this computer (no extra copy).");
+    ImGui::SetNextItemWidth(300);
     ImGui::BeginDisabled(LanHosting());
-    if (ImGui::InputText("LAN password (optional)", lanPassword, sizeof lanPassword,
-                         ImGuiInputTextFlags_Password))
+    if (ImGui::InputTextWithHint("##lanpw", HICON_KEY "  LAN password (optional)", lanPassword,
+                                 sizeof lanPassword, ImGuiInputTextFlags_Password))
       SaveOnlineSettings();
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
@@ -1855,21 +2506,20 @@ private:
       StopLanServer();
     }
     if (!LanHosting()) {
-      if (ImGui::Button("Host on LAN", ImVec2(150, 0)))
+      if (Button(HICON_SERVER "  Host on LAN", Btn::Primary, ImVec2(160, 0)))
         StartLanServer();
-      if (!lanHostError.empty()) {
-        ImGui::SameLine();
-        ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1.0f), "%s", lanHostError.c_str());
-      }
+      if (!lanHostError.empty())
+        StatusText(HICON_ERROR, Pal::Error(), lanHostError);
     } else {
-      if (ImGui::Button("Stop hosting", ImVec2(150, 0)))
+      if (Button(HICON_STOP "  Stop hosting", Btn::Danger, ImVec2(160, 0)))
         StopLanServer();
       ImGui::SameLine();
+      ImGui::AlignTextToFramePadding();
       std::string addrs;
       for (const auto &a : ilmeee::net::LocalLanAddresses())
         addrs += (addrs.empty() ? "" : ", ") + a + ":" +
                  std::to_string(ilmeee::net::kLanServerPort);
-      ImGui::TextColored(ImVec4(0.55f, 0.85f, 0.55f, 1.0f), "Hosting at %s",
+      ImGui::TextColored(Pal::Success(), HICON_CHECK "  Hosting at %s",
                          addrs.empty() ? "(no LAN address)" : addrs.c_str());
       std::string status;
       {
@@ -1878,21 +2528,19 @@ private:
       }
       if (!status.empty())
         ImGui::TextDisabled("%s", status.c_str());
-      ImGui::TextDisabled("If others cannot find it: allow TCP %u and UDP %u in this "
+      ImGui::TextDisabled(HICON_INFO "  If others cannot find it: allow TCP %u and UDP %u in this "
                           "computer's firewall.",
                           (unsigned)ilmeee::net::kLanServerPort,
                           (unsigned)ilmeee::net::kLanDiscoveryPort);
     }
 
-    ImGui::Spacing();
-    ImGui::SeparatorText("Share a project on this computer's LAN server");
+    Heading(HICON_LAN, "Share a project on this computer's LAN server");
     DrawShareProject("lan", OwnLanTarget(), LanHosting(), "Press 'Host on LAN' first");
 
     // ---- discovered ----
-    ImGui::Spacing();
-    ImGui::SeparatorText("Workspaces on this network");
+    Heading(HICON_SEARCH, "Workspaces on this network");
     ImGui::BeginDisabled(lanScanning);
-    if (ImGui::Button(lanScanning ? "Searching..." : "Search again"))
+    if (Button(lanScanning ? HICON_REFRESH "  Searching..." : HICON_REFRESH "  Search again"))
       ScanLan();
     ImGui::EndDisabled();
     if (!lanScanning && ImGui::GetTime() - lastLanScan > 10.0)
@@ -1908,6 +2556,7 @@ private:
       scanned = lanScanned;
     }
     ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
     if (!scanned)
       ImGui::TextDisabled("Looking for servers on this network...");
     else
@@ -1919,7 +2568,7 @@ private:
                                          "the same WiFi)"
                                        : "");
     if (!onlineToken[0])
-      ImGui::TextDisabled("Tip: with an online server token set, hosts on another subnet of "
+      ImGui::TextDisabled(HICON_INFO "  With an online server token set, hosts on another subnet of "
                           "this WiFi (e.g. 172.18.9.x vs 172.18.10.x) are found too.");
     else if (!rendezvousError.empty())
       ImGui::TextDisabled("Online lookup unavailable (%s): only this subnet is searched.",
@@ -1931,7 +2580,7 @@ private:
     for (const auto &e : found) {
       const WsTarget t = LanTargetFor(e.server);
       ImGui::Spacing();
-      ImGui::TextColored(ImVec4(0.55f, 0.85f, 0.65f, 1.0f), "%s",
+      ImGui::TextColored(Pal::Lan(), HICON_SERVER "  %s",
                          (e.server.name.empty() ? e.server.id : e.server.name).c_str());
       ImGui::SameLine();
       ImGui::TextDisabled("%s:%u%s%s", e.server.host.c_str(), (unsigned)e.server.port,
@@ -1940,7 +2589,7 @@ private:
                               ? "  (other subnet, via online server)"
                               : "");
       if (!e.rooms.ok) {
-        ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1.0f), "  %s",
+        ImGui::TextColored(Pal::Error(), HICON_KEY "  %s",
                            e.rooms.status == 401
                                ? "Password protected: type its password in 'LAN password' above"
                                : e.rooms.error.c_str());
@@ -1966,10 +2615,10 @@ private:
     ImGui::Spacing();
     std::string chosen;
     for (const auto &p : projects)
-      if (ImGui::Selectable((p.name + "  (" + p.path + ")").c_str()))
+      if (ImGui::Selectable((HICON_FOLDER "  " + p.name + "   " + p.path).c_str()))
         chosen = p.path;
     ImGui::Spacing();
-    if (ImGui::Button("Browse folder...")) {
+    if (Button(HICON_FOLDER_OPEN "  Browse folder...", Btn::Primary)) {
       nfdchar_t *outPath = nullptr;
       if (NFD::PickFolder(outPath, nullptr) == NFD_OKAY && outPath) {
         chosen = outPath;
@@ -1977,7 +2626,7 @@ private:
       }
     }
     ImGui::SameLine();
-    if (ImGui::Button("Cancel")) {
+    if (Button("Cancel")) {
       pickForRoom.clear();
       ImGui::CloseCurrentPopup();
     }
@@ -1989,63 +2638,75 @@ private:
     ImGui::EndPopup();
   }
 
+  // Centered empty state for pages that have no content yet.
+  static void EmptyState(const char *icon, const char *title, const char *text) {
+    ImGui::Dummy(ImVec2(0, 30));
+    const float w = ImGui::GetContentRegionAvail().x;
+    ImGui::SetWindowFontScale(2.2f);
+    ImGui::SetCursorPosX(std::max(0.0f, (w - ImGui::CalcTextSize(icon).x) * 0.5f));
+    ImGui::TextColored(Pal::Muted(), "%s", icon);
+    ImGui::SetWindowFontScale(1.0f);
+    ImGui::SetCursorPosX(std::max(0.0f, (w - ImGui::CalcTextSize(title).x) * 0.5f));
+    ImGui::TextUnformatted(title);
+    const float tw = std::min(w, 460.0f);
+    ImGui::SetCursorPosX(std::max(0.0f, (w - tw) * 0.5f));
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + tw);
+    ImGui::TextDisabled("%s", text);
+    ImGui::PopTextWrapPos();
+  }
+
   void DrawTemplatesPlaceholder() {
-    ImGui::TextDisabled("Templates");
-    ImGui::Separator();
-    ImGui::TextWrapped("Project templates land here (2D VN, 3D, sandbox). "
-                       "For now use '+ New Project' to scaffold an empty "
-                       "project structure.");
+    EmptyState(HICON_TEMPLATE, "Templates are coming",
+               "Project templates (2D visual novel, 3D, sandbox) will land here. For now, "
+               "New Project scaffolds an empty project structure.");
   }
 
   void DrawLearnPlaceholder() {
-    ImGui::TextDisabled("Learn");
-    ImGui::Separator();
-    ImGui::TextWrapped("Docs and tutorials will be linked from this section.");
+    EmptyState(HICON_BOOK, "Learn",
+               "Docs and tutorials will be linked from here. The scripting API is in "
+               "docs/ScriptingAPI.md, realtime collaboration in docs/RealtimeCollab.md.");
   }
 
   void DrawSettingsPane() {
-    ImGui::TextDisabled("Settings");
-    ImGui::Separator();
-    ImGui::Text("Hub config: %s", HubConfigPath().c_str());
-    ImGui::Text("Editor binary: %s", ResolveEditorBinary().c_str());
-    ImGui::Spacing();
-    if (ImGui::Button("Reload Project List")) {
+    Heading(HICON_PLAY, "Editor");
+    ImGui::TextDisabled("Binary");
+    ImGui::SameLine(110);
+    ImGui::TextUnformatted(ResolveEditorBinary().c_str());
+    ImGui::TextDisabled("Hub config");
+    ImGui::SameLine(110);
+    ImGui::TextUnformatted(HubConfigPath().c_str());
+    if (Button(HICON_REFRESH "  Reload project list"))
       projects = LoadRecentProjects();
-    }
 
-    ImGui::Spacing();
-    ImGui::Spacing();
-    ImGui::TextDisabled("MCP");
-    ImGui::Separator();
-    ImGui::TextWrapped("Used by projects with \"Use MCP\" on, applied the next "
-                       "time the editor is opened. An empty token makes the "
-                       "editor generate a new one every launch.");
-    ImGui::Spacing();
+    Heading(HICON_KEY, "MCP",
+            "Used by projects with MCP on, applied the next time the editor is opened. An "
+            "empty token makes the editor generate a new one every launch.");
     bool changed = false;
-    ImGui::SetNextItemWidth(420);
-    changed |= ImGui::InputText("Token", mcpTokenBuf, sizeof(mcpTokenBuf),
-                                showMcpToken ? 0 : ImGuiInputTextFlags_Password);
-    ImGui::SameLine();
-    ImGui::Checkbox("Show", &showMcpToken);
-    if (ImGui::Button("Generate")) {
+    ImGui::SetNextItemWidth(420 - ImGui::GetFrameHeight() - 4);
+    changed |= ImGui::InputTextWithHint("##mcptoken", HICON_KEY "  Token", mcpTokenBuf,
+                                        sizeof(mcpTokenBuf),
+                                        showMcpToken ? 0 : ImGuiInputTextFlags_Password);
+    ImGui::SameLine(0, 4);
+    if (IconButton(HICON_EYE, "showMcp", showMcpToken ? "Hide the token" : "Show the token",
+                   Btn::Secondary, showMcpToken))
+      showMcpToken = !showMcpToken;
+    if (Button(HICON_REFRESH "  Generate")) {
       std::snprintf(mcpTokenBuf, sizeof(mcpTokenBuf), "%s",
                     GenerateMcpToken().c_str());
       changed = true;
     }
     ImGui::SameLine();
-    if (ImGui::Button("Copy token") && mcpTokenBuf[0])
+    if (Button(HICON_COPY "  Copy") && mcpTokenBuf[0])
       ImGui::SetClipboardText(mcpTokenBuf);
     ImGui::SameLine();
-    if (ImGui::Button("Clear")) {
+    if (Button(HICON_TRASH "  Clear", Btn::Danger)) {
       mcpTokenBuf[0] = '\0';
       changed = true;
     }
-    ImGui::Spacing();
     ImGui::SetNextItemWidth(420);
-    changed |= ImGui::InputTextWithHint("Public host", "mcp.example.com",
+    changed |= ImGui::InputTextWithHint("##mcphost", HICON_GLOBE "  Public host (mcp.example.com)",
                                         mcpHostBuf, sizeof(mcpHostBuf));
-    if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("Tunnel / reverse-proxy hostname. Empty = local only.");
+    ImGui::SetItemTooltip("Tunnel / reverse-proxy hostname. Empty = local only.");
     if (changed) {
       mcpSettings.token = Trim(mcpTokenBuf);
       mcpSettings.publicHost = NormalizeHost(mcpHostBuf);
@@ -2054,15 +2715,15 @@ private:
     if (!mcpSettings.publicHost.empty()) {
       ImGui::Spacing();
       if (mcpSettings.token.empty()) {
-        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.35f, 1.0f),
-                           "Set a token so the connector URL stays the same.");
+        StatusText(HICON_WARN, Pal::Warn(), "Set a token so the connector URL stays the same.");
       } else {
         ImGui::TextDisabled("Connector URL: https://%s/mcp/<token>",
                             mcpSettings.publicHost.c_str());
-        if (ImGui::Button("Copy connector URL"))
+        if (Button(HICON_LINK "  Copy connector URL"))
           ImGui::SetClipboardText(ConnectorUrl(mcpSettings.token).c_str());
         ImGui::SameLine();
-        ImGui::TextDisabled("Anyone with this URL can edit your scene.");
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(Pal::Warn(), HICON_WARN "  Anyone with this URL can edit your scene.");
       }
     }
     ImGui::Spacing();
@@ -2163,12 +2824,16 @@ private:
     ImGui::SetNextWindowSize(ImVec2(520, 0), ImGuiCond_Appearing);
     if (ImGui::BeginPopupModal("New Project", &showNewProjectDialog,
                                ImGuiWindowFlags_AlwaysAutoResize)) {
-      ImGui::InputTextWithHint("Name", "My Awesome Game", newProjName,
+      ImGui::TextDisabled("Name");
+      ImGui::SetNextItemWidth(-1);
+      ImGui::InputTextWithHint("##npname", "My Awesome Game", newProjName,
                                IM_ARRAYSIZE(newProjName));
-      ImGui::InputText("Location", newProjLocation,
-                       IM_ARRAYSIZE(newProjLocation));
-      ImGui::SameLine();
-      if (ImGui::Button("Browse")) {
+      ImGui::TextDisabled("Location");
+      const float browseW = ImGui::CalcTextSize(HICON_FOLDER_OPEN "  Browse").x + 24;
+      ImGui::SetNextItemWidth(-browseW - 8);
+      ImGui::InputText("##nploc", newProjLocation, IM_ARRAYSIZE(newProjLocation));
+      ImGui::SameLine(0, 8);
+      if (Button(HICON_FOLDER_OPEN "  Browse", Btn::Secondary, ImVec2(browseW, 0))) {
         nfdchar_t *outPath = nullptr;
         if (NFD::PickFolder(outPath, nullptr) == NFD_OKAY && outPath) {
           std::snprintf(newProjLocation, sizeof(newProjLocation), "%s",
@@ -2177,18 +2842,19 @@ private:
         }
       }
 
-      if (!newProjError.empty()) {
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.4f, 0.4f, 1.0f));
-        ImGui::TextWrapped("%s", newProjError.c_str());
-        ImGui::PopStyleColor();
-      }
-
-      ImGui::Separator();
-      ImGui::TextDisabled("Hub will create: <Location>/<Name>/.ilmeee/, "
-                          "<Location>/<Name>/assets/, scenes/, config/");
+      if (!newProjError.empty())
+        StatusText(HICON_ERROR, Pal::Error(), newProjError);
 
       ImGui::Spacing();
-      if (ImGui::Button("Create", ImVec2(120, 0))) {
+      StatusText(HICON_INFO, Pal::Muted(),
+                 newProjName[0] && newProjLocation[0]
+                     ? "Creates " + (fs::path(newProjLocation) / newProjName).string() +
+                           " with assets/, scenes/, config/ and .ilmeee/"
+                     : std::string("Creates <Location>/<Name> with assets/, scenes/, config/ "
+                                   "and .ilmeee/"));
+
+      ImGui::Spacing();
+      if (Button(HICON_PLUS "  Create", Btn::Primary, ImVec2(130, 0))) {
         std::string name = newProjName;
         std::string loc = newProjLocation;
         if (name.empty() || loc.empty()) {
@@ -2213,7 +2879,7 @@ private:
         }
       }
       ImGui::SameLine();
-      if (ImGui::Button("Cancel", ImVec2(120, 0))) {
+      if (Button("Cancel", Btn::Secondary, ImVec2(100, 0))) {
         showNewProjectDialog = false;
         ImGui::CloseCurrentPopup();
       }
@@ -2241,7 +2907,12 @@ public:
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
 
-    window = SDL_CreateWindow("Ilmeee Hub", 1100, 680,
+    window = SDL_CreateWindow("Ilmeee Hub", std::getenv("ILMEEE_HUB_SCREENSHOT") ? 1360 : 1100,
+                              std::getenv("ILMEEE_HUB_SCREENSHOT")
+                                  ? std::max(600, std::atoi(std::getenv("ILMEEE_HUB_SHOT_H")
+                                                                ? std::getenv("ILMEEE_HUB_SHOT_H")
+                                                                : "800"))
+                                  : 680,
                               SDL_WINDOW_RESIZABLE | SDL_WINDOW_OPENGL);
     if (!window) {
       std::cerr << "SDL_CreateWindow failed: " << SDL_GetError() << "\n";
@@ -2284,6 +2955,11 @@ public:
     } else if (fs::exists(cjkFontPath)) {
       io.Fonts->AddFontFromFileTTF(cjkFontPath.c_str(), 14.0f);
     }
+    if (io.Fonts->Fonts.empty())
+      io.Fonts->AddFontDefault();
+    // SVG icons (assets/icons/svg) as glyphs of the base font: HICON_* in labels.
+    if (hub::BakeHubIcons(io.Fonts, io.Fonts->Fonts[0], 14.0f) == 0)
+      std::cerr << "Hub: no icons baked (assets/icons/svg not found)\n";
 
     ImGui_ImplSDL3_InitForOpenGL(window, glContext);
     ImGui_ImplOpenGL3_Init("#version 330");
@@ -2294,10 +2970,39 @@ public:
   }
 
   void Run() {
+    // ILMEEE_HUB_SCREENSHOT=<file.ppm>: render a few frames, save the
+    // framebuffer and quit (UI review without driving the desktop; pair with
+    // SDL_VIDEO_DRIVER=offscreen).
+    const char *shot = std::getenv("ILMEEE_HUB_SCREENSHOT");
+    if (shot && *shot) {
+      const char *page = std::getenv("ILMEEE_HUB_PAGE");
+      hub.ShowPageForScreenshot(page ? page : "");
+    }
+    const Uint64 start = SDL_GetTicks();
     while (running) {
       HandleEvents();
       Render();
+      // Wait for background fetches (workspace list) to land first.
+      if (shot && *shot && SDL_GetTicks() - start > 4000) {
+        SaveScreenshot(shot);
+        running = false;
+      }
     }
+  }
+
+  void SaveScreenshot(const char *path) {
+    int w = 0, h = 0;
+    SDL_GetWindowSizeInPixels(window, &w, &h);
+    std::vector<unsigned char> px((size_t)w * (size_t)h * 3);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadBuffer(GL_FRONT);
+    glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, px.data());
+    std::ofstream f(path, std::ios::binary);
+    f << "P6\n" << w << " " << h << "\n255\n";
+    for (int y = h - 1; y >= 0; --y) // GL rows are bottom-up
+      f.write(reinterpret_cast<const char *>(px.data() + (size_t)y * (size_t)w * 3),
+              (std::streamsize)w * 3);
+    std::cerr << "Hub: screenshot " << w << "x" << h << " -> " << path << "\n";
   }
 
   ~HubApplication() {

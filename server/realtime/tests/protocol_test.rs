@@ -454,6 +454,7 @@ fn sha256_hex(data: &[u8]) -> String {
 async fn project_files_publish_and_fetch() {
     let s = Server::start(Config {
         max_blob_bytes: 64,
+        store_blobs: true,
         ..cfg("sekret")
     })
     .await;
@@ -745,4 +746,54 @@ async fn linked_manifest_serves_from_the_project_folder() {
     assert_eq!(st, 404);
     s.stop().await;
     let _ = std::fs::remove_dir_all(&proj);
+}
+
+#[tokio::test]
+async fn uploads_refused_and_purged_unless_enabled() {
+    let dir: PathBuf =
+        std::env::temp_dir().join(format!("ilmeee-rt-noupload-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let data = b"texture";
+    let hash = sha256_hex(data);
+    let manifest = json!({"by": "a", "files": [{"path": "t.png", "hash": hash, "size": 7}]})
+        .to_string();
+
+    // A LAN-style server that stores uploads.
+    let lan = Server::start(Config {
+        files_dir: Some(dir.clone()),
+        store_blobs: true,
+        ..cfg("tok")
+    })
+    .await;
+    let (st, _) = http_req(lan.addr, "PUT", &format!("/files/blob/{hash}"), "tok", data).await;
+    assert_eq!(st, 201);
+    let (st, _) = http_req(lan.addr, "PUT", "/rooms/r/files", "tok", manifest.as_bytes()).await;
+    assert_eq!(st, 200);
+    lan.stop().await;
+
+    // The same folder under the public configuration: everything uploaded is
+    // gone at start, and nothing new is accepted.
+    let s = Server::start(Config {
+        files_dir: Some(dir.clone()),
+        ..cfg("tok")
+    })
+    .await;
+    let (_, out) = http_req(s.addr, "GET", "/health", "", b"").await;
+    let h: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(h["file_uploads"], false);
+    assert_eq!(
+        http_req(s.addr, "GET", &format!("/files/blob/{hash}"), "tok", b"").await.0,
+        404
+    );
+    assert_eq!(http_req(s.addr, "GET", "/rooms/r/files", "tok", b"").await.0, 404);
+    let (st, _) = http_req(s.addr, "PUT", &format!("/files/blob/{hash}"), "tok", data).await;
+    assert_eq!(st, 403);
+    let q = json!({"hashes": [hash]}).to_string();
+    assert_eq!(http_req(s.addr, "POST", "/files/missing", "tok", q.as_bytes()).await.0, 403);
+    assert_eq!(
+        http_req(s.addr, "PUT", "/rooms/r/files", "tok", manifest.as_bytes()).await.0,
+        403
+    );
+    s.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
 }

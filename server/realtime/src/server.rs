@@ -149,7 +149,13 @@ impl AppState {
             });
         let files = match Store::open(files_dir.clone()) {
             Ok(s) => {
-                tracing::info!(dir = ?files_dir, used = s.used_bytes(), "project file store");
+                if !cfg.store_blobs {
+                    let (m, b) = s.purge_uploaded();
+                    if m + b > 0 {
+                        tracing::warn!(manifests = m, blobs = b, "removed uploaded project files (RT_STORE_BLOBS is off)");
+                    }
+                }
+                tracing::info!(dir = ?files_dir, used = s.used_bytes(), uploads = cfg.store_blobs, "project file store");
                 Some(s)
             }
             Err(e) => {
@@ -305,6 +311,7 @@ async fn health(State(app): State<Arc<AppState>>) -> Json<Value> {
         "rooms": rooms,
         "peers": peers,
         "uptime_secs": app.started.elapsed().as_secs(),
+        "file_uploads": app.cfg.store_blobs,
     }))
 }
 
@@ -389,6 +396,20 @@ fn check_token(app: &AppState, headers: &HeaderMap) -> Result<(), Response> {
         Ok(())
     } else {
         Err(http_error(StatusCode::UNAUTHORIZED, "invalid token"))
+    }
+}
+
+/// Upload endpoints answer 403 unless the server stores blobs (`RT_STORE_BLOBS`).
+#[allow(clippy::result_large_err)]
+fn uploads_allowed(app: &AppState) -> Result<(), Response> {
+    if app.cfg.store_blobs {
+        Ok(())
+    } else {
+        Err(http_error(
+            StatusCode::FORBIDDEN,
+            "this server does not store project files: everyone joins with their own copy \
+             (share on LAN to hand files over)",
+        ))
     }
 }
 
@@ -516,7 +537,12 @@ async fn put_manifest(
                 )
                 .map_err(|e| (vec![], e))
         }
-        None => store.put_manifest(&room, m, cfg.max_project_files, cfg.max_project_bytes, now),
+        None => {
+            if let Err(r) = uploads_allowed(&app) {
+                return r;
+            }
+            store.put_manifest(&room, m, cfg.max_project_files, cfg.max_project_bytes, now)
+        }
     };
     match result {
         Ok(saved) => {
@@ -551,6 +577,9 @@ async fn files_missing(
     Json(body): Json<Value>,
 ) -> Response {
     if let Err(r) = check_token(&app, &headers) {
+        return r;
+    }
+    if let Err(r) = uploads_allowed(&app) {
         return r;
     }
     let store = match file_store(&app) {
@@ -618,6 +647,9 @@ async fn put_blob(
 ) -> Response {
     use tokio::io::AsyncWriteExt;
     if let Err(r) = check_token(&app, &headers) {
+        return r;
+    }
+    if let Err(r) = uploads_allowed(&app) {
         return r;
     }
     let store = match file_store(&app) {

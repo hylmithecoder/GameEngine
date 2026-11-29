@@ -44,6 +44,12 @@ pub struct Config {
     /// Accept linked manifests (files served from a project folder on this
     /// computer, see files.rs) from loopback. The Hub's LAN server only.
     pub allow_linked: bool,
+    /// Accept uploaded project files (blobs + manifests that need them).
+    /// Off by default: the public (wss) server never stores anyone's assets,
+    /// and blobs / uploaded manifests found at start are deleted. The Hub's
+    /// "Host on LAN" turns it on (`RT_STORE_BLOBS=1`) so other computers on
+    /// the network can share onto it.
+    pub store_blobs: bool,
 }
 
 impl Default for Config {
@@ -69,6 +75,7 @@ impl Default for Config {
             server_id: String::new(),
             server_name: String::new(),
             allow_linked: false,
+            store_blobs: false,
         }
     }
 }
@@ -78,6 +85,13 @@ fn env_or<T: std::str::FromStr>(key: &str, default: T) -> T {
         .ok()
         .and_then(|v| v.trim().parse().ok())
         .unwrap_or(default)
+}
+
+fn env_flag(key: &str) -> bool {
+    matches!(
+        std::env::var(key).as_deref().map(str::trim),
+        Ok("1") | Ok("true")
+    )
 }
 
 impl Config {
@@ -122,10 +136,8 @@ impl Config {
                 .ok()
                 .filter(|v| !v.trim().is_empty())
                 .unwrap_or_else(|| "Ilmeee LAN server".into()),
-            allow_linked: matches!(
-                std::env::var("RT_ALLOW_LINKED").as_deref().map(str::trim),
-                Ok("1") | Ok("true")
-            ),
+            allow_linked: env_flag("RT_ALLOW_LINKED"),
+            store_blobs: env_flag("RT_STORE_BLOBS"),
         }
     }
 }

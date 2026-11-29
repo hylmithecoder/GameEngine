@@ -372,6 +372,7 @@ add_executable(IlmeeePlayer
     src/cpp/core_engine/TextureManager.cpp
     src/cpp/core_engine/PMXLoader.cpp
     src/cpp/vulkan/VulkanBase.cpp
+    src/cpp/vulkan/VulkanDiagnostics.cpp
     src/cpp/vulkan/VkTools.cpp
     ${IMGUI_SOURCES}
 )
@@ -432,6 +433,7 @@ add_executable(HandlerIlmeeeEngine ${SOURCE_HANDLER})
 
 add_executable(IlmeeeHub
     src/cpp/Hub.cpp
+    src/cpp/hub/HubIcons.cpp
     res/resources.rc
     ${NFD_LIB}
     ${IMGUI_SOURCES}
@@ -440,6 +442,7 @@ add_executable(IlmeeeHub
     ${JSON}
     ${GLAD_4}
 )
+target_include_directories(IlmeeeHub PRIVATE ${CMAKE_SOURCE_DIR}/vendor/nanosvg)
 # target_link_options(IlmeeeHub PRIVATE -mconsole)
 # Set properties for the DLL
 set_target_properties(IlmeeeEngine PROPERTIES

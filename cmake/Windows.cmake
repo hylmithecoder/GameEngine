@@ -174,6 +174,7 @@ add_executable(IlmeeePlayer
     src/cpp/core_engine/TextureManager.cpp
     src/cpp/core_engine/PMXLoader.cpp
     src/cpp/vulkan/VulkanBase.cpp
+    src/cpp/vulkan/VulkanDiagnostics.cpp
     src/cpp/vulkan/VkTools.cpp
     ${IMGUI_SOURCES}
 )
@@ -206,6 +207,7 @@ target_link_libraries(IlmeeePlayer PRIVATE
 find_package(OpenGL REQUIRED)
 add_executable(IlmeeeHub
     src/cpp/Hub.cpp
+    src/cpp/hub/HubIcons.cpp
     res/resources.rc
     vendor/nfd/src/nfd_win.cpp
     vendor/glad4.4/src/glad.c
@@ -315,6 +317,7 @@ set(ILMEEE_EDITOR_SOURCES
     src/cpp/vulkan/VkDevice.cpp
     src/cpp/vulkan/VkTools.cpp
     src/cpp/vulkan/VulkanBase.cpp
+    src/cpp/vulkan/VulkanDiagnostics.cpp
     src/cpp/vulkan/vulkanhandler.cpp
     vendor/nfd/src/nfd_win.cpp
     vendor/glad4.4/src/glad.c

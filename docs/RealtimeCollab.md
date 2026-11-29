@@ -145,19 +145,32 @@ Halaman **Online Workspaces** di Hub (berbagi pengaturan dengan editor lewat
 
 ### Device baru tanpa folder project
 
-Server menyimpan **file project** per workspace, jadi device yang masih fresh
-bisa langsung join:
-- **Go online** (centang *Upload the project files…*, default nyala) meng-upload
+**Server online (`wss://`, yang di-deploy lewat `deploy.yaml`) tidak pernah
+menyimpan file project.** Yang dibagi lewat server online hanya scene (live);
+setiap orang join dengan salinan project-nya sendiri (**Use my own copy** /
+pilih folder saat Join). Server menolak upload (`PUT /files/blob`,
+`POST /files/missing`, `PUT /rooms/<room>/files` → **403**) kecuali dijalankan
+dengan `RT_STORE_BLOBS=1`, dan saat start ia **menghapus** blob + manifest
+upload yang masih tersisa dari versi lama. `GET /health` melaporkan
+`file_uploads: false`. (Rencana berikutnya: file di-relay antar peer yang
+online, lihat roadmap 17.)
+
+File project bisa dibagi di **LAN** (server LAN yang dijalankan Hub memakai
+`RT_STORE_BLOBS=1`):
+- **Share on LAN** (centang *Share the project files…*, default nyala) mengirim
   project dulu, baru membuka editor. Hanya file yang belum ada di server yang
-  dikirim (disimpan per SHA-256; file sama di project/room lain cuma disimpan
-  sekali).
+  dikirim (disimpan per SHA-256).
 - Di device lain, kartu workspace menampilkan `Project files: N (ukuran)`.
-  **Join** → download ke cache
-  `~/.ilmeeeengine/workspaces/<host server>/<workspace>/` → editor terbuka di
-  situ dan join. Join berikutnya hanya mengambil file yang berubah dan
-  menghapus file yang sudah dibuang dari project.
-- **Upload files** (kartu workspace, untuk pemilik salinan asli) mengirim ulang
-  perubahan asset — mis. setelah import tekstur/model baru. Belum otomatis.
+  **Join** → Hub menanyakan **folder tujuan** dan men-download langsung ke situ
+  (tidak lewat cache tersembunyi lagi): folder kosong dipakai apa adanya, folder
+  berisi → dibuat subfolder `<workspace>` (atau `<workspace>-2`, …) supaya tidak
+  menimpa apa pun. Folder awal picker = folder induk download terakhir
+  (`downloadParent` di `collab.json`). Folder itu dicatat di `collab.json`
+  (`downloaded`) sebagai salinan hasil download, jadi Join berikutnya hanya
+  mengambil file yang berubah dan menghapus file yang sudah dibuang dari
+  project. Salinan lama di `~/.ilmeeeengine/workspaces/…` tetap dikenali.
+- **Share files** (kartu workspace LAN, untuk pemilik salinan asli) mengirim
+  ulang perubahan asset — mis. setelah import tekstur/model baru.
 - **Use my own copy** menautkan folder yang sudah kamu punya (git dsb.)
   sebagai ganti download.
 - Tidak ikut di-upload: `build/`, `.git/`, `.cache/`, `.vscode/`, `.idea/`,
@@ -179,23 +192,22 @@ bisa langsung join:
   nama device (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`9`, `LPT1`–`9`, juga
   dengan ekstensi seperti `aux.png`), nama yang berakhiran titik/spasi, dua file
   yang hanya beda huruf besar/kecil, dan path > 150 karakter — dilaporkan
-  sebagai *warning* saat **Go online / Upload files**. Ganti namanya di project
+  sebagai *warning* saat **Share on LAN / Share files**. Ganti namanya di project
   asli supaya peer Windows bisa mengambilnya.
 - Path asset di scene selalu disimpan relatif ke project dengan `/`
   (`Assets/model.pmx`). Asset **di luar** folder project tetap tersimpan
   absolut — file itu tidak ikut di-upload dan tidak akan ada di device lain;
   pindahkan ke dalam project dulu.
 - Salinan hasil download adalah milik server: perubahan file lokal di folder
-  cache akan ditimpa versi server saat Join berikutnya (scene tetap aman, karena
-  scene datang dari room). Upload hanya dari salinan asli.
+  itu akan ditimpa versi server saat Join berikutnya (scene tetap aman, karena
+  scene datang dari room). Share hanya dari salinan asli.
 
 ### Di jaringan lokal (LAN) tanpa internet
 
 Hub → **Online Workspaces** punya dua tab: **Online server** dan **On this
 network (LAN)**. Kartu workspace diberi label `ONLINE` (biru) atau `LAN`
-(hijau), dan salinan hasil download disimpan terpisah
-(`~/.ilmeeeengine/workspaces/lan-<id server>/<workspace>/`, jadi tetap ketemu
-walau IP host berganti).
+(hijau). Salinan hasil download ditautkan ke id server LAN (`lanRooms` di
+`collab.json`), jadi tetap ketemu walau IP host berganti.
 
 - **Host on LAN** menjalankan `ilmeee-realtime` (ikut di paket Linux/Windows)
   di komputer ini: TCP **9230** (WebSocket + HTTP) dan UDP **9231** (discovery).
@@ -203,7 +215,7 @@ walau IP host berganti).
   Project yang di-share **tidak disalin**: Hub hanya mengirim daftar file
   (*linked manifest*, `RT_ALLOW_LINKED=1`, hanya dari loopback) dan server
   membaca file langsung dari folder project. Setelah file diubah, tekan
-  **Upload files** / **Share on LAN** lagi (cepat, hash di-cache). Blob salinan
+  **Share files** / **Share on LAN** lagi (cepat, hash di-cache). Blob salinan
   lama di `~/.ilmeeeengine/lan-server/files/` dihapus GC (> 1 jam, tiap ~5 menit).
 - **Share a project on this computer's LAN server** = "Go online", tapi ke
   server LAN sendiri.

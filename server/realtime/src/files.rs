@@ -327,6 +327,41 @@ impl Store {
         }
     }
 
+    /// For a server that must not hold anyone's assets (`store_blobs` off):
+    /// deletes every uploaded blob and every manifest that needs them.
+    /// Linked manifests (served from a folder on this computer) stay.
+    /// Returns (manifests, blobs) removed.
+    pub fn purge_uploaded(&self) -> (usize, usize) {
+        let mut manifests = 0;
+        if let Ok(entries) = std::fs::read_dir(self.dir.join("manifests")) {
+            for e in entries.flatten() {
+                let linked = std::fs::read(e.path())
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<Manifest>(&b).ok())
+                    .is_some_and(|m| m.linked_dir.is_some());
+                if !linked && std::fs::remove_file(e.path()).is_ok() {
+                    manifests += 1;
+                }
+            }
+        }
+        let mut doomed = Vec::new();
+        self.for_each_blob(|p, _, _| doomed.push(p.to_path_buf()));
+        if let Ok(entries) = std::fs::read_dir(self.dir.join("blobs")) {
+            for e in entries.flatten() {
+                if e.file_name().to_string_lossy().starts_with(".up-") {
+                    doomed.push(e.path());
+                }
+            }
+        }
+        let blobs = doomed
+            .iter()
+            .filter(|p| std::fs::remove_file(p).is_ok())
+            .count();
+        self.used.store(0, Ordering::Relaxed);
+        self.reindex_linked();
+        (manifests, blobs)
+    }
+
     /// Deletes blobs no manifest refers to (and stale upload temp files).
     /// Returns how many files were removed.
     pub fn gc(&self) -> usize {

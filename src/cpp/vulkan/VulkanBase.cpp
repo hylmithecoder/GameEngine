@@ -1,4 +1,5 @@
 #include "../../include/vulkan/VulkanBase.hpp"
+#include "../../include/vulkan/VulkanDiagnostics.hpp"
 #include <algorithm>
 #include <chrono>
 #include <core_engine/UserDataDir.hpp>
@@ -26,9 +27,11 @@ bool VulkanBase::Init(const std::string &title, int width, int height) {
   window = SDL_CreateWindow(title.c_str(), width, height,
                             SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
   if (!window) {
-    ::Log("Window could not be created! SDL Error: " +
-              std::string(SDL_GetError()),
-          Debug::LogLevel::CRASH);
+    const std::string err = SDL_GetError();
+    ::Log("Window could not be created! SDL Error: " + err, Debug::LogLevel::CRASH);
+    // SDL loads Vulkan while creating a Vulkan window: most "no driver"
+    // problems end here. Say what is missing instead of just the SDL text.
+    ReportVulkanFailure("create the Vulkan window", err);
     return false;
   }
 
@@ -36,11 +39,15 @@ bool VulkanBase::Init(const std::string &title, int width, int height) {
   if (!CreateInstance())
     return false;
   if (!SDL_Vulkan_CreateSurface(window, ctx.instance, nullptr, &surface)) {
-    ::Log("Failed to create surface", Debug::LogLevel::CRASH);
+    const std::string err = SDL_GetError();
+    ::Log("Failed to create surface: " + err, Debug::LogLevel::CRASH);
+    ReportVulkanFailure("create the Vulkan surface", err);
     return false;
   }
-  if (!SelectPhysicalDevice())
+  if (!SelectPhysicalDevice()) {
+    ReportVulkanFailure("find a GPU that supports Vulkan", "no Vulkan device available");
     return false;
+  }
   if (!CreateLogicalDevice())
     return false;
 
@@ -176,6 +183,10 @@ bool VulkanBase::CreateInstance() {
   uint32_t extensionCount = 0;
   const char *const *sdlExtensions =
       SDL_Vulkan_GetInstanceExtensions(&extensionCount);
+  if (!sdlExtensions) {
+    ReportVulkanFailure("query the Vulkan window extensions", SDL_GetError());
+    return false;
+  }
   std::vector<const char *> extensions(sdlExtensions,
                                        sdlExtensions + extensionCount);
 
@@ -185,7 +196,15 @@ bool VulkanBase::CreateInstance() {
   createInfo.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
   createInfo.ppEnabledExtensionNames = extensions.data();
 
-  VK_CHECK_RESULT(vkCreateInstance(&createInfo, nullptr, &ctx.instance));
+  // Not VK_CHECK_RESULT: that asserts, and a missing driver is a user's
+  // setup problem to explain, not a crash.
+  const VkResult res = vkCreateInstance(&createInfo, nullptr, &ctx.instance);
+  if (res != VK_SUCCESS) {
+    ctx.instance = VK_NULL_HANDLE;
+    ReportVulkanFailure("create the Vulkan instance",
+                        "vkCreateInstance returned " + tools::errorString(res));
+    return false;
+  }
   return true;
 }
 
