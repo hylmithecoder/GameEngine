@@ -122,7 +122,14 @@ int main() {
   fs::remove_all(dir);
   fs::create_directories(dir / "home");
   // Embedded images are cached under <HOME>/.ilmeeeengine/cache/gltf.
-  setenv("HOME", (dir / "home").c_str(), 1);
+  // (UserDataRoot reads USERPROFILE on Windows, HOME elsewhere.)
+  const std::string home = (dir / "home").string();
+#ifdef _WIN32
+  _putenv_s("USERPROFILE", home.c_str());
+  _putenv_s("HOME", home.c_str());
+#else
+  setenv("HOME", home.c_str(), 1);
+#endif
 
   const auto buf = QuadBuffer();
   const std::string dataUri =
