@@ -40,6 +40,25 @@ enable_language(RC)
 set(CMAKE_RC_FLAGS "${CMAKE_RC_FLAGS} -I${CMAKE_SOURCE_DIR}")
 
 find_package(PkgConfig REQUIRED)
+
+# Zig (Clang + libc++ + its own mingw-w64 headers) with MSYS2 libraries: every
+# MSYS2 package (SDL3, OpenSSL, FFmpeg, ...) reports <prefix>/include, and as a
+# plain -I that folder's mingw C headers (math.h, stdlib.h, ...) shadow
+# libc++'s wrappers ("<cmath> tried including <math.h> but didn't find
+# libc++'s <math.h>"). Treat it as a system dir (CMake then drops the -I) and
+# search it only after the compiler's own headers.
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    get_filename_component(_ilmeee_pc_bin "${PKG_CONFIG_EXECUTABLE}" DIRECTORY)
+    get_filename_component(ILMEEE_MSYS_INCLUDE "${_ilmeee_pc_bin}/../include" ABSOLUTE)
+    if(IS_DIRECTORY "${ILMEEE_MSYS_INCLUDE}")
+        message(STATUS "Ilmeee: MSYS2 headers after the compiler's own: ${ILMEEE_MSYS_INCLUDE}")
+        foreach(_lang C CXX)
+            list(APPEND CMAKE_${_lang}_IMPLICIT_INCLUDE_DIRECTORIES "${ILMEEE_MSYS_INCLUDE}")
+        endforeach()
+        add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-idirafter${ILMEEE_MSYS_INCLUDE}>")
+    endif()
+endif()
+
 pkg_check_modules(SDL3 REQUIRED IMPORTED_TARGET sdl3)
 find_package(Vulkan REQUIRED)
 find_package(glm REQUIRED)
