@@ -106,8 +106,14 @@ jobs:
             mv "zig-x86_64-linux-${ZIG_VERSION}" "$Z"
           fi
           mkdir -p "$ZIG_PREFIX/bin"
-          printf '#!/bin/sh\nexec "%s/zig" cc -target x86_64-linux-gnu.2.39 "$@"\n' "$Z" > "$ZIG_PREFIX/bin/zig-cc"
-          printf '#!/bin/sh\nexec "%s/zig" c++ -target x86_64-linux-gnu.2.39 "$@"\n' "$Z" > "$ZIG_PREFIX/bin/zig-cxx"
+          # With an explicit -target, Zig uses only its own libc headers and
+          # never looks at the host's /usr/include. Ubuntu's -dev packages put
+          # headers there (GL/, curl/, X11/, ...) and pkg-config strips that
+          # "system" dir from --cflags, so add it back AFTER Zig's own headers
+          # (-idirafter: glibc/libc++ still come from Zig), multiarch first.
+          SYSINC='-idirafter /usr/include/x86_64-linux-gnu -idirafter /usr/include'
+          printf '#!/bin/sh\nexec "%s/zig" cc -target x86_64-linux-gnu.2.39 "$@" %s\n' "$Z" "$SYSINC" > "$ZIG_PREFIX/bin/zig-cc"
+          printf '#!/bin/sh\nexec "%s/zig" c++ -target x86_64-linux-gnu.2.39 "$@" %s\n' "$Z" "$SYSINC" > "$ZIG_PREFIX/bin/zig-cxx"
           chmod +x "$ZIG_PREFIX/bin/zig-cc" "$ZIG_PREFIX/bin/zig-cxx"
           echo "CC=$ZIG_PREFIX/bin/zig-cc" >> "$GITHUB_ENV"
           echo "CXX=$ZIG_PREFIX/bin/zig-cxx" >> "$GITHUB_ENV"
@@ -177,7 +183,16 @@ jobs:
           echo "LD_LIBRARY_PATH=$P/lib:$P/discord/lib" >> "$GITHUB_ENV"
           $CXX --version | head -1; cmake --version | head -1
           # Release build for distribution (local development stays Debug).
+          # Zig does not report Debian's multiarch triple, so CMake would skip
+          # /usr/lib/x86_64-linux-gnu{,/cmake} (glfw3Config.cmake, libGLEW.so,
+          # libOpenCL.so, ...): set it explicitly. The linker gets the same
+          # dir for -lfoo from pkg-config and for the DT_NEEDED of system libs.
+          SYSLIB=/usr/lib/x86_64-linux-gnu
+          LDF="-L$SYSLIB -Wl,-rpath-link,$SYSLIB"
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_LIBRARY_ARCHITECTURE=x86_64-linux-gnu \
+            -DCMAKE_EXE_LINKER_FLAGS="$LDF" -DCMAKE_SHARED_LINKER_FLAGS="$LDF" \
+            -DCMAKE_MODULE_LINKER_FLAGS="$LDF" \
             -DCMAKE_PREFIX_PATH="$P" -DVulkan_INCLUDE_DIR="$P/include" \
             -DSTB_INCLUDE_DIRS="$P/include" \
             -DBUILD_DOCUMENTATION=OFF

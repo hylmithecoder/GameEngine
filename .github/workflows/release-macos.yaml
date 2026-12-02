@@ -88,6 +88,9 @@ jobs:
           set -euo pipefail
           P=$DEPS_PREFIX
           mkdir -p "$P" /tmp/deps && cd /tmp/deps
+          # Only our own prefix for pkg-config: Homebrew's libraries (built for
+          # the runner's macOS 15) must not be picked up by any dependency.
+          export PKG_CONFIG_LIBDIR="$P/lib/pkgconfig:$P/share/pkgconfig"
           CM=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$P"
               -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_PREFIX_PATH="$P"
               -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET"
@@ -114,7 +117,8 @@ jobs:
 
           git clone --depth 1 --branch "release-$SDL3_VERSION" https://github.com/libsdl-org/SDL.git
           cmake -S SDL -B sdl-build "${CM[@]}" \
-            -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_STATIC=OFF -DSDL_SHARED=ON
+            -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_STATIC=OFF -DSDL_SHARED=ON \
+            -DSDL_HIDAPI_LIBUSB=OFF
           cmake --build sdl-build --parallel
           cmake --install sdl-build
 
@@ -122,7 +126,16 @@ jobs:
           # which the library build needs.
           GIT_LFS_SKIP_SMUDGE=1 git clone --depth 1 --branch "v$KTX_VERSION" \
             https://github.com/KhronosGroup/KTX-Software.git
+          # lib/texture2.c includes <zstd_errors.h>, which KTX's bundled zstd
+          # (1.5.5, external/basisu/zstd) does not ship. On this runner it
+          # resolves to Homebrew's newer header in /usr/local/include, which
+          # does not match and leaves ZSTD_getErrorCode undeclared. Put the
+          # matching 1.5.5 header first on the include path.
+          mkdir -p ktx-zstd-shim
+          curl -fsSL -o ktx-zstd-shim/zstd_errors.h \
+            https://raw.githubusercontent.com/facebook/zstd/v1.5.5/lib/zstd_errors.h
           cmake -S KTX-Software -B ktx-build "${CM[@]}" \
+            -DCMAKE_C_FLAGS="-I$PWD/ktx-zstd-shim" -DCMAKE_CXX_FLAGS="-I$PWD/ktx-zstd-shim" \
             -DKTX_FEATURE_TESTS=OFF -DKTX_FEATURE_TOOLS=OFF -DKTX_FEATURE_DOC=OFF \
             -DKTX_FEATURE_JNI=OFF -DKTX_FEATURE_PY=OFF -DKTX_FEATURE_LOADTEST_APPS=OFF
           cmake --build ktx-build --parallel
@@ -163,7 +176,7 @@ jobs:
       - name: Configure
         run: |
           P=$DEPS_PREFIX
-          export PKG_CONFIG_PATH="$P/lib/pkgconfig"
+          export PKG_CONFIG_LIBDIR="$P/lib/pkgconfig:$P/share/pkgconfig"
           # Release build for distribution (local development stays Debug).
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET" \
