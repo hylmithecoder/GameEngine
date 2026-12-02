@@ -186,9 +186,10 @@ jobs:
           # Zig does not report Debian's multiarch triple, so CMake would skip
           # /usr/lib/x86_64-linux-gnu{,/cmake} (glfw3Config.cmake, libGLEW.so,
           # libOpenCL.so, ...): set it explicitly. The linker gets the same
-          # dir for -lfoo from pkg-config and for the DT_NEEDED of system libs.
+          # dir for the bare -lfoo that pkg-config prints. (No -rpath-link:
+          # Zig's linker ignores it with a warning.)
           SYSLIB=/usr/lib/x86_64-linux-gnu
-          LDF="-L$SYSLIB -Wl,-rpath-link,$SYSLIB"
+          LDF="-L$SYSLIB"
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_LIBRARY_ARCHITECTURE=x86_64-linux-gnu \
             -DCMAKE_EXE_LINKER_FLAGS="$LDF" -DCMAKE_SHARED_LINKER_FLAGS="$LDF" \

@@ -137,7 +137,11 @@ jobs:
           cmake -S KTX-Software -B ktx-build "${CM[@]}" \
             -DCMAKE_C_FLAGS="-I$PWD/ktx-zstd-shim" -DCMAKE_CXX_FLAGS="-I$PWD/ktx-zstd-shim" \
             -DKTX_FEATURE_TESTS=OFF -DKTX_FEATURE_TOOLS=OFF -DKTX_FEATURE_DOC=OFF \
-            -DKTX_FEATURE_JNI=OFF -DKTX_FEATURE_PY=OFF -DKTX_FEATURE_LOADTEST_APPS=OFF
+            -DKTX_FEATURE_JNI=OFF -DKTX_FEATURE_PY=OFF -DKTX_FEATURE_LOADTEST_APPS=OFF \
+            -DASTCENC_ISA_SSE41=ON
+          # ^ KTX defaults astc-encoder to AVX2 on x86_64, which astc-encoder
+          #   builds as the x86_64h (Haswell) slice; with -arch x86_64 the
+          #   linker then ignores it ("found architecture 'x86_64h'").
           cmake --build ktx-build --parallel
           cmake --install ktx-build
 

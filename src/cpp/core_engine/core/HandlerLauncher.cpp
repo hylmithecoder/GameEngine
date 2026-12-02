@@ -28,7 +28,11 @@
 #endif
 using namespace Debug;
 using namespace std;
+// MSVC-style auto-link: Clang (Zig) honours it on ELF/Mach-O too and the
+// linker then fails on "comctl32.lib"; GCC ignored it. Windows only.
+#ifdef _WIN32
 #pragma comment(lib, "comctl32.lib")
+#endif
 
 // Function typedefs
 typedef bool (*EngineInitFunc)(const char *, int, int);
