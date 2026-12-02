@@ -556,10 +556,48 @@ fs::path InstalledZigPath() {
   return UserDataRoot() / "toolchains" / "zig" / kZigVersion / exe;
 }
 
+#ifdef __APPLE__
+// The real clang++ of the Command Line Tools / Xcode (picked over the
+// /usr/bin xcrun shims) has no default SDK: the libc++ headers (<atomic>, ...)
+// and libSystem live in MacOSX.sdk, which only xcrun passes along. Find the
+// SDK that belongs to the compiler, else SDKROOT, else the usual locations.
+std::string AppleSdkPath(const std::string &compiler) {
+  std::error_code ec;
+  if (const char *env = std::getenv("SDKROOT");
+      env && *env && fs::is_directory(env, ec))
+    return env;
+  std::vector<fs::path> roots;
+  fs::path p = fs::weakly_canonical(fs::path(compiler), ec);
+  if (ec)
+    p = fs::path(compiler);
+  for (fs::path a = p.parent_path(); !a.empty() && a != a.parent_path();
+       a = a.parent_path())
+    roots.push_back(a);
+  roots.push_back("/Library/Developer/CommandLineTools");
+  roots.push_back("/Applications/Xcode.app/Contents/Developer");
+  for (const auto &r : roots)
+    for (const char *rel :
+         {"SDKs/MacOSX.sdk", "Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"})
+      if (fs::is_directory(r / rel, ec))
+        return (r / rel).string();
+  return {};
+}
+#endif
+
 std::vector<std::string> BuildCompilerPrefix(const ScriptCompileOptions &options) {
   std::vector<std::string> cmd{options.compiler};
   cmd.insert(cmd.end(), options.compilerArgs.begin(),
              options.compilerArgs.end());
+#ifdef __APPLE__
+  // Zig ships its own macOS headers + libc++; Android NDK has its sysroot.
+  if (options.androidAbi.empty() && !IsZigScriptCompiler(options) &&
+      !HasFlagPrefix(cmd, "-isysroot") && !HasFlagPrefix(cmd, "--sysroot")) {
+    if (const std::string sdk = AppleSdkPath(options.compiler); !sdk.empty()) {
+      cmd.push_back("-isysroot");
+      cmd.push_back(sdk);
+    }
+  }
+#endif
   if (IsZigExeName(options.compiler)) {
     const bool hasMode =
         !options.compilerArgs.empty() &&
