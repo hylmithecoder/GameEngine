@@ -1,7 +1,12 @@
 // #include <Windows.h>
 #include <chrono>
 #include <functional>
-#ifndef _WIN32
+// The loading window and error dialogs are GTK on desktop Linux only. Windows
+// and macOS report progress/errors through the log the editor shows.
+#if defined(__linux__) && !defined(__ANDROID__)
+#define ILMEEE_LAUNCHER_GTK 1
+#endif
+#ifdef ILMEEE_LAUNCHER_GTK
 #include <gtk-3.0/gtk/gtk.h>
 #endif
 #include <iostream>
@@ -15,7 +20,7 @@
 #include <atomic>
 #include <mutex>
 // #include <windowsx.h>
-#ifndef _WIN32
+#ifdef ILMEEE_LAUNCHER_GTK
 #include <gtk-3.0/gtk/gtkdialog.h>
 #include <gtk-3.0/gtk/gtktypes.h>
 #include <gtk-3.0/gtk/gtkwidget.h>
@@ -39,9 +44,9 @@ typedef void (*IpcPollFunc)();
 typedef void (*IpcOnFunc)(const char *type, IpcCallback callback, void *user);
 typedef void (*IpcDisconnectFunc)();
 
-#ifdef _WIN32
-// Windows: the handler runs in the background of the editor (no splash
-// window); progress goes to the log the editor already shows.
+#ifndef ILMEEE_LAUNCHER_GTK
+// Windows / macOS: the handler runs in the background of the editor (no
+// splash window); progress goes to the log the editor already shows.
 class LoadingWindow {
   bool isVisible = false;
   int lastPercent = -1;
@@ -262,7 +267,7 @@ public:
 
   ~LoadingWindow() { Destroy(); }
 };
-#endif // _WIN32
+#endif // !ILMEEE_LAUNCHER_GTK
 
 class LibraryManager {
 private:
@@ -273,6 +278,9 @@ public:
 #ifdef _WIN32
   const vector<string> IlmeeEngine = {"libIlmeeeEngine.dll",
                                       "libIlmeeeEditor.dll"};
+#elif defined(__APPLE__)
+  const vector<string> IlmeeEngine = {"libIlmeeeEngine.dylib",
+                                      "libIlmeeeEditor.dylib"};
 #else
   const vector<string> IlmeeEngine = {"libIlmeeeEngine.so",
                                       "libIlmeeeEditor.so"};
@@ -288,7 +296,9 @@ public:
     std::error_code ec;
     for (const fs::path &candidate :
          {exeDir / ".." / "lib" / name, exeDir / "lib" / name,
-          exeDir / name}) {
+          exeDir / name,
+          // macOS bundle: Contents/MacOS/<exe> + Contents/Frameworks/<dylib>
+          exeDir / ".." / "Frameworks" / name}) {
       if (fs::exists(candidate, ec))
         return fs::weakly_canonical(candidate, ec).string();
     }
@@ -348,7 +358,7 @@ public:
     // failed load would otherwise leave nothing at all in the log.
     std::cerr << "[HandlerIlmeeeEngine] " << message << std::endl;
 
-#ifndef _WIN32
+#ifdef ILMEEE_LAUNCHER_GTK
     // Use GTK message dialog instead of MessageBox
     GtkWidget *dialog =
         gtk_message_dialog_new(nullptr, GTK_DIALOG_MODAL, GTK_MESSAGE_ERROR,
@@ -489,7 +499,7 @@ private:
     while (messageThreadRunning) {
       if (IpcPoll)
         IpcPoll();
-#ifndef _WIN32
+#ifdef ILMEEE_LAUNCHER_GTK
       while (messageThreadRunning && g_main_context_iteration(NULL, FALSE)) {
       }
 #endif

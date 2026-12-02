@@ -13,7 +13,17 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __APPLE__
+// environ is only guaranteed for the main executable on macOS; this file is
+// also linked into libIlmeeeEditor.dylib. _NSGetEnviron() works everywhere.
+#include <climits>
+#include <crt_externs.h>
+#include <cstdint>
+#include <mach-o/dyld.h> // _NSGetExecutablePath
+#define environ (*_NSGetEnviron())
+#else
 extern char **environ;
+#endif
 #endif
 
 namespace ilmeee {
@@ -394,9 +404,19 @@ void Process::Terminate() {
 }
 
 std::string CurrentExecutablePath() {
+#ifdef __APPLE__
+  char buf[PATH_MAX];
+  uint32_t size = sizeof(buf);
+  if (_NSGetExecutablePath(buf, &size) != 0)
+    return {};
+  std::error_code ec;
+  const auto p = std::filesystem::weakly_canonical(buf, ec);
+  return ec ? std::string(buf) : p.string();
+#else
   std::error_code ec;
   const auto p = std::filesystem::read_symlink("/proc/self/exe", ec);
   return ec ? std::string() : p.string();
+#endif
 }
 
 #endif

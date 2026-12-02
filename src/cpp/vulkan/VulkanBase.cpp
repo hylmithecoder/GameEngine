@@ -5,6 +5,7 @@
 #include <core_engine/UserDataDir.hpp>
 #include <set>
 #include <stdexcept>
+#include <string_view>
 
 namespace vkhandler {
 
@@ -193,6 +194,24 @@ bool VulkanBase::CreateInstance() {
   VkInstanceCreateInfo createInfo{};
   createInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
   createInfo.pApplicationInfo = &appInfo;
+#ifdef __APPLE__
+  // MoltenVK is a "portability" driver: since loader 1.3.216 it is hidden
+  // (vkCreateInstance -> VK_ERROR_INCOMPATIBLE_DRIVER) unless the app opts in.
+  {
+    uint32_t available = 0;
+    vkEnumerateInstanceExtensionProperties(nullptr, &available, nullptr);
+    std::vector<VkExtensionProperties> props(available);
+    vkEnumerateInstanceExtensionProperties(nullptr, &available, props.data());
+    for (const auto &p : props) {
+      if (std::string_view(p.extensionName) ==
+          VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME) {
+        extensions.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+        createInfo.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+        break;
+      }
+    }
+  }
+#endif
   createInfo.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
   createInfo.ppEnabledExtensionNames = extensions.data();
 
@@ -268,6 +287,22 @@ bool VulkanBase::CreateLogicalDevice() {
   VkPhysicalDeviceFeatures deviceFeatures{};
   std::vector<const char *> deviceExtensions = {
       VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+#ifdef __APPLE__
+  // The spec requires enabling VK_KHR_portability_subset whenever the device
+  // exposes it (MoltenVK always does). Named literally: the macro lives in
+  // vulkan_beta.h.
+  {
+    uint32_t available = 0;
+    vkEnumerateDeviceExtensionProperties(ctx.physicalDevice, nullptr,
+                                         &available, nullptr);
+    std::vector<VkExtensionProperties> props(available);
+    vkEnumerateDeviceExtensionProperties(ctx.physicalDevice, nullptr,
+                                         &available, props.data());
+    for (const auto &p : props)
+      if (std::string_view(p.extensionName) == "VK_KHR_portability_subset")
+        deviceExtensions.push_back("VK_KHR_portability_subset");
+  }
+#endif
 
   VkDeviceCreateInfo createInfo{};
   createInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;

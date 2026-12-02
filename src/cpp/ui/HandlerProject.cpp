@@ -1267,6 +1267,9 @@ void HandlerProject::DrawFolderGridView() {
 #ifdef _WIN32
           ShellExecuteA(NULL, "explore", currentDirectory.c_str(), NULL, NULL,
                         SW_SHOW);
+#elif defined(__APPLE__)
+          std::string cmd = "open \"" + currentDirectory + "\"";
+          if (system(cmd.c_str()) != 0) {}
 #else
           std::string cmd = "xdg-open \"" + currentDirectory + "\"";
           if (system(cmd.c_str()) != 0) {}
@@ -2123,7 +2126,11 @@ void HandlerProject::HandlerOpenFileWithExtensionName(AssetFile &node) {
 #ifdef _WIN32
     ShellExecuteA(NULL, "open", node.fullPath.c_str(), NULL, NULL, SW_SHOW);
 #else
+#ifdef __APPLE__
+    std::string cmd = "open \"" + node.fullPath + "\" &";
+#else
     std::string cmd = "xdg-open \"" + node.fullPath + "\" &";
+#endif
     int rc = system(cmd.c_str());
     (void)rc;
 #endif

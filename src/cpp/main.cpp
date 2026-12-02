@@ -167,8 +167,8 @@ void PrintStartupInfo() {
     Log("User: " + string(user));
   }
 
-#ifndef _WIN32
-  // Get display information
+#if defined(__linux__)
+  // Get display information (X11 / Wayland; macOS has neither)
   char *display = getenv("DISPLAY");
   if (display) {
     Log("Display: " + string(display));
@@ -189,7 +189,7 @@ bool CheckSystemRequirements() {
   Log("Checking system requirements...");
 
   // Check if we have access to display
-#ifndef _WIN32
+#if defined(__linux__)
   if (!getenv("DISPLAY") && !getenv("WAYLAND_DISPLAY")) {
     Log("Warning: No display environment detected", Debug::LogLevel::WARNING);
     Log("Make sure you're running in a graphical environment or via SSH with "

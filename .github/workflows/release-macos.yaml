@@ -1,0 +1,226 @@
+name: macOS — Build, Test & Package
+
+# Builds the macOS (Intel, x86_64) version, runs the headless tests and packs
+# IlmeeeEngine.app into a .dmg (installer/macos/package.sh).
+#
+# Target: macOS 13 Ventura and newer. Homebrew bottles on this runner are
+# built for the runner's own macOS (15), so every library that ends up in the
+# bundle is built from source here with MACOSX_DEPLOYMENT_TARGET=13.0 and
+# cached; package.sh fails the build if any Mach-O needs a newer macOS.
+#
+# For now the .dmg is kept as a run artifact (Actions -> run -> Artifacts);
+# tags v* also attach it to the GitHub Release.
+# Plan: .roadmap/claude/21-Roadmap_Port_MacOS-02122026.md
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version label for a manual build (default: 0.0.0-dev.<run>)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write # attach the .dmg to the GitHub Release on tags
+
+concurrency:
+  group: release-macos-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  MACOSX_DEPLOYMENT_TARGET: "13.0"
+  ARCH: x86_64
+  SDL3_VERSION: "3.4.10"
+  KTX_VERSION: "4.4.2"
+  VULKAN_SDK_TAG: "vulkan-sdk-1.4.341.0" # Vulkan-Headers + Vulkan-Loader
+  MOLTENVK_VERSION: "v1.4.2"
+  FFMPEG_VERSION: "n7.1.1"
+  GLM_VERSION: "1.0.2"
+  STB_COMMIT: "5736b15f7ea0ffb08dd38af21067c314d6a3aae9"
+  DEPS_PREFIX: /Users/runner/ilmeee-deps
+
+jobs:
+  macos:
+    # The last Intel (x86_64) macOS image GitHub offers.
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        id: version
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            v="${GITHUB_REF_NAME#v}"
+          elif [ -n "${{ inputs.version }}" ]; then
+            v="${{ inputs.version }}"
+          else
+            v="0.0.0-dev.${GITHUB_RUN_NUMBER}"
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "Version: $v"
+          sw_vers; uname -m; xcodebuild -version; clang++ --version | head -1
+
+      # The project needs CMake 4.1+ (cmake_minimum_required).
+      - name: CMake 4
+        uses: jwlawson/actions-setup-cmake@v2
+        with:
+          cmake-version: "4.1.x"
+
+      # Build tools only: nothing from Homebrew is linked into the bundle.
+      - name: Install build tools
+        run: |
+          brew install ninja nasm pkgconf || true
+          ninja --version; nasm -v; pkg-config --version
+
+      - name: Cache source-built dependencies
+        id: deps-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.DEPS_PREFIX }}
+          key: macos-x86_64-min${{ env.MACOSX_DEPLOYMENT_TARGET }}-sdl3-${{ env.SDL3_VERSION }}-ktx-${{ env.KTX_VERSION }}-vk-${{ env.VULKAN_SDK_TAG }}-mvk-${{ env.MOLTENVK_VERSION }}-ffmpeg-${{ env.FFMPEG_VERSION }}-glm-${{ env.GLM_VERSION }}-stb-${{ env.STB_COMMIT }}
+
+      - name: Build dependencies (Vulkan loader, MoltenVK, SDL3, KTX, FFmpeg, glm, stb)
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          P=$DEPS_PREFIX
+          mkdir -p "$P" /tmp/deps && cd /tmp/deps
+          CM=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$P"
+              -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_PREFIX_PATH="$P"
+              -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET"
+              -DCMAKE_OSX_ARCHITECTURES="$ARCH")
+
+          git clone --depth 1 --branch "$VULKAN_SDK_TAG" https://github.com/KhronosGroup/Vulkan-Headers.git
+          cmake -S Vulkan-Headers -B vkh-build "${CM[@]}"
+          cmake --install vkh-build
+
+          git clone --depth 1 --branch "$VULKAN_SDK_TAG" https://github.com/KhronosGroup/Vulkan-Loader.git
+          cmake -S Vulkan-Loader -B vkl-build "${CM[@]}" \
+            -DVULKAN_HEADERS_INSTALL_DIR="$P" -DBUILD_TESTS=OFF
+          cmake --build vkl-build --parallel
+          cmake --install vkl-build
+
+          # MoltenVK: Khronos' prebuilt dylib (Vulkan on Metal).
+          curl -fsSL -o mvk.tar \
+            "https://github.com/KhronosGroup/MoltenVK/releases/download/$MOLTENVK_VERSION/MoltenVK-macos.tar"
+          mkdir mvk && tar -xf mvk.tar -C mvk
+          mkdir -p "$P/moltenvk"
+          cp "$(find mvk -name libMoltenVK.dylib -path '*macOS*' | head -1)" "$P/moltenvk/"
+          cp "$(find mvk -name MoltenVK_icd.json | head -1)" "$P/moltenvk/"
+          ls -l "$P/moltenvk"
+
+          git clone --depth 1 --branch "release-$SDL3_VERSION" https://github.com/libsdl-org/SDL.git
+          cmake -S SDL -B sdl-build "${CM[@]}" \
+            -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_STATIC=OFF -DSDL_SHARED=ON
+          cmake --build sdl-build --parallel
+          cmake --install sdl-build
+
+          # Its LFS objects are test images and Windows OpenCL libs, none of
+          # which the library build needs.
+          GIT_LFS_SKIP_SMUDGE=1 git clone --depth 1 --branch "v$KTX_VERSION" \
+            https://github.com/KhronosGroup/KTX-Software.git
+          cmake -S KTX-Software -B ktx-build "${CM[@]}" \
+            -DKTX_FEATURE_TESTS=OFF -DKTX_FEATURE_TOOLS=OFF -DKTX_FEATURE_DOC=OFF \
+            -DKTX_FEATURE_JNI=OFF -DKTX_FEATURE_PY=OFF -DKTX_FEATURE_LOADTEST_APPS=OFF
+          cmake --build ktx-build --parallel
+          cmake --install ktx-build
+
+          git clone --depth 1 --branch "$GLM_VERSION" https://github.com/g-truc/glm.git
+          cmake -S glm -B glm-build "${CM[@]}" \
+            -DGLM_BUILD_LIBRARY=OFF -DGLM_BUILD_TESTS=OFF -DGLM_BUILD_INSTALL=ON
+          cmake --install glm-build
+
+          # stb is header-only (+ stb_vorbis.c): just the files, under include/stb/.
+          mkdir -p "$P/include/stb"
+          curl -fsSL "https://github.com/nothings/stb/archive/$STB_COMMIT.tar.gz" | tar -xz
+          cp stb-$STB_COMMIT/*.h stb-$STB_COMMIT/*.c "$P/include/stb/"
+
+          # FFmpeg, decode only (LGPL): no programs, encoders, muxers, devices
+          # or filters. --disable-autodetect keeps Homebrew libraries out;
+          # VideoToolbox/AudioToolbox and zlib/bzip2/iconv come with macOS.
+          git clone --depth 1 --branch "$FFMPEG_VERSION" https://github.com/FFmpeg/FFmpeg.git
+          cd FFmpeg
+          ./configure --prefix="$P" --install-name-dir='@rpath' \
+            --enable-shared --disable-static \
+            --disable-programs --disable-doc --disable-debug \
+            --disable-avdevice --disable-avfilter \
+            --disable-encoders --disable-muxers --disable-devices \
+            --disable-autodetect \
+            --enable-videotoolbox --enable-audiotoolbox \
+            --enable-zlib --enable-bzlib --enable-iconv \
+            --arch="$ARCH" \
+            --extra-cflags="-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET" \
+            --extra-ldflags="-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET -Wl,-headerpad_max_install_names"
+          make -j"$(sysctl -n hw.ncpu)"
+          make install
+          cd ..
+
+          ls "$P/lib"
+
+      - name: Configure
+        run: |
+          P=$DEPS_PREFIX
+          export PKG_CONFIG_PATH="$P/lib/pkgconfig"
+          # Release build for distribution (local development stays Debug).
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET" \
+            -DCMAKE_OSX_ARCHITECTURES="$ARCH" \
+            -DCMAKE_PREFIX_PATH="$P" \
+            -DVulkan_INCLUDE_DIR="$P/include" \
+            -DVulkan_LIBRARY="$P/lib/libvulkan.dylib" \
+            -DSTB_INCLUDE_DIRS="$P/include"
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      # Portable set: no GPU, display or audio. TestNativeScripts compiles and
+      # loads real script modules with Apple clang (Mach-O link flags).
+      - name: Test
+        run: |
+          set -uo pipefail
+          export DYLD_LIBRARY_PATH="$DEPS_PREFIX/lib"
+          tests=$(sed -n 's/^tests=//p' build/macos-targets.txt | tr ';' ' ')
+          failed=0
+          for t in $tests; do
+            echo "::group::$t"
+            if ./build/bin/$t; then echo "PASS $t"; else echo "::error::$t failed"; failed=1; fi
+            echo "::endgroup::"
+          done
+          exit $failed
+
+      # The realtime server, shipped as Contents/MacOS/ilmeee-realtime for "Host on LAN".
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: server/realtime
+      - name: Build LAN server (server/realtime)
+        working-directory: server/realtime
+        run: cargo build --release --locked
+
+      - name: Package (.app + .dmg)
+        env:
+          MOLTENVK_DIR: ${{ env.DEPS_PREFIX }}/moltenvk
+          MIN_MACOS: ${{ env.MACOSX_DEPLOYMENT_TARGET }}
+        run: installer/macos/package.sh build "${{ steps.version.outputs.version }}" "$ARCH"
+
+      - name: Upload .dmg
+        uses: actions/upload-artifact@v4
+        with:
+          name: IlmeeeEngine-${{ steps.version.outputs.version }}-macos-x86_64
+          path: |
+            dist/*.dmg
+            dist/*.dmg.sha256
+          if-no-files-found: error
+
+      - name: GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Ilmeee Engine ${{ steps.version.outputs.version }}
+          files: |
+            dist/*.dmg
+            dist/*.dmg.sha256
+          fail_on_unmatched_files: true

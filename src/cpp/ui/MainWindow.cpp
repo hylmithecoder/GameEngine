@@ -462,21 +462,7 @@ void MainWindow::OnResize(int width, int height) {
 
 // Add this helper function at the top of your file
 bool MainWindow::showConfirmDialog(const char *message, const char *title) {
-#ifdef _WIN32
-  const SDL_MessageBoxButtonData buttons[] = {
-      {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "No"},
-      {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Yes"},
-  };
-  SDL_MessageBoxData box{};
-  box.flags = SDL_MESSAGEBOX_WARNING;
-  box.window = window;
-  box.title = title;
-  box.message = message;
-  box.numbuttons = 2;
-  box.buttons = buttons;
-  int pressed = 0;
-  return SDL_ShowMessageBox(&box, &pressed) && pressed == 1;
-#else
+#if defined(__linux__) && !defined(__ANDROID__)
   GtkWidget *dialog;
   gint response;
 
@@ -495,6 +481,21 @@ bool MainWindow::showConfirmDialog(const char *message, const char *title) {
   gtk_widget_destroy(dialog);
 
   return response == GTK_RESPONSE_YES;
+#else
+  // Windows / macOS: SDL's native message box (no GTK there).
+  const SDL_MessageBoxButtonData buttons[] = {
+      {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "No"},
+      {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Yes"},
+  };
+  SDL_MessageBoxData box{};
+  box.flags = SDL_MESSAGEBOX_WARNING;
+  box.window = window;
+  box.title = title;
+  box.message = message;
+  box.numbuttons = 2;
+  box.buttons = buttons;
+  int pressed = 0;
+  return SDL_ShowMessageBox(&box, &pressed) && pressed == 1;
 #endif
 }
 

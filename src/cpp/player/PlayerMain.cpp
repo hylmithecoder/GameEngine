@@ -50,6 +50,9 @@
 #include "../../../include/core_engine/Platform.hpp"
 #include <psapi.h>
 #endif
+#if defined(__APPLE__)
+#include <mach/mach.h> // task_info: resident memory for the Device Monitor
+#endif
 
 using namespace ImGui;
 
@@ -90,6 +93,12 @@ double ResidentMiB() {
   PROCESS_MEMORY_COUNTERS pmc{};
   if (K32GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof pmc))
     return pmc.WorkingSetSize / (1024.0 * 1024.0);
+#elif defined(__APPLE__)
+  mach_task_basic_info_data_t info{};
+  mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+  if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO,
+                reinterpret_cast<task_info_t>(&info), &count) == KERN_SUCCESS)
+    return info.resident_size / (1024.0 * 1024.0);
 #endif
   return -1.0;
 }

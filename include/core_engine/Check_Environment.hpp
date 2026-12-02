@@ -17,7 +17,11 @@
 #else
 #include <unistd.h>
 #include <sys/utsname.h>
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#else
 #include <sys/sysinfo.h>
+#endif
 #define ILMEEE_POPEN popen
 #define ILMEEE_PCLOSE pclose
 #endif
@@ -209,8 +213,10 @@ inline string Environment::readFile(const string& filename) {
 }
 
 inline void Environment::detectDriveInfo() {
-#ifdef _WIN32
-    return; // smartctl is a Linux tool here; Windows would flash a console per call
+#if defined(_WIN32) || defined(__APPLE__)
+    // smartctl is a Linux tool here: Windows would flash a console per call,
+    // and macOS has no smartctl by default (nor /dev/sdX paths).
+    return;
 #endif
     cout << "\n[Drive Info with TBW]" << endl;
     auto devices = getSmartctlDevices();

@@ -25,7 +25,7 @@
 #include "imgui_impl_vulkan.h"
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
-#ifndef _WIN32
+#if defined(__linux__) && !defined(__ANDROID__)
 #include <glib.h>
 #include <gtk/gtk.h>
 #endif

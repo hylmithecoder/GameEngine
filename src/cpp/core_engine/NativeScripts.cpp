@@ -383,6 +383,16 @@ constexpr const char *kZigUrl =
 constexpr const char *kZigSha256 =
     "68659eb5f1e4eb1437a722f1dd889c5a322c9954607f5edcf337bc3684a75a7e";
 #endif
+#elif defined(__APPLE__) && defined(__aarch64__)
+constexpr const char *kZigUrl =
+    "https://ziglang.org/download/0.16.0/zig-aarch64-macos-0.16.0.tar.xz";
+constexpr const char *kZigSha256 =
+    "b23d70deaa879b5c2d486ed3316f7eaa53e84acf6fc9cc747de152450d401489";
+#elif defined(__APPLE__)
+constexpr const char *kZigUrl =
+    "https://ziglang.org/download/0.16.0/zig-x86_64-macos-0.16.0.tar.xz";
+constexpr const char *kZigSha256 =
+    "0387557ed1877bc6a2e1802c8391953baddba76081876301c522f52977b52ba7";
 #elif defined(__aarch64__)
 constexpr const char *kZigUrl =
     "https://ziglang.org/download/0.16.0/zig-aarch64-linux-0.16.0.tar.xz";
@@ -510,7 +520,9 @@ fs::path ResolveSdkIncludeDir() {
   std::error_code ec;
   for (const auto &path : {ExecutableDir() / "../../include",
                            ExecutableDir() / "../include/ilmeeeengine",
-                           ExecutableDir() / "include"}) {
+                           ExecutableDir() / "include",
+                           // macOS bundle: Contents/MacOS -> Contents/Resources
+                           ExecutableDir() / "../Resources/include"}) {
     if (fs::exists(path / "core_engine/core/Component.hpp", ec)) {
       const fs::path c = fs::weakly_canonical(path, ec);
       return ec ? path : c;
@@ -527,7 +539,8 @@ std::vector<fs::path> BundledZigPaths() {
   const char *exe = "zig";
 #endif
   const fs::path dir = ExecutableDir();
-  for (const auto &base : {dir, dir.parent_path()}) {
+  for (const auto &base :
+       {dir, dir.parent_path(), dir.parent_path() / "Resources"}) {
     out.push_back(base / "toolchain" / "zig" / exe);
     out.push_back(base / "toolchain" / "zig" / "bin" / exe);
   }
@@ -847,12 +860,37 @@ std::vector<CompilerCandidate> DiscoverCompilerCandidates() {
       if (fs::is_regular_file(fs::path(root) / "g++.exe", ec))
         PushCandidate(out, seen, (fs::path(root) / "g++.exe").string(), {},
                       "msys2");
+#elif defined(__APPLE__)
+    // /usr/bin/{c++,clang++,g++} are xcrun shims: without the Command Line
+    // Tools they pop up an "install developer tools" dialog instead of
+    // compiling. Take the real clang++ from a toolchain that exists, and
+    // still accept compilers elsewhere on PATH (Homebrew LLVM, ...).
+    for (const char *real :
+         {"/Library/Developer/CommandLineTools/usr/bin/clang++",
+          "/Applications/Xcode.app/Contents/Developer/Toolchains/"
+          "XcodeDefault.xctoolchain/usr/bin/clang++"})
+      if (fs::is_regular_file(real, ec))
+        PushCandidate(out, seen, real, {}, "xcode");
+    for (const auto &p : FindOnPath({"clang++", "c++", "g++"}))
+      if (fs::path(p).parent_path() != "/usr/bin")
+        PushCandidate(out, seen, p, {}, "system");
 #else
     for (const auto &p : FindOnPath({"c++", "g++", "clang++"}))
       PushCandidate(out, seen, p, {}, "system");
 #endif
   };
 
+#ifdef __APPLE__
+  // macOS: the host is libc++ either way. Prefer the native Apple clang
+  // (same libc++ as the editor, no download); Zig is the fallback for
+  // machines without the Command Line Tools.
+  addBaked();
+  addSystem();
+  addBundledZig();
+  addInstalledZig();
+  addPathZig();
+  return out;
+#endif
   if (HostUsesLibcxx()) {
     // Prefer bundled / installed / PATH Zig & baked compiler on libc++ hosts,
     // while still probing Clang/C++ candidates safely via Base Test Program.
@@ -1722,12 +1760,27 @@ CompiledScript CompileNativeScript(const ScriptCompileOptions &options,
       args.push_back("-nostdlib++");
       args.push_back("-Wl,-z,max-page-size=16384");
     }
+#ifdef __APPLE__
+    // Mach-O: undefined symbols are already a link error (the -z defs of
+    // ELF), and the loader's "$ORIGIN" is @loader_path. The file keeps the
+    // .so name the editor, player and game builder expect; dlopen does not
+    // care about the extension. No -z nodelete: dyld runs a dylib's exit
+    // handlers on dlclose (__cxa_finalize), so a static libc++ (Zig) is safe.
+    const bool machO = options.androidAbi.empty();
+#else
+    const bool machO = false;
+#endif
     args.insert(args.end(),
                 {"-Wall", "-Wextra", "-Werror=overloaded-virtual",
                  "-std=c++20", "-DILMEEE_SCRIPT_BUILD", "-shared", "-fPIC",
-                 "-fvisibility=hidden", "-g", "-Wl,-z,defs",
-                 "-Wl,-rpath,$ORIGIN"});
-    if (options.androidAbi.empty() && (isZig || HostUsesLibcxx())) {
+                 "-fvisibility=hidden", "-g"});
+    if (machO) {
+      args.insert(args.end(),
+                  {"-Wl,-undefined,error", "-Wl,-rpath,@loader_path"});
+    } else {
+      args.insert(args.end(), {"-Wl,-z,defs", "-Wl,-rpath,$ORIGIN"});
+    }
+    if (!machO && options.androidAbi.empty() && (isZig || HostUsesLibcxx())) {
       // Static libc++.a inside script .so modules registers exit handlers that
       // dlclose does not remove; keeping the mapping avoids
       // __run_exit_handlers jumping into unmapped code at process exit. Keyed

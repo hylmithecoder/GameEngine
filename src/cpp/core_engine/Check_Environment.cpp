@@ -75,6 +75,97 @@ void Environment::detectDrives() {
     }
 }
 
+#elif defined(__APPLE__)
+// macOS: sysctl instead of /proc, sw_vers for the release name,
+// system_profiler for the GPU and diskutil for the drives.
+
+namespace {
+std::string SysctlString(const char *name) {
+    size_t len = 0;
+    if (sysctlbyname(name, nullptr, &len, nullptr, 0) != 0 || len == 0)
+        return {};
+    std::string out(len, '\0');
+    if (sysctlbyname(name, out.data(), &len, nullptr, 0) != 0)
+        return {};
+    while (!out.empty() && out.back() == '\0')
+        out.pop_back();
+    return out;
+}
+
+std::string TrimLine(std::string s) {
+    while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' '))
+        s.pop_back();
+    size_t i = 0;
+    while (i < s.size() && s[i] == ' ')
+        ++i;
+    return s.substr(i);
+}
+} // namespace
+
+void Environment::detectArchitecture() {
+    struct utsname unameData;
+    if (uname(&unameData) == 0) {
+        const string machine = unameData.machine;
+        architecture = (machine == "x86_64" || machine == "arm64")
+                           ? "64-bit (" + machine + ")"
+                           : machine;
+    } else {
+        architecture = "Unknown";
+    }
+}
+
+void Environment::detectCPUName() {
+    cpuName = SysctlString("machdep.cpu.brand_string");
+    if (cpuName.empty())
+        cpuName = "Unknown CPU";
+}
+
+void Environment::detectCoreCount() {
+    coreCount = sysconf(_SC_NPROCESSORS_ONLN);
+}
+
+void Environment::detectMemory() {
+    uint64_t bytes = 0;
+    size_t len = sizeof(bytes);
+    if (sysctlbyname("hw.memsize", &bytes, &len, nullptr, 0) == 0)
+        totalRAM_MB = bytes / (1024 * 1024);
+}
+
+void Environment::detectOSVersion() {
+    const string product = TrimLine(runCommand("sw_vers -productVersion 2>/dev/null"));
+    osVersion = product.empty() ? "macOS (" + SysctlString("kern.osrelease") + ")"
+                                : "macOS " + product;
+}
+
+void Environment::detectGPU() {
+    const string out =
+        runCommand("system_profiler SPDisplaysDataType 2>/dev/null | grep 'Chipset Model'");
+    istringstream iss(out);
+    string line;
+    while (getline(iss, line)) {
+        const size_t pos = line.find(": ");
+        if (pos != string::npos)
+            gpuNames.push_back(TrimLine(line.substr(pos + 2)));
+    }
+}
+
+void Environment::detectDrives() {
+    // "/dev/disk0 (internal, physical):" lines, one per physical disk.
+    const string out = runCommand("diskutil list physical 2>/dev/null | grep '^/dev/disk'");
+    istringstream iss(out);
+    string line;
+    while (getline(iss, line)) {
+        const size_t sp = line.find(' ');
+        const string device = line.substr(0, sp);
+        string type = "disk";
+        const size_t open = line.find('('), close = line.find(')');
+        if (open != string::npos && close != string::npos && close > open)
+            type = line.substr(open + 1, close - open - 1);
+        if (!device.empty())
+            drives.push_back({device, type, "?"});
+    }
+}
+
 #else
 
 void Environment::detectArchitecture() {

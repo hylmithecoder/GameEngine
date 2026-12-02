@@ -73,6 +73,12 @@ if(WIN32)
     include(${CMAKE_SOURCE_DIR}/cmake/Windows.cmake)
     return()
 endif()
+# macOS: same idea (Apple Clang, .app bundle). See cmake/Macos.cmake and
+# .roadmap/claude/21-Roadmap_Port_MacOS-02122026.md.
+if(APPLE)
+    include(${CMAKE_SOURCE_DIR}/cmake/Macos.cmake)
+    return()
+endif()
 
 add_subdirectory(test)
 add_subdirectory(src)

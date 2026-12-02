@@ -294,9 +294,10 @@ static void ShowMsgBoxWithLocation(const wchar_t *title,
 
 #endif
 
-// If not windows or apple is used gtk
-#if (defined(__linux__) && !defined(__ANDROID__)) || defined(__APPLE__) ||     \
-    defined(__FreeBSD__)
+// GTK message boxes: desktop Linux only, the one platform that includes
+// <gtk/gtk.h> above. macOS/Windows/Android use SDL_ShowMessageBox or the
+// editor's ImGui toasts instead.
+#if defined(__linux__) && !defined(__ANDROID__)
 // Helper macros for stringification
 #define _MSGBOX_STRINGIFY(x) #x
 #define _MSGBOX_TOSTRING(x) _MSGBOX_STRINGIFY(x)
