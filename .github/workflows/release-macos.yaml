@@ -158,6 +158,9 @@ jobs:
           # FFmpeg, decode only (LGPL): no programs, encoders, muxers, devices
           # or filters. --disable-autodetect keeps Homebrew libraries out;
           # VideoToolbox/AudioToolbox and zlib/bzip2/iconv come with macOS.
+          # iconv lives in libiconv.dylib (not libSystem) on macOS, and with
+          # --disable-autodetect configure enables it without adding -liconv,
+          # so libavcodec fails to link (_iconv/_iconv_open undefined).
           git clone --depth 1 --branch "$FFMPEG_VERSION" https://github.com/FFmpeg/FFmpeg.git
           cd FFmpeg
           ./configure --prefix="$P" --install-name-dir='@rpath' \
@@ -169,6 +172,7 @@ jobs:
             --enable-videotoolbox --enable-audiotoolbox \
             --enable-zlib --enable-bzlib --enable-iconv \
             --arch="$ARCH" \
+            --extra-libs="-liconv" \
             --extra-cflags="-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET" \
             --extra-ldflags="-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET -Wl,-headerpad_max_install_names"
           make -j"$(sysctl -n hw.ncpu)"
