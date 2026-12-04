@@ -814,6 +814,12 @@ static bool IsImagePath(const std::string &p) {
 void MainWindow::UpdateCollabFiles() {
   if (!collabFiles)
     return;
+  // An import (file copy, glTF, Asset Library, drag & drop) or a new script
+  // rebuilds the asset tree: upload it now instead of at the next 2 s scan.
+  if (projectHandler.assetTreeVersion != collabSeenTreeVersion) {
+    collabSeenTreeVersion = projectHandler.assetTreeVersion;
+    collabFiles->Kick();
+  }
   bool treeChanged = false;
   std::set<std::string> textures, models;
   auto remember = [this](std::string line) {
@@ -851,8 +857,10 @@ void MainWindow::UpdateCollabFiles() {
       break;
     }
   }
-  if (treeChanged && !projectHandler.projectPath.empty())
+  if (treeChanged && !projectHandler.projectPath.empty()) {
     projectHandler.rootAsset = projectHandler.BuildAssetTree(projectHandler.projectPath);
+    collabSeenTreeVersion = projectHandler.assetTreeVersion; // our own rebuild: no kick
+  }
   if (!sceneRenderer || (textures.empty() && models.empty()) || SceneStructureLocked())
     return;
   // Hot reload what the open scene uses: textures in place; a changed model

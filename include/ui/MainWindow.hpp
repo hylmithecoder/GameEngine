@@ -416,6 +416,9 @@ public:
   std::vector<std::string> collabMergeRoomWins;        // "key\x1fslot" taken from the room
   std::vector<CollabConflict> collabConflicts;
   std::vector<std::string> collabRecentFiles; // last synced files, for the panel
+  // projectHandler.assetTreeVersion last seen: every import / new file
+  // rebuilds the asset tree, so a change means "scan + upload now".
+  uint64_t collabSeenTreeVersion = 0;
   std::map<std::string, std::string> CollabCaptureEntries();
   std::filesystem::path CollabSceneBasePath() const;
   void CollabSaveSceneBase();
