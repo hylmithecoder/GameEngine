@@ -22,16 +22,44 @@
 //! Blobs no manifest refers to are removed by `gc` once they are an hour old
 //! (younger ones may belong to a publish still in progress).
 
+use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 pub const MAX_PATH_LEN: usize = 512;
-const GC_GRACE: Duration = Duration::from_secs(3600);
+pub const GC_GRACE: Duration = Duration::from_secs(3600);
+
+/// Blob storage that is not this computer's disk — the online (cloud) server
+/// keeps uploaded project files in an object store (Cloudflare R2, see the
+/// `ilmeee-cloud` repo). The local/LAN server never sets one.
+///
+/// When a store has a remote, uploads are still streamed to a local temp file
+/// and checked against their hash first; only verified content is handed to
+/// `put`, and the temp file is removed afterwards. Manifests stay on disk.
+pub trait RemoteBlobs: Send + Sync {
+    /// Whether the blob is stored. Must be cheap (an in-memory index): it is
+    /// asked for every hash of a `/files/missing` query.
+    fn contains(&self, hash: &str) -> bool;
+    /// Bytes stored remotely, for the storage budget and the dashboard.
+    fn used_bytes(&self) -> u64;
+    /// Stores the verified file `file` (`len` bytes) under `hash`.
+    fn put<'a>(
+        &'a self,
+        hash: &'a str,
+        file: &'a Path,
+        len: u64,
+    ) -> BoxFuture<'a, Result<(), String>>;
+    /// Opens a blob for streaming to a client: (length, body). None = not found.
+    fn get<'a>(&'a self, hash: &'a str) -> BoxFuture<'a, Option<(u64, axum::body::Body)>>;
+    /// Deletes blobs not in `keep` that are older than `grace`. Called from a
+    /// blocking thread (housekeeping), so it may block. Returns how many.
+    fn gc(&self, keep: &HashSet<String>, grace: Duration) -> usize;
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct FileEntry {
@@ -79,10 +107,16 @@ pub struct Store {
     tmp_counter: AtomicU64,
     /// hash -> (file in a linked project folder, size it had when linked).
     linked: Mutex<HashMap<String, (PathBuf, u64)>>,
+    /// Object store for uploaded blobs (cloud server); None = blobs on disk.
+    remote: Option<Arc<dyn RemoteBlobs>>,
 }
 
 impl Store {
     pub fn open(dir: PathBuf) -> std::io::Result<Self> {
+        Self::open_with(dir, None)
+    }
+
+    pub fn open_with(dir: PathBuf, remote: Option<Arc<dyn RemoteBlobs>>) -> std::io::Result<Self> {
         std::fs::create_dir_all(dir.join("blobs"))?;
         std::fs::create_dir_all(dir.join("manifests"))?;
         let s = Self {
@@ -90,6 +124,7 @@ impl Store {
             used: AtomicU64::new(0),
             tmp_counter: AtomicU64::new(0),
             linked: Mutex::new(HashMap::new()),
+            remote,
         };
         s.reindex_linked();
         let mut used = 0;
@@ -98,7 +133,21 @@ impl Store {
         Ok(s)
     }
 
+    /// Folder holding `blobs/` and `manifests/` (backups read it).
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn remote(&self) -> Option<&Arc<dyn RemoteBlobs>> {
+        self.remote.as_ref()
+    }
+
     pub fn used_bytes(&self) -> u64 {
+        self.used.load(Ordering::Relaxed) + self.remote.as_ref().map_or(0, |r| r.used_bytes())
+    }
+
+    /// Bytes of blobs on this computer's disk only.
+    fn local_used(&self) -> u64 {
         self.used.load(Ordering::Relaxed)
     }
 
@@ -111,18 +160,55 @@ impl Store {
     }
 
     pub fn has_blob(&self, hash: &str) -> bool {
-        valid_hash(hash) && self.blob_path(hash).is_file()
+        valid_hash(hash)
+            && (self.blob_path(hash).is_file()
+                || self.remote.as_ref().is_some_and(|r| r.contains(hash)))
+    }
+
+    /// The upload in `tmp` has the content `expected` claims (`digest` is what
+    /// was computed while it streamed in)? Removes `tmp` when it does not.
+    pub fn verify_upload(tmp: &Path, expected: &str, digest: &str) -> Result<(), String> {
+        if digest == expected {
+            Ok(())
+        } else {
+            let _ = std::fs::remove_file(tmp);
+            Err("content does not match its hash".into())
+        }
+    }
+
+    /// Every manifest (for backups and the dashboard), linked ones included.
+    pub fn all_manifests(&self) -> Vec<(String, Manifest)> {
+        let mut out = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(self.dir.join("manifests")) {
+            for e in entries.flatten() {
+                let path = e.path();
+                let Some(room) = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .and_then(|n| n.strip_suffix(".json"))
+                else {
+                    continue;
+                };
+                if let Ok(bytes) = std::fs::read(&path)
+                    && let Ok(m) = serde_json::from_slice::<Manifest>(&bytes)
+                {
+                    out.push((room.to_string(), m));
+                }
+            }
+        }
+        out
     }
 
     /// Path to read a blob from: the stored copy, else the file of a linked
     /// project (if it still has the size it was linked with; the client
     /// verifies the hash, so an edited file is caught there).
     pub fn blob_file(&self, hash: &str) -> Option<PathBuf> {
-        if self.has_blob(hash) {
-            return Some(self.blob_path(hash));
-        }
         if !valid_hash(hash) {
             return None;
+        }
+        let local = self.blob_path(hash);
+        if local.is_file() {
+            return Some(local);
         }
         let linked = self.linked.lock().unwrap_or_else(|e| e.into_inner());
         let (path, size) = linked.get(hash)?;
@@ -185,10 +271,7 @@ impl Store {
         digest: &str,
         len: u64,
     ) -> Result<(), String> {
-        if digest != expected {
-            let _ = std::fs::remove_file(tmp);
-            return Err("content does not match its hash".into());
-        }
+        Self::verify_upload(tmp, expected, digest)?;
         let dest = self.blob_path(expected);
         if dest.is_file() {
             let _ = std::fs::remove_file(tmp); // someone else stored it meanwhile
@@ -400,9 +483,12 @@ impl Store {
         for (p, len) in doomed {
             if std::fs::remove_file(&p).is_ok() {
                 self.used
-                    .fetch_sub(len.min(self.used_bytes()), Ordering::Relaxed);
+                    .fetch_sub(len.min(self.local_used()), Ordering::Relaxed);
                 n += 1;
             }
+        }
+        if let Some(r) = &self.remote {
+            n += r.gc(&keep, GC_GRACE);
         }
         n
     }

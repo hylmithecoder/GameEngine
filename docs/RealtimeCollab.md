@@ -13,6 +13,14 @@ komponen, lighting/bloom).
                       127.0.0.1:$PORT, /ws, /health
 ```
 
+> **Workspace online → [ilmeee-cloud](https://github.com/hylmithecoder/ilmeee-cloud).**
+> Server online berikutnya adalah repo terpisah yang memakai crate `server/realtime`
+> ini (protokol sama, editor/Hub tidak berubah) ditambah file project di Cloudflare R2,
+> dashboard `/admin`, dan backup ke R2 + Google Drive. Hook-nya: `ilmeee_realtime::run_with`
+> + `Extras { remote_blobs, routes, on_start }` dan trait `files::RemoteBlobs`.
+> `server/realtime` tetap dipakai untuk workspace lokal/LAN (Hub). Deploy di bawah ini
+> adalah server online lama, dan akan pensiun setelah ilmeee-cloud jalan.
+
 ## 1. Deploy server (sekali)
 
 Server ada di `server/realtime` (Rust, axum). CI: `.github/workflows/deploy.yaml`

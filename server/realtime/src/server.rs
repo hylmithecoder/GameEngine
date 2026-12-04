@@ -135,6 +135,15 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(cfg: Config, saved: HashMap<String, RoomState>) -> Arc<Self> {
+        Self::with_remote(cfg, saved, None)
+    }
+
+    /// Like `new`, with uploaded blobs kept in `remote` (cloud server).
+    pub fn with_remote(
+        cfg: Config,
+        saved: HashMap<String, RoomState>,
+        remote: Option<Arc<dyn files::RemoteBlobs>>,
+    ) -> Arc<Self> {
         let files_dir = cfg
             .files_dir
             .clone()
@@ -147,12 +156,16 @@ impl AppState {
                     N.fetch_add(1, Ordering::Relaxed)
                 ))
             });
-        let files = match Store::open(files_dir.clone()) {
+        let files = match Store::open_with(files_dir.clone(), remote) {
             Ok(s) => {
                 if !cfg.store_blobs {
                     let (m, b) = s.purge_uploaded();
                     if m + b > 0 {
-                        tracing::warn!(manifests = m, blobs = b, "removed uploaded project files (RT_STORE_BLOBS is off)");
+                        tracing::warn!(
+                            manifests = m,
+                            blobs = b,
+                            "removed uploaded project files (RT_STORE_BLOBS is off)"
+                        );
                     }
                 }
                 tracing::info!(dir = ?files_dir, used = s.used_bytes(), uploads = cfg.store_blobs, "project file store");
@@ -315,10 +328,61 @@ async fn health(State(app): State<Arc<AppState>>) -> Json<Value> {
     }))
 }
 
-/// Number of rooms (UDP discovery answer).
+/// Read-only views for the discovery answer and for an admin dashboard
+/// mounted next to this router (ilmeee-cloud).
 impl AppState {
+    /// Number of rooms (UDP discovery answer).
     pub fn room_count(&self) -> usize {
         self.rooms().len()
+    }
+
+    pub fn peer_count(&self) -> usize {
+        self.rooms().values().map(|r| r.peers.len()).sum()
+    }
+
+    pub fn uptime_secs(&self) -> u64 {
+        self.started.elapsed().as_secs()
+    }
+
+    /// The project file store; None when files are disabled.
+    pub fn files(&self) -> Option<&Store> {
+        self.files.as_ref()
+    }
+
+    /// Rooms as `GET /rooms` lists them, most recently active first.
+    pub fn rooms_overview(&self) -> Vec<Value> {
+        let mut list: Vec<(u64, Value)> = {
+            let rooms = self.rooms();
+            rooms
+                .iter()
+                .map(|(name, r)| {
+                    let mut peers: Vec<(u32, Value)> = r
+                        .peers
+                        .iter()
+                        .map(|(id, p)| (*id, json!({"name": p.name, "color": p.color})))
+                        .collect();
+                    peers.sort_by_key(|(id, _)| *id);
+                    let objects = r.state.keys.keys().filter(|k| k.starts_with('o')).count();
+                    (
+                        r.state.updated_unix,
+                        json!({
+                            "name": name,
+                            "peers": peers.into_iter().map(|(_, p)| p).collect::<Vec<_>>(),
+                            "objects": objects,
+                            "seq": r.state.seq,
+                            "updated_unix": r.state.updated_unix,
+                            "files": r.files.map(|f| json!({
+                                "count": f.count,
+                                "bytes": f.bytes,
+                                "updated_unix": f.updated_unix,
+                            })),
+                        }),
+                    )
+                })
+                .collect()
+        };
+        list.sort_by_key(|(updated, _)| std::cmp::Reverse(*updated));
+        list.into_iter().map(|(_, v)| v).collect()
     }
 }
 
@@ -428,38 +492,7 @@ async fn list_rooms(State(app): State<Arc<AppState>>, headers: HeaderMap) -> Res
     if let Err(r) = check_token(&app, &headers) {
         return r;
     }
-    let mut list: Vec<(u64, Value)> = {
-        let rooms = app.rooms();
-        rooms
-            .iter()
-            .map(|(name, r)| {
-                let mut peers: Vec<(u32, Value)> = r
-                    .peers
-                    .iter()
-                    .map(|(id, p)| (*id, json!({"name": p.name, "color": p.color})))
-                    .collect();
-                peers.sort_by_key(|(id, _)| *id);
-                let objects = r.state.keys.keys().filter(|k| k.starts_with('o')).count();
-                (
-                    r.state.updated_unix,
-                    json!({
-                        "name": name,
-                        "peers": peers.into_iter().map(|(_, p)| p).collect::<Vec<_>>(),
-                        "objects": objects,
-                        "seq": r.state.seq,
-                        "updated_unix": r.state.updated_unix,
-                        "files": r.files.map(|f| json!({
-                            "count": f.count,
-                            "bytes": f.bytes,
-                            "updated_unix": f.updated_unix,
-                        })),
-                    }),
-                )
-            })
-            .collect()
-    };
-    list.sort_by_key(|(updated, _)| std::cmp::Reverse(*updated)); // most recently active first
-    Json(json!({"rooms": list.into_iter().map(|(_, v)| v).collect::<Vec<_>>()})).into_response()
+    Json(json!({"rooms": app.rooms_overview()})).into_response()
 }
 
 const MAX_MANIFEST_BYTES: usize = 32 << 20;
@@ -614,14 +647,24 @@ async fn get_blob(
         Ok(s) => s,
         Err(r) => return r,
     };
-    let Some(path) = store.blob_file(&hash) else {
+    let (len, body) = if let Some(path) = store.blob_file(&hash) {
+        let file = match tokio::fs::File::open(&path).await {
+            Ok(f) => f,
+            Err(_) => return http_error(StatusCode::NOT_FOUND, "no such file"),
+        };
+        let len = file.metadata().await.map(|m| m.len()).unwrap_or(0);
+        (
+            len,
+            Body::from_stream(tokio_util::io::ReaderStream::new(file)),
+        )
+    } else if let Some(remote) = store.remote().filter(|r| r.contains(&hash)) {
+        match remote.get(&hash).await {
+            Some(found) => found,
+            None => return http_error(StatusCode::NOT_FOUND, "no such file"),
+        }
+    } else {
         return http_error(StatusCode::NOT_FOUND, "no such file");
     };
-    let file = match tokio::fs::File::open(&path).await {
-        Ok(f) => f,
-        Err(_) => return http_error(StatusCode::NOT_FOUND, "no such file"),
-    };
-    let len = file.metadata().await.map(|m| m.len()).unwrap_or(0);
     (
         [
             (header::CONTENT_TYPE, "application/octet-stream".to_string()),
@@ -632,7 +675,7 @@ async fn get_blob(
                 "private, max-age=31536000, immutable".to_string(),
             ),
         ],
-        Body::from_stream(tokio_util::io::ReaderStream::new(file)),
+        body,
     )
         .into_response()
 }
@@ -717,14 +760,39 @@ async fn put_blob(
         let _ = tokio::fs::remove_file(&tmp).await;
         return http_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
     }
-    match store.commit_blob(&tmp, &hash, &hasher.finish(), len) {
+    let digest = hasher.finish();
+    let stored = match store.remote() {
+        // Cloud: verified content goes to the object store, the temp file goes.
+        Some(remote) => match Store::verify_upload(&tmp, &hash, &digest) {
+            Ok(()) => {
+                let r = remote.put(&hash, &tmp, len).await;
+                let _ = tokio::fs::remove_file(&tmp).await;
+                r.map_err(|e| {
+                    tracing::warn!(%hash, error = %e, "remote blob upload failed");
+                    storage_error()
+                })
+            }
+            Err(e) => Err(http_error(StatusCode::BAD_REQUEST, &e)),
+        },
+        None => store
+            .commit_blob(&tmp, &hash, &digest, len)
+            .map_err(|e| http_error(StatusCode::BAD_REQUEST, &e)),
+    };
+    match stored {
         Ok(()) => (
             StatusCode::CREATED,
             Json(json!({"ok": true, "stored": true})),
         )
             .into_response(),
-        Err(e) => http_error(StatusCode::BAD_REQUEST, &e),
+        Err(r) => r,
     }
+}
+
+fn storage_error() -> Response {
+    http_error(
+        StatusCode::BAD_GATEWAY,
+        "could not store the file in object storage, try again",
+    )
 }
 
 async fn ws_upgrade(ws: WebSocketUpgrade, State(app): State<Arc<AppState>>) -> Response {
