@@ -12,6 +12,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <map>
 #include <set>
@@ -243,8 +244,11 @@ std::string LastComponent(const std::string &rel) {
 
 bool IsSyncIgnored(const std::string &rel, const std::vector<std::string> &userRules) {
   // Build output, IDE/tool caches, compiled scripts: rebuilt on each device.
+  // .ilmeee/collab-base/ = what this device last agreed with each server,
+  // .ilmeee/collab-trash/ = files a peer deleted (kept here, never synced).
   static const char *const kDirs[] = {"build/",  ".git/",  ".cache/",
-                                      ".vscode/", ".idea/", ".ilmeee/native-scripts/"};
+                                      ".vscode/", ".idea/", ".ilmeee/native-scripts/",
+                                      ".ilmeee/collab-base/", ".ilmeee/collab-trash/"};
   static const char *const kFiles[] = {"compile_commands.json", kSyncStateRel};
   static const char *const kSuffixes[] = {"*.blend1", "*.ilmeee-part", "*.swp"};
   static const char *const kNames[] = {".DS_Store", "Thumbs.db", "desktop.ini"};
@@ -935,6 +939,274 @@ SyncResult DownloadProject(const std::string &wsUrl, const std::string &token,
   }
   res.ok = true;
   return res;
+}
+
+// ============================================================================
+// Incremental sync (CollabFileSync)
+// ============================================================================
+RemoteManifest FetchProjectManifest(const std::string &wsUrl, const std::string &token,
+                                    const std::string &room) {
+  RemoteManifest out;
+  Http http;
+  http.token = token;
+  if (!http.Init(wsUrl)) {
+    out.error = http.error;
+    return out;
+  }
+  const auto r = http.Json(ix::HttpClient::kGet, "/rooms/" + room + "/files");
+  if (r && r->statusCode == 404 && r->body.find("no project files") != std::string::npos) {
+    out.ok = out.none = true;
+    return out;
+  }
+  if (!r || r->statusCode != 200) {
+    out.error = Describe(r);
+    return out;
+  }
+  const json m = json::parse(r->body, nullptr, false);
+  if (!m.is_object() || !m.contains("files") || !m["files"].is_array()) {
+    out.error = "unexpected answer from the server";
+    return out;
+  }
+  for (const auto &f : m["files"]) {
+    if (!f.is_object())
+      continue;
+    SyncFile sf{f.value("path", std::string()), f.value("hash", std::string()),
+                f.value("size", std::uint64_t{0})};
+    if (!ValidSyncPath(sf.path) || sf.hash.size() != 64) {
+      out.error = "the server sent an unsafe path: " + sf.path;
+      return out;
+    }
+    out.files.push_back(std::move(sf));
+  }
+  out.ok = true;
+  return out;
+}
+
+std::string PushProjectChanges(const std::string &wsUrl, const std::string &token,
+                               const std::string &room, const fs::path &dir,
+                               const std::vector<SyncFile> &set,
+                               const std::vector<std::string> &del, const std::string &by,
+                               bool *forbidden, const std::atomic<bool> *cancel) {
+  if (forbidden)
+    *forbidden = false;
+  if (set.empty() && del.empty())
+    return {};
+  Http http;
+  http.token = token;
+  if (!http.Init(wsUrl))
+    return http.error;
+  json patch = {{"by", by}, {"set", json::array()}, {"del", json::array()}};
+  std::map<std::string, const SyncFile *> byHash;
+  for (const auto &f : set) {
+    patch["set"].push_back({{"path", f.path}, {"hash", f.hash}, {"size", f.size}});
+    byHash.emplace(f.hash, &f);
+  }
+  for (const auto &d : del)
+    patch["del"].push_back(d);
+
+  auto uploadMissing = [&](const std::vector<std::string> &missing) -> std::string {
+    for (const auto &h : missing) {
+      if (Cancelled(cancel))
+        return "cancelled";
+      auto it = byHash.find(h);
+      if (it == byHash.end())
+        return "server asked for a file this change does not have";
+      const SyncFile &f = *it->second;
+      std::string bytes;
+      if (!ReadFileBytes(dir / PathFromUtf8(f.path), bytes))
+        return "cannot read " + f.path;
+      if (Sha256Hex(bytes.data(), bytes.size()) != f.hash)
+        return f.path + " changed while uploading";
+      const std::string url = http.base + "/files/blob/" + f.hash;
+      auto a = http.Args(url, 3600);
+      a->extraHeaders["Content-Type"] = "application/octet-stream";
+      const auto r = http.client.request(url, "PUT", bytes, a);
+      if (!r || (r->statusCode != 200 && r->statusCode != 201)) {
+        if (r && r->statusCode == 403 && forbidden)
+          *forbidden = true;
+        return f.path + ": " + Describe(r);
+      }
+    }
+    return {};
+  };
+
+  std::vector<std::string> missing;
+  if (!byHash.empty()) {
+    json q = {{"hashes", json::array()}};
+    for (const auto &[h, f] : byHash)
+      q["hashes"].push_back(h);
+    const auto r = http.Json(ix::HttpClient::kPost, "/files/missing", q.dump());
+    if (!r || r->statusCode != 200) {
+      if (r && r->statusCode == 403 && forbidden)
+        *forbidden = true;
+      return Describe(r);
+    }
+    const json j = json::parse(r->body, nullptr, false);
+    if (j.is_object() && j.contains("missing") && j["missing"].is_array())
+      for (const auto &h : j["missing"])
+        if (h.is_string())
+          missing.push_back(h.get<std::string>());
+  }
+  const std::string body = patch.dump();
+  for (int round = 0; round < 2; ++round) {
+    if (std::string why = uploadMissing(missing); !why.empty())
+      return why;
+    const auto r = http.Json("PATCH", "/rooms/" + room + "/files", body);
+    if (r && r->statusCode == 200)
+      return {};
+    if (r && r->statusCode == 403 && forbidden)
+      *forbidden = true;
+    if (!r || r->statusCode != 409 || round == 1)
+      return Describe(r);
+    missing.clear();
+    const json j = json::parse(r->body, nullptr, false);
+    if (j.is_object() && j.contains("missing") && j["missing"].is_array())
+      for (const auto &h : j["missing"])
+        if (h.is_string())
+          missing.push_back(h.get<std::string>());
+  }
+  return "could not publish the change";
+}
+
+std::string FetchProjectFile(const std::string &wsUrl, const std::string &token,
+                             const fs::path &dir, const SyncFile &f,
+                             const std::atomic<bool> *cancel) {
+  if (!ValidSyncPath(f.path) || f.hash.size() != 64)
+    return "unsafe path";
+#ifdef _WIN32
+  if (std::string why = WindowsNameProblem(f.path); !why.empty())
+    return why;
+#endif
+  Http http;
+  http.token = token;
+  if (!http.Init(wsUrl))
+    return http.error;
+  const fs::path local = dir / PathFromUtf8(f.path);
+  std::error_code ec;
+  fs::create_directories(local.parent_path(), ec);
+  if (ec)
+    return "cannot create folder: " + ec.message();
+  fs::path part = local;
+  part += kPartSuffix;
+  std::ofstream out(part, std::ios::binary | std::ios::trunc);
+  if (!out)
+    return "cannot write " + PathToUtf8(part);
+  Sha256 hasher;
+  std::uint64_t got = 0;
+  const std::string url = http.base + "/files/blob/" + f.hash;
+  auto a = http.Args(url, 3600);
+  a->compress = false;
+  a->extraHeaders["Accept-Encoding"] = "identity";
+  a->onChunkCallback = [&](const std::string &chunk) {
+    out.write(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+    hasher.Update(chunk.data(), chunk.size());
+    got += chunk.size();
+  };
+  a->onProgressCallback = [&, a = a.get()](int, int) {
+    if (Cancelled(cancel))
+      a->cancel = true;
+    return true;
+  };
+  const auto r = http.client.get(url, a);
+  out.close();
+  const bool wrote = static_cast<bool>(out);
+  std::string why;
+  if (!r || r->statusCode != 200)
+    why = Describe(r);
+  else if (!wrote)
+    why = "cannot write " + PathToUtf8(part) + " (disk full?)";
+  else if (got != f.size || hasher.FinishHex() != f.hash)
+    why = "download was damaged (hash mismatch)";
+  if (!why.empty()) {
+    fs::remove(part, ec);
+    return why;
+  }
+  fs::rename(part, local, ec);
+  if (ec) {
+    fs::remove(part, ec);
+    return "cannot replace the old copy (is it open in another program?)";
+  }
+  return {};
+}
+
+FileSyncPlan PlanFileSync(const std::vector<SyncFile> &local,
+                          const std::vector<SyncFile> &remote,
+                          const std::map<std::string, std::string> &base) {
+  FileSyncPlan plan;
+  std::map<std::string, const SyncFile *> L, R;
+  for (const auto &f : local)
+    L[f.path] = &f;
+  for (const auto &f : remote)
+    R[f.path] = &f;
+  std::set<std::string> paths;
+  for (const auto &[p, f] : L)
+    paths.insert(p);
+  for (const auto &[p, f] : R)
+    paths.insert(p);
+  for (const auto &[p, h] : base)
+    paths.insert(p);
+  for (const auto &p : paths) {
+    const SyncFile *lf = L.count(p) ? L[p] : nullptr;
+    const SyncFile *rf = R.count(p) ? R[p] : nullptr;
+    const std::string l = lf ? lf->hash : std::string();
+    const std::string r = rf ? rf->hash : std::string();
+    auto bi = base.find(p);
+    const std::string b = bi == base.end() ? std::string() : bi->second;
+    if (l == r) {
+      if (l != b)
+        plan.agreed.emplace_back(p, l);
+      continue;
+    }
+    if (r == b) { // only we changed it
+      if (lf)
+        plan.upload.push_back(*lf);
+      else
+        plan.removeRemote.push_back(p);
+      continue;
+    }
+    if (l == b) { // only the server changed it
+      if (rf)
+        plan.download.push_back(*rf);
+      else
+        plan.removeLocal.push_back(p);
+      continue;
+    }
+    // Both changed. A delete never beats an edit.
+    if (!lf)
+      plan.download.push_back(*rf);
+    else if (!rf)
+      plan.upload.push_back(*lf);
+    else
+      plan.conflicts.push_back(*rf);
+  }
+  return plan;
+}
+
+std::string ConflictCopyPath(const std::string &rel, const std::string &who,
+                             std::int64_t unixTime) {
+  std::string tag;
+  for (char c : who)
+    if (std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_')
+      tag += c;
+  if (tag.size() > 24)
+    tag.resize(24);
+  if (tag.empty())
+    tag = "peer";
+  const std::time_t t = static_cast<std::time_t>(unixTime);
+  std::tm tm{};
+#ifdef _WIN32
+  gmtime_s(&tm, &t);
+#else
+  gmtime_r(&t, &tm);
+#endif
+  char stamp[32];
+  std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &tm);
+  const auto slash = rel.rfind('/');
+  const auto dot = rel.rfind('.');
+  const bool hasExt = dot != std::string::npos && (slash == std::string::npos || dot > slash + 1);
+  const std::string stem = hasExt ? rel.substr(0, dot) : rel;
+  const std::string ext = hasExt ? rel.substr(dot) : std::string();
+  return stem + ".conflict-" + tag + "-" + stamp + ext;
 }
 
 fs::path WorkspaceCacheDir(const std::string &wsUrl, const std::string &room) {

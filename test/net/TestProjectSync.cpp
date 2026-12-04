@@ -1,13 +1,19 @@
 // ProjectSync: hashing, path rules, ignore rules, and (when ILMEEE_RT_URL
 // points at a realtime server) a full publish -> fresh download round trip.
 #include "../../include/core_engine/net/ProjectSync.hpp"
+#include "../../include/core_engine/net/CollabFileSync.hpp"
+#include "../../include/core_engine/ProjectIdentity.hpp"
+
+#include <thread>
 
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <string>
+#include <type_traits>
 
 namespace fs = std::filesystem;
 using namespace ilmeee::net;
@@ -130,6 +136,69 @@ int main() {
   const auto cache = WorkspaceCacheDir("wss://realtime.example.com:443/ws", "my-room");
   CHECK(PathToUtf8(cache).find("workspaces/realtime.example.com_443/my-room") != std::string::npos);
 
+  // ---- PlanFileSync (three-way) ----
+  {
+    auto F = [](const std::string &p, const std::string &h) { return SyncFile{p, h, 1}; };
+    const std::string h1(64, '1'), h2(64, '2'), h3(64, '3');
+    std::vector<SyncFile> L = {F("same", h1), F("mine", h2), F("theirs", h1), F("both", h2),
+                               F("newhere", h1), F("deltheirs", h1), F("editdel", h2)};
+    std::vector<SyncFile> R = {F("same", h1), F("mine", h1), F("theirs", h2), F("both", h3),
+                               F("newthere", h1), F("dellocal", h1), F("deledit", h2)};
+    std::map<std::string, std::string> B = {
+        {"same", h1},      {"mine", h1},      {"theirs", h1},    {"both", h1},
+        {"deltheirs", h1}, {"dellocal", h1},  {"editdel", h1},   {"deledit", h1}};
+    const FileSyncPlan plan = PlanFileSync(L, R, B);
+    auto has = [](const auto &v, const std::string &p) {
+      for (const auto &x : v)
+        if constexpr (std::is_same_v<std::decay_t<decltype(x)>, std::string>) {
+          if (x == p)
+            return true;
+        } else if (x.path == p) {
+          return true;
+        }
+      return false;
+    };
+    CHECK(has(plan.upload, "mine"));
+    CHECK(has(plan.upload, "newhere"));
+    CHECK(has(plan.upload, "editdel"));     // we edited, they deleted: edit wins
+    CHECK(has(plan.download, "theirs"));
+    CHECK(has(plan.download, "newthere"));
+    CHECK(has(plan.download, "deledit"));   // we deleted, they edited: edit wins
+    CHECK(has(plan.conflicts, "both"));
+    CHECK(has(plan.removeRemote, "dellocal"));  // gone here, unchanged there: we deleted it
+    CHECK(has(plan.removeLocal, "deltheirs")); // gone there, unchanged here: they deleted it
+    CHECK(!has(plan.upload, "same") && !has(plan.download, "same"));
+    std::vector<SyncFile> L2 = {}, R2 = {F("x", h1)};
+    CHECK(PlanFileSync(L2, R2, {{"x", h1}}).removeRemote.size() == 1);
+    CHECK(PlanFileSync(R2, L2, {{"x", h1}}).removeLocal.size() == 1);
+    CHECK(PlanFileSync(R2, R2, {}).Empty());
+    CHECK(PlanFileSync(R2, R2, {}).agreed.size() == 1);
+    CHECK(PlanFileSync(L2, L2, {{"x", h1}}).agreed.size() == 1); // gone on both sides
+  }
+  CHECK(ConflictCopyPath("Assets/a.png", "ana b!", 0) ==
+        "Assets/a.conflict-anab-19700101-000000.png");
+  CHECK(ConflictCopyPath("Makefile", "", 0) == "Makefile.conflict-peer-19700101-000000");
+  CHECK(ConflictCopyPath("dir.v2/README", "x", 0) == "dir.v2/README.conflict-x-19700101-000000");
+  CHECK(IsSyncIgnored(".ilmeee/collab-base/a__b.files.json"));
+  CHECK(IsSyncIgnored(".ilmeee/collab-trash/x"));
+  CHECK(!IsSyncIgnored(".ilmeee/project.json"));
+  CHECK(CollabBaseKey("wss://realtimeprotokol.ilmeee.com/ws", "my-game") ==
+        "realtimeprotokol.ilmeee.com__my-game");
+  CHECK(CollabBaseKey("ws://192.168.1.5:9230/ws", "r") == "192.168.1.5_9230__r");
+
+  // ---- project identity ----
+  {
+    const fs::path pj = root / "identity";
+    WriteFile(pj / ".ilmeee/project.json", R"({"name":"Keep me"})");
+    CHECK(ilmeee::ReadProjectId(pj).empty());
+    const std::string id = ilmeee::EnsureProjectId(pj);
+    CHECK(id.size() == 36 && ilmeee::ValidProjectId(id));
+    CHECK(ilmeee::EnsureProjectId(pj) == id); // stable
+    CHECK(ReadFile(pj / ".ilmeee/project.json").find("Keep me") != std::string::npos);
+    CHECK(ilmeee::NewProjectId() != id);
+    CHECK(!ilmeee::ValidProjectId("a/b"));
+  }
+
   // ---- online round trip ----
   const char *url = std::getenv("ILMEEE_RT_URL");
   if (url && *url) {
@@ -178,6 +247,65 @@ int main() {
     CHECK(ReadFile(dst / "assets/textures/a.png") == "png v2");
     CHECK(!fs::exists(dst / "assets/textures/copy.png"));
     CHECK(fs::exists(dst / "my-notes.txt"));
+
+    // Live sync between two folders of the same workspace (CollabFileSync):
+    // an edit / import / delete on one side reaches the other, and an edit on
+    // both sides keeps both versions.
+    {
+      const std::string room4 = room + "-live";
+      const fs::path a = root / "live-a", b = root / "live-b";
+      WriteFile(a / "assets/hero.png", "hero v1");
+      WriteFile(a / "scripts/Player.cpp", "int v = 1;");
+      CHECK(PublishProject(url, token, room4, a, "ana").ok);
+      CHECK(DownloadProject(url, token, room4, b).ok);
+      CollabFileSyncOptions oa{url, token, room4, a, "ana", 0.2, 0.5};
+      CollabFileSyncOptions ob{url, token, room4, b, "budi", 0.2, 0.5};
+      CollabFileSync sa, sb;
+      sa.Start(oa);
+      sb.Start(ob);
+      auto waitFor = [](auto cond) {
+        for (int i = 0; i < 100 && !cond(); ++i)
+          std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        return cond();
+      };
+      std::this_thread::sleep_for(std::chrono::milliseconds(800)); // first round: agree
+      WriteFile(a / "scripts/Player.cpp", "int v = 2; // saved by ana");
+      WriteFile(a / "assets/new.png", "imported");
+      CHECK(waitFor([&] { return ReadFile(b / "scripts/Player.cpp") == "int v = 2; // saved by ana"; }));
+      CHECK(waitFor([&] { return ReadFile(b / "assets/new.png") == "imported"; }));
+      fs::remove(b / "assets/hero.png");
+      CHECK(waitFor([&] { return !fs::exists(a / "assets/hero.png"); }));
+      CHECK(fs::exists(a / ".ilmeee/collab-trash")); // kept, not lost
+      // Both edit the same file before either syncs.
+      sa.Stop();
+      sb.Stop();
+      WriteFile(a / "scripts/Player.cpp", "ana's version");
+      WriteFile(b / "scripts/Player.cpp", "budi's version");
+      sa.Start(oa);
+      CHECK(waitFor([&] { return sa.Status().phase == "Up to date"; }));
+      sb.Start(ob);
+      bool sawConflict = false;
+      CHECK(waitFor([&] {
+        for (const auto &e : sb.Poll())
+          sawConflict |= e.kind == CollabFileEvent::Kind::Conflict;
+        return sawConflict;
+      }));
+      CHECK(ReadFile(b / "scripts/Player.cpp") == "ana's version");
+      bool budiKept = false;
+      for (const auto &e : fs::directory_iterator(b / "scripts"))
+        budiKept |= e.path().filename().string().find("conflict-budi") != std::string::npos &&
+                    ReadFile(e.path()) == "budi's version";
+      CHECK(budiKept);
+      // ... and the conflict copy reaches ana too.
+      CHECK(waitFor([&] {
+        for (const auto &e : fs::directory_iterator(a / "scripts"))
+          if (e.path().filename().string().find("conflict-budi") != std::string::npos)
+            return true;
+        return false;
+      }));
+      sa.Stop();
+      sb.Stop();
+    }
 
     // Wrong token / unknown room.
     if (!token.empty())

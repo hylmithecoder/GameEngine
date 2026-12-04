@@ -32,6 +32,12 @@ pub struct RoomState {
     /// Unix seconds of the last change or join; drives the idle TTL.
     #[serde(default)]
     pub updated_unix: u64,
+    /// The project this workspace belongs to (`projectId` from the project's
+    /// `.ilmeee/project.json`), set by the first editor that joins with one.
+    /// The same project can be a workspace on several servers (online + LAN);
+    /// the Hub matches them to the local folder by this id, not by name.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub project_id: String,
 }
 
 pub fn now_unix() -> u64 {

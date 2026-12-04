@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -124,6 +125,65 @@ SyncResult DownloadProject(const std::string &wsUrl, const std::string &token,
                            const std::string &room, const std::filesystem::path &dir,
                            const SyncProgressFn &progress = {},
                            const std::atomic<bool> *cancel = nullptr);
+
+// ---- incremental sync (CollabFileSync) ----------------------------------------
+// The live counterpart of Publish/Download: one save or import at a time.
+
+struct RemoteManifest {
+  bool ok = false;
+  bool none = false; // ok, but the workspace has no project files yet
+  std::string error;
+  std::vector<SyncFile> files;
+};
+RemoteManifest FetchProjectManifest(const std::string &wsUrl, const std::string &token,
+                                    const std::string &room);
+
+// Uploads the blobs of `set` the server lacks (read from `dir`, re-hashed so a
+// file edited meanwhile is never sent under a stale hash) and applies
+// PATCH /rooms/<room>/files {set, del, by}. The server then tells the room
+// (files.changed). "" on success, else why; `forbidden` = the server does not
+// take project files at all (no point retrying).
+std::string PushProjectChanges(const std::string &wsUrl, const std::string &token,
+                               const std::string &room, const std::filesystem::path &dir,
+                               const std::vector<SyncFile> &set,
+                               const std::vector<std::string> &del, const std::string &by,
+                               bool *forbidden = nullptr,
+                               const std::atomic<bool> *cancel = nullptr);
+
+// Downloads blob `f.hash` into dir/f.path: written next to it first, checked
+// against the hash, then renamed over the old file. "" on success.
+std::string FetchProjectFile(const std::string &wsUrl, const std::string &token,
+                             const std::filesystem::path &dir, const SyncFile &f,
+                             const std::atomic<bool> *cancel = nullptr);
+
+// Three-way decision for one round of live file sync. local = files on disk
+// now, remote = the server's manifest, base = path -> hash both sides last
+// agreed on (per server + room, kept by CollabFileSync).
+//   same on both sides            -> agreed (base follows)
+//   only local changed            -> upload / removeRemote
+//   only remote changed           -> download / removeLocal
+//   both changed (different)      -> conflict: the local file is kept as a
+//                                    conflict copy, the remote one takes the path
+//   one side deleted, other edited-> the edit wins (nothing is lost)
+struct FileSyncPlan {
+  std::vector<SyncFile> upload;
+  std::vector<std::string> removeRemote;
+  std::vector<SyncFile> download;
+  std::vector<std::string> removeLocal;
+  std::vector<SyncFile> conflicts; // remote version; local copy kept aside
+  std::vector<std::pair<std::string, std::string>> agreed; // path, hash
+  bool Empty() const {
+    return upload.empty() && removeRemote.empty() && download.empty() &&
+           removeLocal.empty() && conflicts.empty();
+  }
+};
+FileSyncPlan PlanFileSync(const std::vector<SyncFile> &local,
+                          const std::vector<SyncFile> &remote,
+                          const std::map<std::string, std::string> &base);
+
+// "Assets/a.png" -> "Assets/a.conflict-ana-20261204-153000.png".
+std::string ConflictCopyPath(const std::string &rel, const std::string &who,
+                             std::int64_t unixTime);
 
 // Where a downloaded workspace lives on this device:
 // <UserDataRoot>/workspaces/<server host>/<room>.

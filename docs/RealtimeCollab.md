@@ -20,6 +20,12 @@ komponen, lighting/bloom).
 > + `Extras { remote_blobs, routes, on_start }` dan trait `files::RemoteBlobs`.
 > `server/realtime` tetap dipakai untuk workspace lokal/LAN (Hub). Deploy di bawah ini
 > adalah server online lama, dan akan pensiun setelah ilmeee-cloud jalan.
+>
+> **Sejak roadmap 22 (2026-12-04):** server online (ilmeee-cloud) **menyimpan file project
+> di Cloudflare R2** (bukan disk VPS), workspace online dan LAN dari project yang sama
+> dikenali lewat `projectId`, join membandingkan versi (tidak lagi selalu menimpa scene
+> lokal), dan save/import di editor langsung ter-sync ke semua peer. Lihat
+> [Workspace yang sama online + LAN](#workspace-yang-sama-online--lan-roadmap-22).
 
 ## 1. Deploy server (sekali)
 
@@ -87,10 +93,11 @@ room diingat per project).
 | Ikut                                                         | Belum               |
 |--------------------------------------------------------------|---------------------|
 | Tambah / hapus / rename / reparent objek                     | Canvas / UI (GameUI)|
-| Transform (live saat drag gizmo, 20 Hz)                      | Asset baru otomatis (upload ulang manual) |
-| Semua komponen yang ada di format `.ilmeeescene` (light, camera, physics, collider, audio, video, dialog, animation, spring bone, world text, script + field) | Undo per-user |
+| Transform (live saat drag gizmo, 20 Hz)                      | Undo per-user       |
+| Semua komponen yang ada di format `.ilmeeescene` (light, camera, physics, collider, audio, video, dialog, animation, spring bone, world text, script + field) | Ngetik barengan di file script (sync per save) |
 | Tekstur per surface, background, NPR, bloom                  | Lock per objek      |
 | Presence: siapa sedang memilih objek apa                     |                     |
+| File project: save script/scene, import asset, hapus (per save, seluruh file) |   |
 
 ### Konflik
 
@@ -151,10 +158,59 @@ Halaman **Online Workspaces** di Hub (berbagi pengaturan dengan editor lewat
 - Editor dibuka dengan `--collab-room <nama>` dan join otomatis ±1,5 s setelah
   scene termuat.
 
+### Workspace yang sama online + LAN (roadmap 22)
+
+**Identitas project.** Setiap project punya `projectId` (UUID) di
+`.ilmeee/project.json`, dibuat sekali oleh Hub/editor dan ikut ter-sync. Editor
+mengirimnya saat `room.join`; room menyimpan id editor pertama yang membawanya
+(`project_id` di reply join dan di `GET /rooms`). Hub mencocokkan kartu workspace
+ke folder lokal lewat id ini, jadi workspace online dan workspace LAN dari project
+yang sama membuka **folder yang sama**.
+
+**Join sadar versi.** Untuk tiap objek per slot editor membandingkan tiga versi:
+punyamu (L), room (R), dan *base* (B) = isi scene saat kamu terakhir **Save**
+sambil berada di room itu di server itu
+(`.ilmeee/collab-base/<server>__<room>.scene.json`, tidak ikut di-sync).
+
+| Kondisi | Hasil |
+|---|---|
+| room kosong | scene-mu dikirim ke room |
+| L = R | tidak ada apa-apa |
+| hanya kamu yang berubah sejak B | punyamu menang, dikirim ke room |
+| hanya room yang berubah sejak B | room menang |
+| dua-duanya berubah | dialog **Merge workspace scene**: pilih *Workspace* / *Mine* per objek |
+| belum pernah save di room ini + scene beda | dialog: *Use the workspace's scene* / *Keep mine* |
+
+Contoh kasus yang dulu salah: edit di workspace online → Save → buka workspace
+LAN. Room LAN masih versi lama (= base LAN), scene lokal sudah baru → versi
+lokal yang menang dan dikirim ke LAN. Begitu juga sebaliknya. Perubahan yang
+**tidak di-save** hanya hidup di room tempat ia dibuat.
+
+**File live (editor).** Selama di room, editor menjalankan `CollabFileSync`
+(Realtime Collab → *Project files*, centang *Sync saves and imports*, default
+nyala): tiap ~2 detik (dan langsung setelah Save) folder project di-scan (hash
+di-cache), dibandingkan dengan manifest server dan base file per server
+(`.ilmeee/collab-base/<server>__<room>.files.json`):
+- file disimpan / di-import di sini → di-upload, server mengabari semua peer
+  (`files.changed`), peer langsung men-download (tekstur yang dipakai scene
+  di-reload; model/script: pesan di console);
+- file dihapus di satu sisi → dihapus di sisi lain, salinannya dipindah ke
+  `.ilmeee/collab-trash/` (tidak hilang);
+- file diubah di **dua** sisi → dua-duanya disimpan: versi server memakai path
+  aslinya, versimu jadi `<nama>.conflict-<nama-kamu>-<waktu>.<ext>` (ikut ter-sync).
+- Source code disinkron **per save** (seluruh file), bukan per ketikan.
+
+Base file per server membuat offline → online (atau LAN → online) aman: yang
+berubah selama offline di-upload saat join berikutnya, yang berubah di server
+di-download.
+
 ### Device baru tanpa folder project
 
-**Server online (`wss://`, yang di-deploy lewat `deploy.yaml`) tidak pernah
-menyimpan file project.** Yang dibagi lewat server online hanya scene (live);
+**Server online lama (`server/realtime` yang di-deploy lewat `deploy.yaml`)
+tidak menyimpan file project; ilmeee-cloud menyimpannya di Cloudflare R2.**
+Hub membaca `file_uploads` dari `GET /rooms`: kalau `true`, **Go online** juga
+meng-upload project (hanya file yang belum ada) dan kartu workspace online punya
+tombol **Share files**, sama seperti LAN. Keterangan server lama: Yang dibagi lewat server online hanya scene (live);
 setiap orang join dengan salinan project-nya sendiri (**Use my own copy** /
 pilih folder saat Join). Server menolak upload (`PUT /files/blob`,
 `POST /files/missing`, `PUT /rooms/<room>/files` → **403**) kecuali dijalankan
@@ -282,7 +338,7 @@ Envelope sama dengan IPC engine (`include/core_engine/net/Message.hpp`):
 |------|-------|---------|
 | C→S | `hello` (event, pertama) | `{protocol:1, role, pid, token}` |
 | S→C | `welcome` / `bye` | `{protocol, role:"realtime", connection, server}` / `{reason, retry:false}` |
-| C→S | `room.join` (request) | `{room, name, color}` → `{self, room, seq, fresh, peers[], state[], locks[]}` |
+| C→S | `room.join` (request) | `{room, name, color, project_id?}` → `{self, room, seq, fresh, project_id, updated_unix, peers[], state[], locks[]}` |
 | C→S | `room.leave` (request) | `{}` |
 | C→S | `op` | `{key, slot, data}` atau `{key, del:true}` |
 | S→C | `op` (ke semua, termasuk pengirim) | `{seq, from, key, slot, data, del}` |
@@ -290,12 +346,14 @@ Envelope sama dengan IPC engine (`include/core_engine/net/Message.hpp`):
 | S→C | `presence` | `{from, data}` |
 | S→C | `peer.joined` / `peer.left` | `{id, name, color, presence}` / `{id, reason}` |
 | S→C | `notice` | `{level, message}` |
-| HTTP | `GET /rooms` + `Authorization: Bearer <token>` | `{rooms:[{name, peers:[{name,color}], objects, seq, updated_unix, files:{count,bytes,updated_unix}\|null}]}` (terbaru dulu; 401 bila token salah) |
+| HTTP | `GET /rooms` + `Authorization: Bearer <token>` | `{rooms:[{name, peers:[{name,color}], objects, seq, updated_unix, project_id, files:{count,bytes,updated_unix}\|null}], file_uploads, file_store}` (terbaru dulu; 401 bila token salah) |
 | HTTP | `POST /files/missing` | `{hashes:[sha256…]}` → `{missing:[…]}` |
 | HTTP | `PUT /files/blob/<sha256>` | isi file mentah; 201 disimpan, 200 sudah ada, 400 isi ≠ hash, 413 terlalu besar, 507 penyimpanan penuh |
 | HTTP | `GET /files/blob/<sha256>` | isi file (404 bila tidak ada) |
 | HTTP | `PUT /rooms/<room>/files` | `{by, files:[{path,hash,size}]}` → `{ok,count,bytes,updated_unix}`; 409 `{missing}` bila blob belum di-upload; 400 path tidak aman (`..`, absolut, `\`, `:`) |
 | HTTP | `GET /rooms/<room>/files` | manifest `{by, files[], total, updated_unix}`; 404 bila belum ada |
+| HTTP | `PATCH /rooms/<room>/files` | `{by, set:[{path,hash,size}], del:[path]}` → `{ok,count,bytes,updated_unix}`; 409 `{missing}`; manifest dibuat bila belum ada; tetap *linked* bila manifest-nya linked |
+| S→C | `files.changed` (ke semua di room) | `{set[], del[], by, updated_unix}` — dikirim setiap `PATCH` berhasil |
 | C→S | `ping` (request) | `{}` → `{unix}` |
 | C→S | `lock.acquire` / `lock.release` | `{key}` (maks. 16 lock/antrian per peer) |
 | S→C | `lock` (ke semua) | `{key, holder, queue[]}` — holder 0 = bebas; tabel lock juga ada di reply `room.join` sebagai `locks[]` |

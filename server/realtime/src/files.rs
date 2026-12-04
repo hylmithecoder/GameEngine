@@ -10,6 +10,9 @@
 //!              PUT  /rooms/<room>/files       {files:[{path,hash,size}], by}
 //!   joiner:    GET  /rooms/<room>/files       → manifest
 //!              GET  /files/blob/<hash>        (only what it does not have)
+//!   editor:    PATCH /rooms/<room>/files      {set:[{path,hash,size}], del:[path], by}
+//!              after a save / import (blobs uploaded first, like above); the
+//!              server broadcasts `files.changed` to the room.
 //!
 //! Linked manifests (LAN server on the publisher's own computer): the
 //! publisher sends the manifest with `linked_dir` = its project folder and
@@ -81,6 +84,18 @@ pub struct Manifest {
     /// uploaded blobs. Server-side only: stripped before a client sees it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linked_dir: Option<String>,
+}
+
+/// Incremental change to a room's manifest (`PATCH /rooms/<room>/files`):
+/// what an editor sends after a save or an import, instead of the whole list.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct FilePatch {
+    #[serde(default)]
+    pub set: Vec<FileEntry>,
+    #[serde(default)]
+    pub del: Vec<String>,
+    #[serde(default)]
+    pub by: String,
 }
 
 pub fn valid_hash(h: &str) -> bool {
@@ -214,6 +229,14 @@ impl Store {
         let (path, size) = linked.get(hash)?;
         let md = std::fs::metadata(path).ok()?;
         (md.is_file() && md.len() == *size).then(|| path.clone())
+    }
+
+    /// A linked project folder still holds this content (size check only).
+    fn linked_serves(&self, hash: &str) -> bool {
+        let linked = self.linked.lock().unwrap_or_else(|e| e.into_inner());
+        linked.get(hash).is_some_and(|(path, size)| {
+            std::fs::metadata(path).is_ok_and(|md| md.is_file() && md.len() == *size)
+        })
     }
 
     fn manifests(&self) -> Vec<Manifest> {
@@ -387,6 +410,58 @@ impl Store {
         Ok(m)
     }
 
+    /// Applies `patch` to the room's manifest (an empty one when the room has
+    /// none yet). Every blob in `set` must already be stored. A linked
+    /// manifest stays linked: unchanged files are still read from the host's
+    /// folder, patched ones from their uploaded blobs.
+    pub fn patch_manifest(
+        &self,
+        room: &str,
+        patch: &FilePatch,
+        max_files: usize,
+        max_total: u64,
+        now: u64,
+    ) -> Result<Manifest, (Vec<String>, String)> {
+        for f in &patch.set {
+            if !valid_path(&f.path) {
+                return Err((vec![], format!("bad path: {}", f.path)));
+            }
+            if !valid_hash(&f.hash) {
+                return Err((vec![], format!("bad hash for {}", f.path)));
+            }
+        }
+        if let Some(bad) = patch.del.iter().find(|p| !valid_path(p)) {
+            return Err((vec![], format!("bad path: {bad}")));
+        }
+        let hashes: Vec<String> = patch.set.iter().map(|f| f.hash.clone()).collect();
+        let missing = self.missing(&hashes);
+        if !missing.is_empty() {
+            return Err((missing, "upload the missing blobs first".into()));
+        }
+        let mut m = self.manifest(room).unwrap_or_default();
+        let linked = m.linked_dir.is_some();
+        // Paths compare case-insensitively, like the duplicate check (a
+        // Windows peer cannot hold both "A.png" and "a.png").
+        let gone: HashSet<String> = patch
+            .del
+            .iter()
+            .chain(patch.set.iter().map(|f| &f.path))
+            .map(|p| p.to_ascii_lowercase())
+            .collect();
+        m.files
+            .retain(|f| !gone.contains(&f.path.to_ascii_lowercase()));
+        m.files.extend(patch.set.iter().cloned());
+        if !patch.by.is_empty() {
+            m.by = patch.by.clone();
+        }
+        let total = Self::check_manifest(&m, max_files, if linked { u64::MAX } else { max_total })?;
+        let saved = self.save_manifest(room, m, total, now)?;
+        if linked {
+            self.reindex_linked();
+        }
+        Ok(saved)
+    }
+
     pub fn remove_manifest(&self, room: &str) {
         let _ = std::fs::remove_file(self.manifest_path(room));
         self.reindex_linked();
@@ -450,10 +525,19 @@ impl Store {
     pub fn gc(&self) -> usize {
         // A linked manifest serves from its folder: a copy uploaded earlier
         // for the same room is not needed any more.
+        // Files patched into a linked manifest (edited by someone else since it
+        // was shared) are not in the folder yet: their blobs stay.
         let mut keep = HashSet::new();
         for m in self.manifests() {
             if m.linked_dir.is_none() {
                 keep.extend(m.files.into_iter().map(|f| f.hash));
+            } else {
+                keep.extend(
+                    m.files
+                        .into_iter()
+                        .filter(|f| !self.linked_serves(&f.hash))
+                        .map(|f| f.hash),
+                );
             }
         }
         let now = SystemTime::now();
@@ -631,6 +715,83 @@ mod tests {
         s.remove_manifest("r");
         assert_eq!(s.gc(), 0);
         assert!(s.has_blob(&h));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn patch_manifest_set_and_delete() {
+        let dir = std::env::temp_dir().join(format!("ilmeee-rt-patch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let s = Store::open(dir.clone()).unwrap();
+        let put = |data: &[u8]| {
+            let h = sha(data);
+            let tmp = s.temp_path();
+            std::fs::write(&tmp, data).unwrap();
+            s.commit_blob(&tmp, &h, &h, data.len() as u64).unwrap();
+            h
+        };
+        let (a, b) = (put(b"aaaa"), put(b"bbbbbb"));
+        let e = |p: &str, h: &str, size| FileEntry {
+            path: p.into(),
+            hash: h.into(),
+            size,
+        };
+        let patch = |set: Vec<FileEntry>, del: Vec<&str>| FilePatch {
+            set,
+            del: del.into_iter().map(String::from).collect(),
+            by: "ana".into(),
+        };
+        // No manifest yet: the patch creates one.
+        let m = s
+            .patch_manifest("r", &patch(vec![e("x.txt", &a, 4)], vec![]), 10, 100, 1)
+            .unwrap();
+        assert_eq!(m.files.len(), 1);
+        assert_eq!(m.by, "ana");
+        // Replace (case-insensitive path) + add.
+        let m = s
+            .patch_manifest(
+                "r",
+                &patch(vec![e("X.txt", &b, 6), e("y.txt", &a, 4)], vec![]),
+                10,
+                100,
+                2,
+            )
+            .unwrap();
+        assert_eq!(m.files.len(), 2);
+        assert_eq!(m.total, 10);
+        // Missing blob: refused, listed.
+        let ghost = sha(b"ghost");
+        let err = s
+            .patch_manifest("r", &patch(vec![e("g", &ghost, 5)], vec![]), 10, 100, 3)
+            .unwrap_err();
+        assert_eq!(err.0, vec![ghost]);
+        assert!(
+            s.patch_manifest("r", &patch(vec![], vec!["../etc"]), 10, 100, 3)
+                .is_err()
+        );
+        // Delete.
+        let m = s
+            .patch_manifest("r", &patch(vec![], vec!["y.txt"]), 10, 100, 4)
+            .unwrap();
+        assert_eq!(m.files, vec![e("X.txt", &b, 6)]);
+        assert_eq!(s.manifest("r").unwrap().files, m.files);
+
+        // Linked manifest: stays linked; a patched blob survives gc even
+        // though linked manifests otherwise keep nothing.
+        let proj = dir.join("project");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::write(proj.join("one.txt"), b"one").unwrap();
+        let lm = Manifest {
+            files: vec![e("one.txt", &sha(b"one"), 3)],
+            ..Default::default()
+        };
+        s.put_linked_manifest("l", lm, &proj, 10, 1).unwrap();
+        let m = s
+            .patch_manifest("l", &patch(vec![e("two.txt", &a, 4)], vec![]), 10, 100, 5)
+            .unwrap();
+        assert!(m.linked_dir.is_some());
+        assert_eq!(m.files.len(), 2);
+        assert_eq!(s.blob_file(&sha(b"one")), Some(proj.join("one.txt")));
+        assert!(s.has_blob(&a));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

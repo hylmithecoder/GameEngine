@@ -409,6 +409,7 @@ void MainWindow::OnRender(VkCommandBuffer cmd) {
     RenderLightingWindow();
   if (showCollab)
     RenderCollabWindow();
+  RenderCollabMergeDialog(); // modal; shown even when the panel is closed
 
   // Modular panels (e.g. VideoPlayerPanel). Each panel renders into
   // its own ImGui window via PanelManager — dockable like the rest.

@@ -43,6 +43,7 @@
 #include <vector>
 
 #include <core_engine/Process.hpp>
+#include <core_engine/ProjectIdentity.hpp>
 #include <core_engine/UserDataDir.hpp>
 #include <core_engine/net/LanDiscovery.hpp>
 #include <core_engine/net/CollabClient.hpp>
@@ -147,6 +148,7 @@ struct ProjectEntry {
   std::string engineVersion; // "0.1" if unknown
   std::string lastOpened;    // ISO date, e.g. "2026-05-17"
   std::string lastScene;     // optional, last opened scene filename
+  std::string projectId;     // .ilmeee/project.json "projectId" (see ProjectIdentity.hpp)
   bool mcpEnabled = false;   // Hub launch preference, stored in hub.json
 };
 
@@ -349,6 +351,8 @@ void ReadProjectMetadata(ProjectEntry &entry) {
       entry.engineVersion = j["engineVersion"].get<std::string>();
     if (j.contains("lastScene"))
       entry.lastScene = j["lastScene"].get<std::string>();
+    if (j.contains("projectId") && j["projectId"].is_string())
+      entry.projectId = j["projectId"].get<std::string>();
   } catch (...) {
     // Bad JSON shouldn't kill Hub startup.
   }
@@ -361,14 +365,32 @@ void WriteProjectMetadata(const ProjectEntry &entry) {
   std::error_code ec;
   fs::create_directories(metaDir, ec);
   fs::path meta = metaDir / "project.json";
-  json j;
+  // Keep keys the Hub does not own (projectId above all: it ties the project
+  // to its online / LAN workspaces).
+  json j = json::object();
+  if (std::ifstream in(meta, std::ios::binary); in) {
+    json old = json::parse(in, nullptr, false);
+    if (old.is_object())
+      j = std::move(old);
+  }
   j["name"] = entry.name;
   j["engineVersion"] =
       entry.engineVersion.empty() ? "0.1" : entry.engineVersion;
   j["lastScene"] = entry.lastScene;
-  std::ofstream f(meta);
-  if (f.is_open())
+  if (!j.contains("projectId") || !j["projectId"].is_string() ||
+      !ilmeee::ValidProjectId(j["projectId"].get<std::string>()))
+    j["projectId"] = ilmeee::NewProjectId();
+  fs::path tmp = meta;
+  tmp += ".tmp";
+  {
+    std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
     f << j.dump(2);
+    if (!f) {
+      fs::remove(tmp, ec);
+      return;
+    }
+  }
+  fs::rename(tmp, meta, ec);
 }
 
 // hub.json holds secrets (MCP token), so keep it private to the user.
@@ -482,6 +504,11 @@ std::vector<ProjectEntry> LoadRecentProjects() {
         // Hub config is the index; project.json is the source of truth
         // for per-project metadata.
         ReadProjectMetadata(e);
+        if (e.projectId.empty()) {
+          std::error_code ec;
+          if (fs::is_directory(e.path, ec))
+            e.projectId = ilmeee::EnsureProjectId(e.path);
+        }
         out.push_back(std::move(e));
       }
     }
@@ -1193,6 +1220,9 @@ private:
     std::string label;    // shown on cards / messages
     bool lan = false;
     std::string serverId; // LAN only
+    // The server keeps uploaded project files (online: ilmeee-cloud with
+    // Cloudflare R2; LAN: always). From GET /rooms "file_uploads".
+    bool fileUploads = false;
   };
 
   std::string pickForRoom; // workspace waiting for "which local project?"
@@ -1660,8 +1690,11 @@ private:
   // or a server on this network (Host on LAN, or found by LAN discovery).
   // Everything that joins, downloads or uploads takes the WsTarget it is for.
   WsTarget OnlineTarget() const {
-    return {onlineUrl, onlineToken, "", "online server", false, ""};
+    WsTarget t{onlineUrl, onlineToken, "", "online server", false, ""};
+    t.fileUploads = onlineFileUploads.load();
+    return t;
   }
+  std::atomic<bool> onlineFileUploads{false}; // last GET /rooms of the online server
 
   WsTarget LanTargetFor(const ilmeee::net::LanServer &s) const {
     return {s.WsUrl(), lanPassword, "lan-" + s.id,
@@ -1735,7 +1768,11 @@ private:
   }
   static const char *LinkMap(const WsTarget &t) { return t.lan ? "lanRooms" : "rooms"; }
 
-  std::string LocalCopyOf(const std::string &room, const WsTarget &t) {
+  // The local folder of a workspace: the one linked to it, else a project of
+  // ours with the workspace's projectId — so the same project shared online
+  // and on LAN opens the same folder (and stays consistent) on both.
+  std::string LocalCopyOf(const std::string &room, const WsTarget &t,
+                          const std::string &projectId = {}) {
     const json j = ReadCollabJson();
     const std::string want = LinkValue(t, room);
     if (auto r = j.find(LinkMap(t)); r != j.end() && r->is_object())
@@ -1743,6 +1780,12 @@ private:
         std::error_code ec;
         if (it->is_string() && it->get<std::string>() == want && fs::is_directory(it.key(), ec))
           return it.key();
+      }
+    if (!projectId.empty())
+      for (const auto &p : projects) {
+        std::error_code ec;
+        if (p.projectId == projectId && fs::is_directory(p.path, ec))
+          return p.path;
       }
     return {};
   }
@@ -1772,6 +1815,8 @@ private:
     const std::string url = onlineUrl, token = onlineToken;
     roomFetch = std::thread([this, url, token] {
       auto list = ilmeee::net::FetchCollabRooms(url, token);
+      if (list.ok)
+        onlineFileUploads = list.fileUploads;
       {
         std::lock_guard<std::mutex> lock(roomMutex);
         roomList = std::move(list);
@@ -1903,11 +1948,11 @@ private:
                  bool openAfter, const WsTarget &t) {
     if (syncJob.running)
       return;
-    // The online (wss) server never takes project files; it refuses them
-    // too (RT_STORE_BLOBS off), this only avoids a pointless scan.
-    if (upload && (!t.lan || t.url.rfind("wss://", 0) == 0)) {
-      syncMessage = "The online server does not store project files: everyone joins "
-                    "with their own copy.";
+    // An online server that keeps no files (the old realtime-only one)
+    // refuses uploads anyway; this only avoids a pointless scan.
+    if (upload && !t.lan && !t.fileUploads) {
+      syncMessage = "This online server does not store project files (it is not the "
+                    "ilmeee-cloud server): everyone joins with their own copy.";
       syncMessageError = true;
       return;
     }
@@ -2253,7 +2298,7 @@ private:
     const std::string room = SanitizeRoomName(hostRoom);
     ImGui::BeginDisabled(room.empty() || !enabled || syncJob.running);
     if (Button(t.lan ? HICON_LAN "  Share on LAN" : HICON_GLOBE "  Go online", Btn::Primary)) {
-      if (t.lan && hostUploadFiles) {
+      if ((t.lan || t.fileUploads) && hostUploadFiles) {
         LinkLocalCopy(hp.path, room, t);
         StartSync(true, hp.path, room, /*openAfter=*/true, t);
       } else {
@@ -2267,7 +2312,7 @@ private:
       ImGui::SetTooltip("%s", !enabled ? disabledWhy
                                        : "Opens the project and joins the workspace. A new "
                                          "(empty) workspace takes this project's current scene.");
-    if (t.lan) {
+    if (t.lan || t.fileUploads) {
       ImGui::Checkbox("Share the project files, so people without a copy can join",
                       &hostUploadFiles);
       if (ImGui::IsItemHovered())
@@ -2276,8 +2321,8 @@ private:
                           "project's .ilmeeeignore (one folder/ or *.ext per line).");
     } else {
       StatusText(HICON_INFO, Pal::Muted(),
-                 "The online server never stores project files: only the scene is shared, "
-                 "everyone joins with their own copy of the project.");
+                 "This online server does not store project files: only the scene is "
+                 "shared, everyone joins with their own copy of the project.");
     }
     ImGui::PopID();
   }
@@ -2317,7 +2362,7 @@ private:
     if (room.hasFiles)
       ImGui::TextDisabled(HICON_BOX "  Project files: %zu (%s), shared %s", room.fileCount,
                           HumanBytes(room.fileBytes).c_str(), Ago(room.filesUpdatedUnix).c_str());
-    const std::string local = LocalCopyOf(room.name, t);
+    const std::string local = LocalCopyOf(room.name, t, room.projectId);
     const bool downloaded = !local.empty() && IsDownloadedCopy(local, room.name, t);
     bool openHere = false;
     for (const auto &c : children)
@@ -2369,12 +2414,13 @@ private:
                                                   : "Opens your copy and joins the workspace");
     ImGui::BeginDisabled(busy);
     if (!local.empty() && !downloaded) {
-      // LAN only: the online server never stores project files.
-      if (t.lan) {
+      // Servers that keep files: LAN, and the online ilmeee-cloud (R2).
+      if (t.lan || t.fileUploads) {
         if (Button(HICON_UPLOAD "  Share files", Btn::Secondary, ImVec2(actionsW, 0)))
           StartSync(true, local, room.name, false, t);
-        ImGui::SetItemTooltip("Send your copy's current files to this LAN server, so people "
-                              "who join get them (only changed files are sent)");
+        ImGui::SetItemTooltip("Send your copy's current files to this server, so people "
+                              "who join get them (only changed files are sent). While the "
+                              "editor is in the workspace, saves and imports sync by themselves.");
       }
     } else {
       if (Button(HICON_LINK "  Use my copy", Btn::Secondary, ImVec2(actionsW, 0))) {

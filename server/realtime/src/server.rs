@@ -4,8 +4,9 @@
 //!   client: hello {protocol, role, pid, token}
 //!   server: welcome {protocol, role:"realtime", pid, connection, server}
 //!           (or bye {reason, retry:false} + close)
-//!   client: request room.join {room, name, color}
-//!   server: reply {self, room, seq, fresh, peers[], state[]}; others get peer.joined
+//!   client: request room.join {room, name, color, project_id?}
+//!   server: reply {self, room, seq, fresh, project_id, updated_unix, peers[],
+//!           state[]}; others get peer.joined
 //!   client: event op {key, slot, data} | {key, del:true}
 //!   server: event op {seq, from, key, slot, data, del} to the whole room
 //!   client: event presence {...}  → others get presence {from, data}
@@ -20,7 +21,9 @@
 //! HTTP: `GET /rooms` (Authorization: Bearer <token>) lists the rooms for the
 //! Hub's "online workspaces" — name, who is in it, object count, last change,
 //! and the published project files (if any). The project-file endpoints
-//! (`/files/...`, `/rooms/<room>/files`) are described in files.rs.
+//! (`/files/...`, `/rooms/<room>/files`) are described in files.rs;
+//! `PATCH /rooms/<room>/files {set, del, by}` also sends
+//! `files.changed {set, del, by, updated_unix}` to everyone in the room.
 //!
 //! Every room mutation and the broadcast it causes happen under one lock with
 //! non-blocking sends, so all peers see ops in the same order and a join reply
@@ -292,6 +295,7 @@ pub fn router(app: Arc<AppState>) -> Router {
             "/rooms/{room}/files",
             get(get_manifest)
                 .put(put_manifest)
+                .patch(patch_manifest)
                 .layer(DefaultBodyLimit::max(MAX_MANIFEST_BYTES)),
         )
         .route(
@@ -325,6 +329,9 @@ async fn health(State(app): State<Arc<AppState>>) -> Json<Value> {
         "peers": peers,
         "uptime_secs": app.started.elapsed().as_secs(),
         "file_uploads": app.cfg.store_blobs,
+        // Where uploaded project files go: "remote" (object store, the cloud
+        // server), "disk", or "off" (refused).
+        "file_store": file_store_kind(&app),
     }))
 }
 
@@ -371,6 +378,7 @@ impl AppState {
                             "objects": objects,
                             "seq": r.state.seq,
                             "updated_unix": r.state.updated_unix,
+                            "project_id": r.state.project_id,
                             "files": r.files.map(|f| json!({
                                 "count": f.count,
                                 "bytes": f.bytes,
@@ -487,12 +495,39 @@ fn file_store(app: &AppState) -> Result<&Store, Response> {
     })
 }
 
+fn file_store_kind(app: &AppState) -> &'static str {
+    match &app.files {
+        Some(s) if app.cfg.store_blobs => {
+            if s.remote().is_some() {
+                "remote"
+            } else {
+                "disk"
+            }
+        }
+        _ => "off",
+    }
+}
+
+/// `projectId` as the editor makes it (a UUID; anything short and plain is
+/// accepted so older ids keep working).
+fn valid_project_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 /// Room list for the Hub.
 async fn list_rooms(State(app): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     if let Err(r) = check_token(&app, &headers) {
         return r;
     }
-    Json(json!({"rooms": app.rooms_overview()})).into_response()
+    Json(json!({
+        "rooms": app.rooms_overview(),
+        "file_uploads": app.cfg.store_blobs,
+        "file_store": file_store_kind(&app),
+    }))
+    .into_response()
 }
 
 const MAX_MANIFEST_BYTES: usize = 32 << 20;
@@ -587,6 +622,88 @@ async fn put_manifest(
             r.dirty = true;
             drop(rooms);
             tracing::info!(room = %room, files = summary.count, bytes = summary.bytes, "project files published");
+            Json(json!({
+                "ok": true,
+                "count": summary.count,
+                "bytes": summary.bytes,
+                "updated_unix": now,
+            }))
+            .into_response()
+        }
+        Err((missing, msg)) if !missing.is_empty() => (
+            StatusCode::CONFLICT,
+            Json(json!({"error": msg, "missing": missing})),
+        )
+            .into_response(),
+        Err((_, msg)) => http_error(StatusCode::BAD_REQUEST, &msg),
+    }
+}
+
+/// Incremental manifest change (one save / one import) + a `files.changed`
+/// event to everyone in the room, so their editors fetch the new files now
+/// instead of on the next join.
+async fn patch_manifest(
+    State(app): State<Arc<AppState>>,
+    Path(room): Path<String>,
+    headers: HeaderMap,
+    Json(patch): Json<files::FilePatch>,
+) -> Response {
+    if let Err(r) = check_token(&app, &headers) {
+        return r;
+    }
+    if let Err(r) = uploads_allowed(&app) {
+        return r;
+    }
+    let store = match file_store(&app) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    if !protocol::valid_room(&room) {
+        return http_error(StatusCode::BAD_REQUEST, "bad room name");
+    }
+    if patch.set.len() + patch.del.len() > app.cfg.max_project_files {
+        return http_error(StatusCode::BAD_REQUEST, "patch too large");
+    }
+    {
+        let rooms = app.rooms();
+        if !rooms.contains_key(&room) && rooms.len() >= app.cfg.max_rooms {
+            return http_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "server is full (too many rooms)",
+            );
+        }
+    }
+    let now = now_unix();
+    let cfg = &app.cfg;
+    match store.patch_manifest(
+        &room,
+        &patch,
+        cfg.max_project_files,
+        cfg.max_project_bytes,
+        now,
+    ) {
+        Ok(saved) => {
+            let summary = FilesSummary::of(&saved);
+            let mut by = patch.by.clone();
+            by.truncate(64);
+            let event = protocol::event(
+                "files.changed",
+                json!({
+                    "set": patch.set,
+                    "del": patch.del,
+                    "by": by,
+                    "updated_unix": now,
+                }),
+            );
+            let mut rooms = app.rooms();
+            let r = rooms.entry(room.clone()).or_default();
+            r.files = Some(summary);
+            r.state.updated_unix = now;
+            r.dirty = true;
+            let slow = r.broadcast(None, &event);
+            app.kick_slow(&mut rooms, &room, slow);
+            drop(rooms);
+            tracing::info!(room = %room, set = patch.set.len(), del = patch.del.len(), "project files patched");
             Json(json!({
                 "ok": true,
                 "count": summary.count,
@@ -1013,6 +1130,12 @@ fn join(app: &Arc<AppState>, conn: &mut Conn, rid: u64, p: &Value) {
         name = format!("user-{}", conn.id);
     }
     let color = p.get("color").and_then(Value::as_u64).unwrap_or(0x4FC3F7) as u32;
+    let project_id = p
+        .get("project_id")
+        .and_then(Value::as_str)
+        .filter(|id| valid_project_id(id))
+        .unwrap_or("")
+        .to_string();
 
     if conn.room.is_some() {
         leave_room(app, conn, "switched room");
@@ -1032,6 +1155,12 @@ fn join(app: &Arc<AppState>, conn: &mut Conn, rid: u64, p: &Value) {
         conn.send(protocol::fail("room.join", rid, "room is full"));
         return;
     }
+    // The first editor that brings a project id claims the workspace for that
+    // project (a room made by an older editor gets one the same way).
+    if r.state.project_id.is_empty() && !project_id.is_empty() {
+        r.state.project_id = project_id;
+        r.dirty = true;
+    }
     let peers: Vec<Value> = r.peers.iter().map(|(id, p)| peer_json(*id, p)).collect();
     let fresh = r.state.keys.is_empty();
     conn.send(protocol::reply(
@@ -1042,6 +1171,8 @@ fn join(app: &Arc<AppState>, conn: &mut Conn, rid: u64, p: &Value) {
             "room": room,
             "seq": r.state.seq,
             "fresh": fresh,
+            "project_id": r.state.project_id,
+            "updated_unix": r.state.updated_unix,
             "peers": peers,
             "state": r.state.replay(),
             "locks": r.locks.all(),

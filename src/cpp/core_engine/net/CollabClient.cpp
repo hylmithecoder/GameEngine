@@ -197,6 +197,10 @@ bool CollabClient::Start(const CollabOptions &options) {
       onPeersChanged();
   });
   bus_->On("lock", [this](ConnectionId, const json &p) { HandleLock(p, true); });
+  bus_->On("files.changed", [this](ConnectionId, const json &p) {
+    if (state_ == CollabState::Joined && onFilesChanged)
+      onFilesChanged(p);
+  });
   bus_->On("notice", [this](ConnectionId, const json &p) {
     Log("collab server: " + p.value("message", std::string()),
         p.value("level", std::string()) == "error");
@@ -244,7 +248,12 @@ void CollabClient::SendJoin() {
   const std::uint64_t generation = ++joinGeneration_;
   bus_->Request(
       "room.join",
-      {{"room", options_.room}, {"name", options_.name}, {"color", options_.color}},
+      [&] {
+        json j = {{"room", options_.room}, {"name", options_.name}, {"color", options_.color}};
+        if (!options_.projectId.empty())
+          j["project_id"] = options_.projectId;
+        return j;
+      }(),
       [this, generation](const Response &r) {
         if (generation != joinGeneration_ || !bus_)
           return; // reconnected or stopped meanwhile
@@ -260,6 +269,7 @@ void CollabClient::SendJoin() {
         const json &p = r.payload;
         self_ = p.value("self", std::uint32_t{0});
         seq_ = p.value("seq", std::uint64_t{0});
+        roomProjectId_ = p.value("project_id", std::string());
         peers_.clear();
         if (auto it = p.find("peers"); it != p.end() && it->is_array())
           for (const auto &j : *it) {
@@ -477,6 +487,8 @@ CollabRoomList FetchCollabRooms(const std::string &wsUrl, const std::string &tok
     out.error = "unexpected answer from " + url;
     return out;
   }
+  out.fileUploads = j.value("file_uploads", false);
+  out.fileStore = j.value("file_store", std::string());
   for (const auto &r : j["rooms"]) {
     if (!r.is_object())
       continue;
@@ -485,6 +497,8 @@ CollabRoomList FetchCollabRooms(const std::string &wsUrl, const std::string &tok
     info.objects = r.value("objects", std::size_t{0});
     info.seq = r.value("seq", std::uint64_t{0});
     info.updatedUnix = r.value("updated_unix", std::uint64_t{0});
+    if (auto id = r.find("project_id"); id != r.end() && id->is_string())
+      info.projectId = id->get<std::string>();
     if (auto f = r.find("files"); f != r.end() && f->is_object()) {
       info.hasFiles = true;
       info.fileCount = f->value("count", std::size_t{0});

@@ -20,7 +20,8 @@
 // thread (the editor main loop). Callbacks fire inside Poll().
 //
 // Wire messages (protocol 1):
-//   request room.join {room, name, color} -> {self, room, seq, fresh, peers[], state[]}
+//   request room.join {room, name, color, project_id?}
+//                     -> {self, room, seq, fresh, project_id, updated_unix, peers[], state[]}
 //   request room.leave {}
 //   event   op {key, slot, data} | {key, del:true}  (server echoes with seq, from)
 //   event   presence {...}                          (server relays as {from, data})
@@ -28,7 +29,9 @@
 //   server events: peer.joined {id,name,color,presence}, peer.left {id,reason},
 //                  notice {level, message},
 //                  lock {key, holder, queue[]} (holder 0 = free; also in the
-//                  join reply as locks[])
+//                  join reply as locks[]),
+//                  files.changed {set[{path,hash,size}], del[path], by, updated_unix}
+//                  (someone saved / imported project files, see CollabFileSync)
 //
 // Locks: an edit lock per key with a FIFO queue. Asking for a held key puts
 // you at the back of its queue; when the holder releases (or leaves) the next
@@ -57,6 +60,9 @@ struct CollabOptions {
   std::string room;
   std::string name;
   std::uint32_t color = 0x4FC3F7; // 0xRRGGBB, shown next to the name
+  // The project's id (ProjectIdentity.hpp). A room takes the id of the first
+  // editor that brings one; RoomProjectId() tells which project a room is.
+  std::string projectId;
 };
 
 struct CollabPeer {
@@ -138,6 +144,8 @@ public:
   const CollabOptions &Options() const { return options_; }
   std::uint32_t Self() const { return self_; }
   std::uint64_t Seq() const { return seq_; }
+  // From the last join reply: the room's project id ("" = none / old server).
+  const std::string &RoomProjectId() const { return roomProjectId_; }
   const std::vector<CollabPeer> &Peers() const { return peers_; }
   const CollabPeer *FindPeer(std::uint32_t id) const;
 
@@ -169,6 +177,8 @@ public:
   std::function<void()> onPeersChanged;
   // A lock changed holder or queue.
   std::function<void(const std::string &key)> onLockChanged;
+  // Project files changed on the server (payload of files.changed).
+  std::function<void(const json &payload)> onFilesChanged;
   // Connection-level messages for the editor console.
   std::function<void(const std::string &message, bool error)> onLog;
 
@@ -187,6 +197,7 @@ private:
   std::uint32_t self_ = 0;
   std::uint64_t seq_ = 0;
   std::uint64_t joinGeneration_ = 0;
+  std::string roomProjectId_;
   std::vector<CollabPeer> peers_;
   std::unordered_map<std::string, CollabLock> locks_;
   CollabLww lww_;
@@ -209,6 +220,7 @@ struct CollabRoomInfo {
   std::size_t fileCount = 0;
   std::uint64_t fileBytes = 0;
   std::uint64_t filesUpdatedUnix = 0;
+  std::string projectId; // ProjectIdentity.hpp; "" = unknown
 };
 
 struct CollabRoomList {
@@ -216,6 +228,10 @@ struct CollabRoomList {
   int status = 0;    // HTTP status (0 = no answer)
   std::string error; // why !ok
   std::vector<CollabRoomInfo> rooms; // most recently active first
+  // The server keeps uploaded project files ("remote" = object store such as
+  // Cloudflare R2, "disk"); false = it refuses uploads (older online server).
+  bool fileUploads = false;
+  std::string fileStore;
 };
 
 // "wss://host/ws" -> "https://host", "ws://h:9230/ws" -> "http://h:9230".

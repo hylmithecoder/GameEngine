@@ -5,6 +5,7 @@
 #include "../core_engine/DeviceMonitor.hpp"
 #include "../core_engine/net/McpServer.hpp"
 #include "../core_engine/net/CollabClient.hpp"
+#include "../core_engine/net/CollabFileSync.hpp"
 #include "../core_engine/Process.hpp"
 #include "../core_engine/CollabCodec.hpp"
 #include "../core_engine/SceneRenderer.hpp"
@@ -394,6 +395,35 @@ public:
   int CollabFindMesh(uint64_t objectId) const;
   void LoadCollabSettings();
   void SaveCollabSettings();
+
+  // Roadmap 22: same workspace online + LAN, revision-aware join, live files.
+  // Join compares three versions of every (object, slot): ours (L), the
+  // room's (R) and the base (B) = what we saved last time while in a room on
+  // THIS server (.ilmeee/collab-base/<server>__<room>.scene.json). The side
+  // that did not move since B follows the other one; both moved = conflict,
+  // decided in a dialog. No base yet + scenes differ = dialog too.
+  std::unique_ptr<ilmeee::net::CollabFileSync> collabFiles;
+  bool collabFilesEnabled = true; // Sync project files (saves / imports)
+  std::string collabProjectId;
+  struct CollabConflict {
+    std::string key;
+    std::string name;
+    bool useRoom = true;
+  };
+  bool collabMergePending = false; // waiting for the merge dialog
+  bool collabMergeNoBase = false;  // first join here: whole-scene choice
+  std::vector<ilmeee::net::CollabOp> collabMergeState; // room state at join
+  std::vector<std::string> collabMergeRoomWins;        // "key\x1fslot" taken from the room
+  std::vector<CollabConflict> collabConflicts;
+  std::vector<std::string> collabRecentFiles; // last synced files, for the panel
+  std::map<std::string, std::string> CollabCaptureEntries();
+  std::filesystem::path CollabSceneBasePath() const;
+  void CollabSaveSceneBase();
+  void CollabFinishJoin(const std::vector<std::string> &roomWins);
+  void RenderCollabMergeDialog();
+  void StartCollabFiles();
+  void UpdateCollabFiles();
+  void CollabOnSceneSaved(const std::string &path);
   // Edit locks + live presence (cameras, cursors, selections) of the other
   // editors in the room. The selected object is locked for us while we keep
   // it selected; others queue behind and see the inspector read-only.

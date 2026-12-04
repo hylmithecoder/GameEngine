@@ -755,8 +755,8 @@ async fn uploads_refused_and_purged_unless_enabled() {
     let _ = std::fs::remove_dir_all(&dir);
     let data = b"texture";
     let hash = sha256_hex(data);
-    let manifest = json!({"by": "a", "files": [{"path": "t.png", "hash": hash, "size": 7}]})
-        .to_string();
+    let manifest =
+        json!({"by": "a", "files": [{"path": "t.png", "hash": hash, "size": 7}]}).to_string();
 
     // A LAN-style server that stores uploads.
     let lan = Server::start(Config {
@@ -767,7 +767,14 @@ async fn uploads_refused_and_purged_unless_enabled() {
     .await;
     let (st, _) = http_req(lan.addr, "PUT", &format!("/files/blob/{hash}"), "tok", data).await;
     assert_eq!(st, 201);
-    let (st, _) = http_req(lan.addr, "PUT", "/rooms/r/files", "tok", manifest.as_bytes()).await;
+    let (st, _) = http_req(
+        lan.addr,
+        "PUT",
+        "/rooms/r/files",
+        "tok",
+        manifest.as_bytes(),
+    )
+    .await;
     assert_eq!(st, 200);
     lan.stop().await;
 
@@ -782,18 +789,105 @@ async fn uploads_refused_and_purged_unless_enabled() {
     let h: Value = serde_json::from_slice(&out).unwrap();
     assert_eq!(h["file_uploads"], false);
     assert_eq!(
-        http_req(s.addr, "GET", &format!("/files/blob/{hash}"), "tok", b"").await.0,
+        http_req(s.addr, "GET", &format!("/files/blob/{hash}"), "tok", b"")
+            .await
+            .0,
         404
     );
-    assert_eq!(http_req(s.addr, "GET", "/rooms/r/files", "tok", b"").await.0, 404);
+    assert_eq!(
+        http_req(s.addr, "GET", "/rooms/r/files", "tok", b"")
+            .await
+            .0,
+        404
+    );
     let (st, _) = http_req(s.addr, "PUT", &format!("/files/blob/{hash}"), "tok", data).await;
     assert_eq!(st, 403);
     let q = json!({"hashes": [hash]}).to_string();
-    assert_eq!(http_req(s.addr, "POST", "/files/missing", "tok", q.as_bytes()).await.0, 403);
     assert_eq!(
-        http_req(s.addr, "PUT", "/rooms/r/files", "tok", manifest.as_bytes()).await.0,
+        http_req(s.addr, "POST", "/files/missing", "tok", q.as_bytes())
+            .await
+            .0,
+        403
+    );
+    assert_eq!(
+        http_req(s.addr, "PUT", "/rooms/r/files", "tok", manifest.as_bytes())
+            .await
+            .0,
         403
     );
     s.stop().await;
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn project_id_and_live_file_patches() {
+    let s = Server::start(Config {
+        store_blobs: true,
+        ..cfg("")
+    })
+    .await;
+    // The first editor with a project id claims the workspace; later joins
+    // (with another or no id) see it, and so does the room list.
+    let mut a = Client::connect(s.addr).await;
+    a.hello("").await;
+    let r = a
+        .request(
+            "room.join",
+            json!({"room":"game","name":"Ana","project_id":"0b0e-11"}),
+        )
+        .await;
+    assert_eq!(r["payload"]["project_id"], "0b0e-11");
+    let mut b = Client::connect(s.addr).await;
+    b.hello("").await;
+    let r = b
+        .request(
+            "room.join",
+            json!({"room":"game","name":"Budi","project_id":"other"}),
+        )
+        .await;
+    assert_eq!(r["payload"]["project_id"], "0b0e-11");
+    let list: Value =
+        serde_json::from_slice(&http_req(s.addr, "GET", "/rooms", "", b"").await.1).unwrap();
+    assert_eq!(list["rooms"][0]["project_id"], "0b0e-11");
+    assert_eq!(list["file_uploads"], true);
+    assert_eq!(list["file_store"], "disk");
+    let health: Value =
+        serde_json::from_slice(&http_req(s.addr, "GET", "/health", "", b"").await.1).unwrap();
+    assert_eq!(health["file_store"], "disk");
+
+    // A patch needs its blobs first, then reaches everyone in the room.
+    let src = b"int v = 2;";
+    let h = sha256_hex(src);
+    let patch = json!({"by":"Ana","set":[{"path":"scripts/Player.cpp","hash":h,"size":src.len()}]})
+        .to_string();
+    let (st, _) = http_req(s.addr, "PATCH", "/rooms/game/files", "", patch.as_bytes()).await;
+    assert_eq!(st, 409);
+    let (st, _) = http_req(s.addr, "PUT", &format!("/files/blob/{h}"), "", src).await;
+    assert!(st == 200 || st == 201);
+    let (st, body) = http_req(s.addr, "PATCH", "/rooms/game/files", "", patch.as_bytes()).await;
+    assert_eq!(st, 200, "{}", String::from_utf8_lossy(&body));
+    for c in [&mut a, &mut b] {
+        let ev = c.expect("files.changed").await;
+        assert_eq!(ev["payload"]["set"][0]["path"], "scripts/Player.cpp");
+        assert_eq!(ev["payload"]["by"], "Ana");
+    }
+    let (st, body) = http_req(s.addr, "GET", "/rooms/game/files", "", b"").await;
+    assert_eq!(st, 200);
+    let m: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(m["files"].as_array().unwrap().len(), 1);
+
+    let del = json!({"by":"Budi","del":["scripts/Player.cpp"]}).to_string();
+    let (st, _) = http_req(s.addr, "PATCH", "/rooms/game/files", "", del.as_bytes()).await;
+    assert_eq!(st, 200);
+    assert_eq!(
+        a.expect("files.changed").await["payload"]["del"][0],
+        "scripts/Player.cpp"
+    );
+    let bad = json!({"del":["../x"]}).to_string();
+    assert_eq!(
+        http_req(s.addr, "PATCH", "/rooms/game/files", "", bad.as_bytes())
+            .await
+            .0,
+        400
+    );
 }

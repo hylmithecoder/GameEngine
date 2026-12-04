@@ -3894,6 +3894,7 @@ bool MainWindow::Save3DSceneToPath(const std::string &targetPath) {
 
   if (ilmeee::SaveScene(targetPath, scene)) {
     ::Log("Saved 3D scene to " + targetPath, Debug::LogLevel::SUCCESS);
+    CollabOnSceneSaved(targetPath); // workspace base + file sync
     projectHandler.ShowNotification("Scene Saved",
                                     "Successfully saved " + filename,
                                     ImVec4(0.3f, 1.0f, 0.3f, 1.0f));

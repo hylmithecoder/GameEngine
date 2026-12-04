@@ -20,12 +20,15 @@
 #include "../../../include/ui/MainWindow.hpp"
 #include "../../../include/core_engine/SceneLoader.hpp"
 #include "../../../include/core_engine/UserDataDir.hpp"
+#include "../../../include/core_engine/ProjectIdentity.hpp"
 
 #include "imgui_internal.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <map>
+#include <set>
 #include <unordered_set>
 #include <cstdlib>
 #include <fstream>
@@ -169,7 +172,7 @@ void MainWindow::StartCollab() {
     CollabOnJoined(state, fresh);
   };
   collab->onOp = [this](const CollabOp &op) {
-    if (SceneStructureLocked())
+    if (SceneStructureLocked() || collabMergePending)
       collabQueue.push_back(op);
     else
       CollabApply(op);
@@ -186,6 +189,10 @@ void MainWindow::StartCollab() {
     }
     collabHeldLock = mine;
   };
+  collab->onFilesChanged = [this](const ilmeee::net::json &p) {
+    if (collabFiles)
+      collabFiles->NotifyRemote(p);
+  };
   collab->onResend = [this](const std::string &key) {
     // A remote delete lost against our write: send the whole object again.
     if (const uint64_t id = collab::ParseObjectKey(key))
@@ -199,6 +206,13 @@ void MainWindow::StartCollab() {
   o.room = collabRoom;
   o.name = collabName;
   o.color = PackColor(collabColor);
+  collabProjectId = projectHandler.projectPath.empty()
+                        ? std::string()
+                        : ilmeee::EnsureProjectId(projectHandler.projectPath);
+  o.projectId = collabProjectId;
+  collabMergePending = false;
+  collabMergeState.clear();
+  collabConflicts.clear();
   collabBaseline.clear();
   collabPendingXform.clear();
   collabOrphans.clear();
@@ -217,8 +231,13 @@ void MainWindow::StartCollab() {
 void MainWindow::StopCollab() {
   if (collab)
     collab->Stop();
+  if (collabFiles)
+    collabFiles->Stop();
   collabQueue.clear();
   collabResetPending = false;
+  collabMergePending = false;
+  collabMergeState.clear();
+  collabConflicts.clear();
 }
 
 void MainWindow::UpdateCollab(float deltaTime) {
@@ -249,8 +268,11 @@ void MainWindow::UpdateCollab(float deltaTime) {
   if (!collab)
     return;
   collab->Poll();
+  UpdateCollabFiles();
   if (!CollabJoined() || !sceneRenderer)
     return;
+  if (collabMergePending)
+    return; // nothing goes out before the merge dialog is answered
 
   UpdateCollabLock(deltaTime);
   collabPresenceTimer += deltaTime;
@@ -400,14 +422,108 @@ void MainWindow::CollabSync(bool full) {
 
 // ---- room -> local ----------------------------------------------------------
 
+namespace {
+constexpr char kEntrySep = '\x1f';
+std::string EntryId(const std::string &key, const std::string &slot) {
+  return key + kEntrySep + slot;
+}
+std::string EntryKey(const std::string &entry) {
+  return entry.substr(0, entry.find(kEntrySep));
+}
+} // namespace
+
+std::map<std::string, std::string> MainWindow::CollabCaptureEntries() {
+  std::map<std::string, std::string> out;
+  if (!sceneRenderer)
+    return out;
+  SceneRenderer &r = *sceneRenderer;
+  for (size_t i = 0; i < r.GetMesh3DCount(); ++i) {
+    auto &mesh = r.meshes3d[i];
+    if (!mesh.objectId)
+      mesh.objectId = ilmeee::NewObjectId();
+    const std::string key = collab::ObjectKey(mesh.objectId);
+    out[EntryId(key, collab::kSlotData)] =
+        EncodeMeshData(r, i, projectHandler.projectPath).dump();
+    out[EntryId(key, collab::kSlotXform)] = collab::EncodeXform(MeshXform(r, i)).dump();
+  }
+  out[EntryId(collab::kEnvironmentKey, collab::kSlotData)] =
+      collab::EncodeEnvironment(CaptureEnvironment(r)).dump();
+  return out;
+}
+
+fs::path MainWindow::CollabSceneBasePath() const {
+  if (projectHandler.projectPath.empty())
+    return {};
+  return fs::path(projectHandler.projectPath) / ".ilmeee" / "collab-base" /
+         (ilmeee::net::CollabBaseKey(collabUrl, collabRoom) + ".scene.json");
+}
+
+// The scene this base belongs to, project-relative ("" = none open).
+static std::string SceneRel(const std::string &projectPath, const std::string &scenePath) {
+  if (projectPath.empty() || scenePath.empty())
+    return {};
+  std::error_code ec;
+  const fs::path rel = fs::relative(scenePath, projectPath, ec);
+  return ec ? scenePath : rel.generic_string();
+}
+
+void MainWindow::CollabSaveSceneBase() {
+  const fs::path file = CollabSceneBasePath();
+  if (file.empty() || !CollabJoined() || collabMergePending)
+    return;
+  ilmeee::net::json entries = ilmeee::net::json::object();
+  for (auto &[k, v] : CollabCaptureEntries())
+    entries[k] = std::move(v);
+  const ilmeee::net::json j = {
+      {"v", 1},
+      {"room", collabRoom},
+      {"server", collabUrl},
+      {"scene", SceneRel(projectHandler.projectPath, projectHandler.currentScenePath)},
+      {"entries", std::move(entries)}};
+  std::error_code ec;
+  fs::create_directories(file.parent_path(), ec);
+  fs::path tmp = file;
+  tmp += ".tmp";
+  {
+    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    out << j.dump();
+    if (!out) {
+      fs::remove(tmp, ec);
+      return;
+    }
+  }
+  fs::rename(tmp, file, ec);
+}
+
+void MainWindow::CollabOnSceneSaved(const std::string &path) {
+  if (!CollabJoined())
+    return;
+  std::error_code ec;
+  if (!projectHandler.currentScenePath.empty() &&
+      fs::equivalent(path, projectHandler.currentScenePath, ec))
+    CollabSaveSceneBase(); // the file now holds what the room holds
+  if (collabFiles)
+    collabFiles->Kick(); // and it goes to the server right away
+}
+
 void MainWindow::CollabOnJoined(const std::vector<CollabOp> &state, bool fresh) {
   collabBaseline.clear();
   collabPendingXform.clear();
   collabOrphans.clear();
   collabQueue.clear();
   collabEnvBaseline.clear();
+  collabMergePending = false;
+  collabConflicts.clear();
   if (!sceneRenderer)
     return;
+  StartCollabFiles(); // (re)joined: files catch up too
+
+  if (collab && !collabProjectId.empty() && !collab->RoomProjectId().empty() &&
+      collab->RoomProjectId() != collabProjectId)
+    PushMessage("[WARNING] Realtime collab: room '" + std::string(collabRoom) +
+                "' belongs to another project (" + collab->RoomProjectId() +
+                "); joining it anyway");
+
   if (fresh) {
     // Empty room: our scene becomes the room's scene.
     collabDirty = true;
@@ -421,18 +537,342 @@ void MainWindow::CollabOnJoined(const std::vector<CollabOp> &state, bool fresh) 
     PushMessage("[WARNING] Realtime collab: stop Play to load the room's scene");
     return;
   }
-  // The room has a scene: it replaces ours.
-  while (sceneRenderer->GetMesh3DCount() > 0)
-    sceneRenderer->RemoveMesh3D(sceneRenderer->GetMesh3DCount() - 1);
-  objectName[0] = '\0';
-  selectedSurface = -1;
+
+  // ---- three-way: ours (L) / room (R) / base (B) ----
+  std::map<std::string, std::string> R;
   for (const auto &op : state)
-    CollabApply(op);
-  // Objects whose parent never arrived stay roots.
+    if (!op.del && !op.slot.empty())
+      R[EntryId(op.key, op.slot)] = op.data.dump();
+  const std::map<std::string, std::string> L = CollabCaptureEntries();
+  if (L == R) {
+    CollabFinishJoin({});
+    return;
+  }
+  std::map<std::string, std::string> B;
+  bool haveBase = false;
+  if (std::ifstream in(CollabSceneBasePath(), std::ios::binary); in) {
+    auto j = ilmeee::net::json::parse(in, nullptr, false);
+    const std::string scene =
+        SceneRel(projectHandler.projectPath, projectHandler.currentScenePath);
+    if (j.is_object() && j.value("scene", std::string()) == scene && j.contains("entries") &&
+        j["entries"].is_object()) {
+      haveBase = true;
+      for (auto it = j["entries"].begin(); it != j["entries"].end(); ++it)
+        if (it->is_string())
+          B[it.key()] = it->get<std::string>();
+    }
+  }
+  collabMergeState = state;
+  if (!haveBase) {
+    // Never synced this scene with this server: we cannot tell which side
+    // is newer, so ask instead of silently overwriting one of them.
+    collabMergeNoBase = true;
+    collabMergePending = true;
+    PushMessage("[WARNING] Realtime collab: the workspace's scene differs from yours; "
+                "choose which one to keep");
+    return;
+  }
+  std::set<std::string> ids;
+  for (const auto &[k, v] : L)
+    ids.insert(k);
+  for (const auto &[k, v] : R)
+    ids.insert(k);
+  for (const auto &[k, v] : B)
+    ids.insert(k);
+  std::vector<std::string> roomWins;
+  std::set<std::string> conflictKeys;
+  size_t oursWin = 0;
+  auto get = [](const std::map<std::string, std::string> &m, const std::string &k) {
+    auto it = m.find(k);
+    return it == m.end() ? std::string() : it->second;
+  };
+  for (const auto &id : ids) {
+    const std::string l = get(L, id), r = get(R, id), b = get(B, id);
+    if (l == r)
+      continue;
+    if (r == b)
+      ++oursWin; // only we changed it: CollabSync sends it
+    else if (l == b)
+      roomWins.push_back(id); // only the room changed it
+    else
+      conflictKeys.insert(EntryKey(id));
+  }
+  // A conflicting object is decided as a whole.
+  std::erase_if(roomWins, [&](const std::string &id) { return conflictKeys.count(EntryKey(id)); });
+  if (conflictKeys.empty()) {
+    PushMessage("Realtime collab: merged with room '" + std::string(collabRoom) + "' (" +
+                std::to_string(roomWins.size()) + " change(s) from the room, " +
+                std::to_string(oursWin) + " of yours sent)");
+    CollabFinishJoin(roomWins);
+    return;
+  }
+  collabMergeRoomWins = std::move(roomWins);
+  for (const auto &key : conflictKeys) {
+    CollabConflict c;
+    c.key = key;
+    c.name = key == collab::kEnvironmentKey ? std::string("Scene settings") : key;
+    if (const int i = CollabFindMesh(collab::ParseObjectKey(key)); i >= 0)
+      c.name = sceneRenderer->GetMesh3DName((size_t)i);
+    else
+      for (const auto &op : state)
+        if (op.key == key && op.slot == collab::kSlotData)
+          c.name = op.data.value("name", key);
+    collabConflicts.push_back(std::move(c));
+  }
+  collabMergeNoBase = false;
+  collabMergePending = true;
+  PushMessage("[WARNING] Realtime collab: " + std::to_string(collabConflicts.size()) +
+              " object(s) were changed both here and in the workspace; choose which to keep");
+}
+
+// Applies the room's side of `roomWins` ("key\x1fslot" entries), then sets
+// the baselines to the room's state: whatever of ours differs from it is
+// sent by the next CollabSync (our side of the merge).
+void MainWindow::CollabFinishJoin(const std::vector<std::string> &roomWins) {
+  collabMergePending = false;
+  const std::vector<CollabOp> state = std::move(collabMergeState);
+  collabMergeState.clear();
+  collabConflicts.clear();
+  collabMergeRoomWins.clear();
+  if (!sceneRenderer)
+    return;
+  const std::set<std::string> wins(roomWins.begin(), roomWins.end());
+  std::set<std::string> inRoom;
+  for (const auto &op : state)
+    if (!op.del && !op.slot.empty())
+      inRoom.insert(EntryId(op.key, op.slot));
+  // Data before xform per object, parents before children: replay order.
+  for (const auto &op : state)
+    if (!op.del && wins.count(EntryId(op.key, op.slot)))
+      CollabApply(op);
+  std::set<std::string> deleted;
+  for (const auto &id : wins) {
+    const std::string key = EntryKey(id);
+    if (inRoom.count(id) || deleted.count(key) ||
+        inRoom.count(EntryId(key, collab::kSlotData)))
+      continue;
+    CollabOp del;
+    del.key = key;
+    del.del = true;
+    CollabApply(del); // the room deleted it
+    deleted.insert(key);
+  }
   collabOrphans.clear();
-  PushMessage("Realtime collab: loaded room '" + std::string(collabRoom) + "' (" +
-              std::to_string(sceneRenderer->GetMesh3DCount()) + " objects)");
+
+  collabBaseline.clear();
+  collabEnvBaseline.clear();
+  for (const auto &op : state) {
+    if (op.del || op.slot.empty())
+      continue;
+    if (op.key == collab::kEnvironmentKey) {
+      collabEnvBaseline = op.data.dump();
+      continue;
+    }
+    const uint64_t id = collab::ParseObjectKey(op.key);
+    if (!id)
+      continue;
+    auto [it, created] = collabBaseline.try_emplace(id);
+    if (created)
+      it->second.xform = collab::Xform{glm::vec3(NAN)};
+    if (op.slot == collab::kSlotData)
+      it->second.data = op.data.dump();
+    else if (op.slot == collab::kSlotXform)
+      collab::DecodeXform(op.data, it->second.xform);
+  }
+  collabDirty = true;
   RecordEditorHistory();
+}
+
+void MainWindow::RenderCollabMergeDialog() {
+  if (!collabMergePending)
+    return;
+  if (!IsPopupOpen("Merge workspace scene###CollabMerge"))
+    OpenPopup("Merge workspace scene###CollabMerge");
+  SetNextWindowSize(ImVec2(520, 0), ImGuiCond_Appearing);
+  if (!BeginPopupModal("Merge workspace scene###CollabMerge", nullptr,
+                       ImGuiWindowFlags_NoSavedSettings))
+    return;
+  if (collabMergeNoBase) {
+    TextWrapped("The scene in workspace '%s' is different from the one open here, and this "
+                "computer has not saved this scene while in this workspace before, so it "
+                "cannot tell which one is newer.",
+                collabRoom);
+    Spacing();
+    if (Button("Use the workspace's scene")) {
+      // Same as before: the room replaces ours.
+      const std::vector<CollabOp> state = std::move(collabMergeState);
+      collabMergePending = false;
+      while (sceneRenderer && sceneRenderer->GetMesh3DCount() > 0)
+        sceneRenderer->RemoveMesh3D(sceneRenderer->GetMesh3DCount() - 1);
+      objectName[0] = '\0';
+      selectedSurface = -1;
+      std::vector<std::string> all;
+      for (const auto &op : state)
+        if (!op.del && !op.slot.empty())
+          all.push_back(EntryId(op.key, op.slot));
+      collabMergeState = state;
+      CollabFinishJoin(all);
+      PushMessage("Realtime collab: loaded the workspace's scene");
+      CloseCurrentPopup();
+    }
+    SetItemTooltip("Your unsaved changes here are dropped; the file on disk stays until you save.");
+    SameLine();
+    if (Button("Keep mine (send it to the workspace)")) {
+      CollabFinishJoin({});
+      PushMessage("Realtime collab: sent your scene to the workspace");
+      CloseCurrentPopup();
+    }
+  } else {
+    TextWrapped("These were changed both here and in workspace '%s' since you last saved "
+                "while in it. Everything else was merged.",
+                collabRoom);
+    Spacing();
+    if (BeginTable("##conflicts", 3,
+                   ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
+                       ImGuiTableFlags_ScrollY,
+                   ImVec2(0, std::min(300.0f, 28.0f * (float)(collabConflicts.size() + 1))))) {
+      TableSetupColumn("Object");
+      TableSetupColumn("Workspace", ImGuiTableColumnFlags_WidthFixed, 90);
+      TableSetupColumn("Mine", ImGuiTableColumnFlags_WidthFixed, 60);
+      TableHeadersRow();
+      for (size_t i = 0; i < collabConflicts.size(); ++i) {
+        auto &c = collabConflicts[i];
+        PushID((int)i);
+        TableNextRow();
+        TableNextColumn();
+        TextUnformatted(c.name.c_str());
+        TableNextColumn();
+        if (RadioButton("##room", c.useRoom))
+          c.useRoom = true;
+        TableNextColumn();
+        if (RadioButton("##mine", !c.useRoom))
+          c.useRoom = false;
+        PopID();
+      }
+      EndTable();
+    }
+    if (SmallButton("All: workspace"))
+      for (auto &c : collabConflicts)
+        c.useRoom = true;
+    SameLine();
+    if (SmallButton("All: mine"))
+      for (auto &c : collabConflicts)
+        c.useRoom = false;
+    Spacing();
+    if (Button("Apply")) {
+      std::vector<std::string> wins = collabMergeRoomWins;
+      std::set<std::string> roomKeys;
+      for (const auto &c : collabConflicts)
+        if (c.useRoom)
+          roomKeys.insert(c.key);
+      // Room side of a conflicting object = all its slots, or its deletion.
+      for (const auto &key : roomKeys) {
+        wins.push_back(EntryId(key, collab::kSlotData));
+        if (key != collab::kEnvironmentKey)
+          wins.push_back(EntryId(key, collab::kSlotXform));
+      }
+      const size_t n = collabConflicts.size();
+      CollabFinishJoin(wins);
+      PushMessage("Realtime collab: merged (" + std::to_string(n) + " conflict(s) resolved)");
+      CloseCurrentPopup();
+    }
+  }
+  SameLine();
+  if (Button("Leave workspace")) {
+    StopCollab();
+    CloseCurrentPopup();
+  }
+  EndPopup();
+}
+
+// ---- project files ------------------------------------------------------------
+
+void MainWindow::StartCollabFiles() {
+  if (collabFiles)
+    collabFiles->Stop();
+  if (!collabFilesEnabled || projectHandler.projectPath.empty())
+    return;
+  if (!collabFiles)
+    collabFiles = std::make_unique<ilmeee::net::CollabFileSync>();
+  ilmeee::net::CollabFileSyncOptions o;
+  o.url = collabUrl;
+  o.token = collabToken;
+  o.room = collabRoom;
+  o.projectDir = projectHandler.projectPath;
+  o.by = collabName;
+  collabFiles->Start(o);
+}
+
+static bool IsImagePath(const std::string &p) {
+  std::string ext = fs::path(p).extension().string();
+  for (auto &c : ext)
+    c = (char)std::tolower((unsigned char)c);
+  return ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tga" || ext == ".bmp" ||
+         ext == ".webp" || ext == ".gif" || ext == ".hdr";
+}
+
+void MainWindow::UpdateCollabFiles() {
+  if (!collabFiles)
+    return;
+  bool treeChanged = false;
+  std::set<std::string> textures, models;
+  auto remember = [this](std::string line) {
+    collabRecentFiles.push_back(std::move(line));
+    if (collabRecentFiles.size() > 12)
+      collabRecentFiles.erase(collabRecentFiles.begin());
+  };
+  using Kind = ilmeee::net::CollabFileEvent::Kind;
+  for (auto &e : collabFiles->Poll()) {
+    switch (e.kind) {
+    case Kind::Log:
+      PushMessage((e.error ? "[WARNING] Realtime collab: " : "Realtime collab: ") + e.message);
+      break;
+    case Kind::Downloaded:
+      treeChanged = true;
+      remember("in   " + e.path);
+      if (IsImagePath(e.path))
+        textures.insert(ilmeee::NormalizeAssetPath(e.path));
+      else
+        models.insert(ilmeee::NormalizeAssetPath(e.path));
+      break;
+    case Kind::Removed:
+      treeChanged = true;
+      remember("del  " + e.path);
+      PushMessage("Realtime collab: " + e.path +
+                  " was deleted by someone else (a copy is in .ilmeee/collab-trash)");
+      break;
+    case Kind::Conflict:
+      treeChanged = true;
+      remember("both " + e.path);
+      PushMessage("[WARNING] Realtime collab: " + e.message);
+      break;
+    case Kind::Uploaded:
+      remember("out  " + e.path);
+      break;
+    }
+  }
+  if (treeChanged && !projectHandler.projectPath.empty())
+    projectHandler.rootAsset = projectHandler.BuildAssetTree(projectHandler.projectPath);
+  if (!sceneRenderer || (textures.empty() && models.empty()) || SceneStructureLocked())
+    return;
+  // Hot reload what the open scene uses: textures in place; a changed model
+  // file is reported (its object reloads on the next scene load).
+  SceneRenderer &r = *sceneRenderer;
+  const std::string &root = projectHandler.projectPath;
+  for (size_t i = 0; i < r.GetMesh3DCount(); ++i) {
+    const ilmeee::SceneEntity e = ilmeee::CaptureSceneEntity(r, i, root);
+    bool usesTexture = false;
+    for (const auto &st : e.surfaceTextures)
+      usesTexture |= textures.count(ilmeee::NormalizeAssetPath(st.texturePath)) > 0;
+    if (usesTexture) {
+      for (uint32_t s = 0; s < r.meshes3d[i].submeshes.size(); ++s)
+        r.ClearMesh3DSubmeshTexture(i, s);
+      ilmeee::ApplySceneEntityState(r, i, e, root, true);
+    }
+    if (!e.externalPath.empty() && models.count(ilmeee::NormalizeAssetPath(e.externalPath)))
+      PushMessage("Realtime collab: '" + e.name + "' uses " + e.externalPath +
+                  ", which was updated; reopen the scene to reload the model");
+  }
 }
 
 void MainWindow::CollabApply(const CollabOp &op) {
@@ -628,8 +1068,9 @@ void MainWindow::RenderCollabWindow() {
     EndDisabled();
     if (locked)
       TextDisabled("Stop the game first.");
-    TextWrapped("Joining a room that already has a scene replaces your current scene "
-                "with it (save first if you want to keep it). An empty room takes yours.");
+    TextWrapped("An empty room takes your scene. Otherwise only what changed since you "
+                "last saved in this room is taken from it; if both sides changed the same "
+                "object you choose which to keep.");
   } else if (Button("Leave room")) {
     StopCollab();
   }
@@ -709,6 +1150,30 @@ void MainWindow::RenderCollabWindow() {
     TextDisabled("Selecting an object locks it for you; others queue and see it\n"
                  "read-only until you select something else (or after %d s idle\n"
                  "while someone waits).", (int)kLockIdleYield);
+
+    SeparatorText("Project files");
+    if (Checkbox("Sync saves and imports", &collabFilesEnabled)) {
+      if (collabFilesEnabled)
+        StartCollabFiles();
+      else if (collabFiles)
+        collabFiles->Stop();
+    }
+    SetItemTooltip("Saved scripts, imported assets and saved scenes go to the workspace "
+                   "and arrive in everyone's project folder (whole file per save).");
+    if (collabFiles && collabFilesEnabled) {
+      const auto st = collabFiles->Status();
+      if (!st.lastError.empty())
+        TextColored(ImVec4(1.0f, 0.6f, 0.3f, 1.0f), "%s: %s", st.phase.c_str(),
+                    st.lastError.c_str());
+      else
+        Text("%s   %zu files", st.phase.c_str(), st.files);
+      if (st.pendingUp || st.pendingDown)
+        TextDisabled("%zu to send, %zu to receive", st.pendingUp, st.pendingDown);
+      if (!st.uploadsAllowed)
+        TextDisabled("This server does not store project files: receive only.");
+      for (auto it = collabRecentFiles.rbegin(); it != collabRecentFiles.rend(); ++it)
+        TextDisabled("%s", it->c_str());
+    }
   }
   End();
 }

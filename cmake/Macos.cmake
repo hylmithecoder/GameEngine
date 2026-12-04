@@ -110,6 +110,7 @@ add_library(ilmeee_net STATIC
     src/cpp/core_engine/net/McpServer.cpp
     src/cpp/core_engine/net/CollabClient.cpp
     src/cpp/core_engine/net/ProjectSync.cpp
+    src/cpp/core_engine/net/CollabFileSync.cpp
     src/cpp/core_engine/net/LanDiscovery.cpp
     src/cpp/core_engine/Process.cpp
 )
