@@ -9,6 +9,10 @@
 #include "../../../../vendor/nlohmann/json.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <thread>
+#include <mutex>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -464,6 +468,7 @@ struct Http {
   std::string base;
   std::string token;
   ix::HttpClient client;
+  ix::SocketTLSOptions tls;
   std::string error; // set by Init
 
   bool Init(const std::string &wsUrl) {
@@ -477,12 +482,22 @@ struct Http {
         error = "https needs TLS, but this build has no OpenSSL";
         return false;
       }
-      ix::SocketTLSOptions tls;
+    }
+    // Direct uploads go to the object store over https even when only the
+    // server URL is known, so every client gets the CA file when TLS exists.
+    if (WsTlsAvailable()) {
       tls.caFile = ResolveCaFile("");
       client.setTLSOptions(tls);
     }
     ix::initNetSystem();
     return true;
+  }
+
+  // Another client like `client` (one per upload thread: an ix::HttpClient
+  // runs one request at a time).
+  void Setup(ix::HttpClient &c) const {
+    if (WsTlsAvailable())
+      c.setTLSOptions(tls);
   }
 
   ix::HttpRequestArgsPtr Args(const std::string &url, int transferTimeout) {
@@ -556,6 +571,295 @@ std::vector<std::string> PortabilityWarnings(const std::vector<SyncFile> &files)
   }
   return out;
 }
+
+// ---- parallel blob upload ---------------------------------------------------
+// Blobs go up kUploadThreads at a time. When the server has an object store
+// (online server: R2) it hands out presigned URLs and the bytes go straight
+// there instead of through the server (one hop instead of two), then
+// /files/confirm makes the server check them. Otherwise (LAN / disk server,
+// older server) PUT /files/blob as before.
+constexpr unsigned kUploadThreads = 6;
+constexpr std::size_t kUploadBatch = 200; // hashes per upload-urls request
+
+struct UploadJob {
+  const SyncFile *file = nullptr;
+  std::string url;                          // empty = PUT /files/blob through the server
+  std::map<std::string, std::string> headers; // signed headers for `url`
+  bool ok = false;
+  int status = 0;
+  std::string error;
+};
+
+struct BlobUploader {
+  Http &http;
+  const fs::path &dir;
+  const SyncProgressFn &progress;
+  const std::atomic<bool> *cancel;
+  SyncStatus &status;
+  bool *forbidden = nullptr;
+  std::size_t transferred = 0;
+  std::uint64_t transferredBytes = 0;
+  int direct = -1; // -1 unknown, 0 server does not offer it, 1 yes
+  std::mutex mu;
+
+  void Report(const std::string &file, bool done, std::uint64_t size) {
+    std::lock_guard<std::mutex> lock(mu);
+    status.file = file;
+    if (done) {
+      ++status.doneFiles;
+      status.doneBytes += size;
+    }
+    if (progress)
+      progress(status);
+  }
+
+  void Uncount(std::uint64_t size) {
+    std::lock_guard<std::mutex> lock(mu);
+    if (status.doneFiles)
+      --status.doneFiles;
+    status.doneBytes -= std::min(status.doneBytes, size);
+  }
+
+  // One job; retries network errors and 5xx twice.
+  void Run(ix::HttpClient &client, UploadJob &job) {
+    const SyncFile &f = *job.file;
+    Report(f.path, false, 0);
+    std::string bytes;
+    if (!ReadFileBytes(dir / PathFromUtf8(f.path), bytes)) {
+      job.error = "cannot read " + f.path;
+      return;
+    }
+    if (Sha256Hex(bytes.data(), bytes.size()) != f.hash) {
+      job.error = f.path + " changed while uploading; try again";
+      return;
+    }
+    const bool viaServer = job.url.empty();
+    const std::string url = viaServer ? http.base + "/files/blob/" + f.hash : job.url;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+      if (Cancelled(cancel)) {
+        job.error = "cancelled";
+        return;
+      }
+      auto a = client.createRequest(url);
+      a->connectTimeout = 15;
+      a->transferTimeout = 3600;
+      a->compress = false;
+      if (viaServer) {
+        if (!http.token.empty())
+          a->extraHeaders["Authorization"] = "Bearer " + http.token;
+        a->extraHeaders["Content-Type"] = "application/octet-stream";
+      } else {
+        for (const auto &[k, v] : job.headers)
+          a->extraHeaders[k] = v; // case-insensitive map: no second Content-Type
+      }
+      const auto r = client.request(url, "PUT", bytes, a);
+      job.status = r ? r->statusCode : 0;
+      if (r && (r->statusCode == 200 || r->statusCode == 201)) {
+        job.ok = true;
+        Report(f.path, true, f.size);
+        return;
+      }
+      job.error = f.path + ": " + Describe(r);
+      if (job.status != 0 && job.status < 500)
+        return;
+      std::this_thread::sleep_for(std::chrono::milliseconds(500 * (attempt + 1)));
+    }
+  }
+
+  // Runs `jobs` on up to kUploadThreads threads.
+  void RunAll(std::vector<UploadJob> &jobs) {
+    std::atomic<std::size_t> next{0};
+    auto worker = [&] {
+      ix::HttpClient client;
+      http.Setup(client);
+      for (;;) {
+        const std::size_t i = next++;
+        if (i >= jobs.size() || Cancelled(cancel))
+          return;
+        Run(client, jobs[i]);
+        // A plain error (not a failed direct upload, which falls back) stops
+        // the others from starting new files.
+        if (!jobs[i].ok && jobs[i].url.empty()) {
+          next = jobs.size();
+          return;
+        }
+      }
+    };
+    const unsigned n = (unsigned)std::min<std::size_t>(kUploadThreads, jobs.size());
+    std::vector<std::thread> pool;
+    for (unsigned t = 1; t < n; ++t)
+      pool.emplace_back(worker);
+    if (n)
+      worker();
+    for (auto &t : pool)
+      t.join();
+  }
+
+  // "" or why it failed. Fills the server's 403 into `forbidden`.
+  std::string Fail(const ix::HttpResponsePtr &r) {
+    if (r && r->statusCode == 403 && forbidden)
+      *forbidden = true;
+    return Describe(r);
+  }
+
+  static json HashSizes(const std::vector<const SyncFile *> &files) {
+    json q = {{"files", json::array()}};
+    for (const auto *f : files)
+      q["files"].push_back({{"hash", f->hash}, {"size", f->size}});
+    return q;
+  }
+
+  std::string Batch(const std::vector<const SyncFile *> &files) {
+    std::vector<UploadJob> jobs;
+    if (direct != 0) {
+      const auto r = http.Json(ix::HttpClient::kPost, "/files/upload-urls", HashSizes(files).dump());
+      if (r && (r->statusCode == 404 || r->statusCode == 405)) {
+        direct = 0; // server from before direct uploads
+      } else if (!r || r->statusCode != 200) {
+        return Fail(r);
+      } else {
+        const json j = json::parse(r->body, nullptr, false);
+        if (!j.is_object())
+          return "unexpected answer from the server";
+        if (!j.value("direct", false)) {
+          direct = 0;
+        } else {
+          direct = 1;
+          std::map<std::string, const SyncFile *> byHash;
+          for (const auto *f : files)
+            byHash.emplace(f->hash, f);
+          std::set<std::string> listed;
+          if (j.contains("uploads") && j["uploads"].is_array())
+            for (const auto &u : j["uploads"]) {
+              const std::string h = u.value("hash", std::string());
+              auto it = byHash.find(h);
+              if (it == byHash.end() || !u.contains("url") || !u["url"].is_string())
+                continue;
+              UploadJob job;
+              job.file = it->second;
+              job.url = u["url"].get<std::string>();
+              if (job.url.rfind("https://", 0) != 0 && job.url.rfind("http://", 0) != 0)
+                continue;
+              if (u.contains("headers") && u["headers"].is_object())
+                for (const auto &[k, v] : u["headers"].items())
+                  if (v.is_string())
+                    job.headers[k] = v.get<std::string>();
+              listed.insert(h);
+              jobs.push_back(std::move(job));
+            }
+          // Not listed = already stored (someone else uploaded it meanwhile).
+          for (const auto *f : files)
+            if (!listed.count(f->hash))
+              Report(f->path, true, f->size);
+        }
+      }
+    }
+    if (direct == 0) {
+      jobs.clear();
+      for (const auto *f : files) {
+        UploadJob job;
+        job.file = f;
+        jobs.push_back(std::move(job));
+      }
+    }
+    RunAll(jobs);
+    if (Cancelled(cancel))
+      return "cancelled";
+
+    // Direct uploads: the server checks what arrived; anything that failed
+    // or does not check out goes through the server instead.
+    std::vector<UploadJob> retry;
+    if (direct == 1) {
+      std::vector<const SyncFile *> landed;
+      for (const auto &j : jobs)
+        if (j.ok)
+          landed.push_back(j.file);
+      std::set<std::string> confirmed;
+      if (!landed.empty()) {
+        const auto r = http.Json(ix::HttpClient::kPost, "/files/confirm", HashSizes(landed).dump());
+        if (!r || r->statusCode != 200)
+          return Fail(r);
+        const json j = json::parse(r->body, nullptr, false);
+        if (j.is_object() && j.contains("confirmed") && j["confirmed"].is_array())
+          for (const auto &h : j["confirmed"])
+            if (h.is_string())
+              confirmed.insert(h.get<std::string>());
+      }
+      std::size_t directFailed = 0;
+      for (const auto &j : jobs) {
+        if (j.ok && confirmed.count(j.file->hash)) {
+          ++transferred;
+          transferredBytes += j.file->size;
+          continue;
+        }
+        if (j.error == "cancelled")
+          return "cancelled";
+        if (!j.ok && j.error.find("changed while uploading") != std::string::npos)
+          return j.error;
+        if (j.ok)
+          Uncount(j.file->size);
+        ++directFailed;
+        UploadJob again;
+        again.file = j.file;
+        retry.push_back(std::move(again));
+      }
+      // The object store refuses everything (e.g. a bad bucket setup): stop
+      // trying it for the rest of this upload.
+      if (directFailed && directFailed == jobs.size())
+        direct = 0;
+    } else {
+      for (const auto &j : jobs) {
+        if (!j.ok) {
+          if (j.status == 403 && forbidden)
+            *forbidden = true;
+          return j.error.empty() ? "cancelled" : j.error;
+        }
+        ++transferred;
+        transferredBytes += j.file->size;
+      }
+    }
+    if (retry.empty())
+      return {};
+    RunAll(retry);
+    for (const auto &j : retry) {
+      if (!j.ok) {
+        if (j.status == 403 && forbidden)
+          *forbidden = true;
+        return j.error.empty() ? "cancelled" : j.error;
+      }
+      ++transferred;
+      transferredBytes += j.file->size;
+    }
+    return {};
+  }
+
+  // Uploads every hash of `hashes` (each must be in `byHash`).
+  std::string Upload(const std::vector<std::string> &hashes,
+                     const std::map<std::string, const SyncFile *> &byHash) {
+    std::vector<const SyncFile *> files;
+    status.doneFiles = 0;
+    status.doneBytes = 0;
+    status.totalFiles = 0;
+    status.totalBytes = 0;
+    for (const auto &h : hashes) {
+      auto it = byHash.find(h);
+      if (it == byHash.end())
+        return "server asked for a file this project does not have";
+      files.push_back(it->second);
+      ++status.totalFiles;
+      status.totalBytes += it->second->size;
+    }
+    for (std::size_t i = 0; i < files.size(); i += kUploadBatch) {
+      if (Cancelled(cancel))
+        return "cancelled";
+      std::vector<const SyncFile *> batch(
+          files.begin() + i, files.begin() + std::min(files.size(), i + kUploadBatch));
+      if (std::string why = Batch(batch); !why.empty())
+        return why;
+    }
+    return {};
+  }
+};
 } // namespace
 
 SyncResult PublishProject(const std::string &wsUrl, const std::string &token,
@@ -610,47 +914,13 @@ SyncResult PublishProject(const std::string &wsUrl, const std::string &token,
   for (int round = 0; round < 2; ++round) {
     SyncStatus s;
     s.phase = "Uploading";
-    s.totalFiles = missing.size();
-    for (const auto &h : missing)
-      if (auto it = byHash.find(h); it != byHash.end())
-        s.totalBytes += it->second->size;
-    for (const auto &h : missing) {
-      if (Cancelled(cancel)) {
-        res.error = "cancelled";
-        return res;
-      }
-      auto it = byHash.find(h);
-      if (it == byHash.end()) {
-        res.error = "server asked for a file this project does not have";
-        return res;
-      }
-      const SyncFile &f = *it->second;
-      if (progress) {
-        s.file = f.path;
-        progress(s);
-      }
-      std::string bytes;
-      if (!ReadFileBytes(dir / PathFromUtf8(f.path), bytes)) {
-        res.error = "cannot read " + f.path;
-        return res;
-      }
-      if (Sha256Hex(bytes.data(), bytes.size()) != f.hash) {
-        res.error = f.path + " changed while uploading; try again";
-        return res;
-      }
-      const std::string url = http.base + "/files/blob/" + f.hash;
-      auto a = http.Args(url, 3600);
-      a->extraHeaders["Content-Type"] = "application/octet-stream";
-      const auto r = http.client.request(url, "PUT", bytes, a);
-      if (!r || (r->statusCode != 200 && r->statusCode != 201)) {
-        res.error = f.path + ": " + Describe(r);
-        return res;
-      }
-      ++res.transferred;
-      res.transferredBytes += f.size;
-      ++s.doneFiles;
-      s.doneBytes += f.size;
+    BlobUploader up{http, dir, progress, cancel, s};
+    if (std::string why = up.Upload(missing, byHash); !why.empty()) {
+      res.error = why;
+      return res;
     }
+    res.transferred += up.transferred;
+    res.transferredBytes += up.transferredBytes;
 
     if (progress) {
       SyncStatus fin;
@@ -1005,29 +1275,13 @@ std::string PushProjectChanges(const std::string &wsUrl, const std::string &toke
     patch["del"].push_back(d);
 
   auto uploadMissing = [&](const std::vector<std::string> &missing) -> std::string {
-    for (const auto &h : missing) {
-      if (Cancelled(cancel))
-        return "cancelled";
-      auto it = byHash.find(h);
-      if (it == byHash.end())
-        return "server asked for a file this change does not have";
-      const SyncFile &f = *it->second;
-      std::string bytes;
-      if (!ReadFileBytes(dir / PathFromUtf8(f.path), bytes))
-        return "cannot read " + f.path;
-      if (Sha256Hex(bytes.data(), bytes.size()) != f.hash)
-        return f.path + " changed while uploading";
-      const std::string url = http.base + "/files/blob/" + f.hash;
-      auto a = http.Args(url, 3600);
-      a->extraHeaders["Content-Type"] = "application/octet-stream";
-      const auto r = http.client.request(url, "PUT", bytes, a);
-      if (!r || (r->statusCode != 200 && r->statusCode != 201)) {
-        if (r && r->statusCode == 403 && forbidden)
-          *forbidden = true;
-        return f.path + ": " + Describe(r);
-      }
-    }
-    return {};
+    if (missing.empty())
+      return {};
+    SyncStatus st;
+    st.phase = "Uploading";
+    const SyncProgressFn none;
+    BlobUploader up{http, dir, none, cancel, st, forbidden};
+    return up.Upload(missing, byHash);
   };
 
   std::vector<std::string> missing;

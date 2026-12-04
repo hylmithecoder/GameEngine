@@ -19,7 +19,7 @@ use std::sync::Arc;
 use tokio::net::TcpListener;
 
 pub use config::Config;
-pub use files::RemoteBlobs;
+pub use files::{DirectUpload, RemoteBlobs};
 pub use server::AppState;
 
 /// Builds extra routes merged into the server's router; it receives the

@@ -302,6 +302,14 @@ pub fn router(app: Arc<AppState>) -> Router {
             "/files/missing",
             post(files_missing).layer(DefaultBodyLimit::max(MAX_MANIFEST_BYTES)),
         )
+        .route(
+            "/files/upload-urls",
+            post(upload_urls).layer(DefaultBodyLimit::max(MAX_MANIFEST_BYTES)),
+        )
+        .route(
+            "/files/confirm",
+            post(confirm_uploads).layer(DefaultBodyLimit::max(MAX_MANIFEST_BYTES)),
+        )
         .route("/files/blob/{hash}", get(get_blob).put(put_blob))
         .route(
             "/lan/announce",
@@ -750,6 +758,167 @@ async fn files_missing(
         }
     }
     Json(json!({"missing": store.missing(&hashes)})).into_response()
+}
+
+/// Most blobs per `/files/upload-urls` or `/files/confirm` request.
+const MAX_DIRECT_BATCH: usize = 1000;
+/// Confirmations checked at once against the object store.
+const CONFIRM_PARALLEL: usize = 16;
+
+/// `{files:[{hash,size}]}` → (hash, size) pairs, validated.
+#[allow(clippy::result_large_err)]
+fn hash_sizes(body: &Value) -> Result<Vec<(String, u64)>, Response> {
+    let Some(list) = body.get("files").and_then(Value::as_array) else {
+        return Err(http_error(
+            StatusCode::BAD_REQUEST,
+            "expected {files:[{hash,size}]}",
+        ));
+    };
+    if list.len() > MAX_DIRECT_BATCH {
+        return Err(http_error(StatusCode::BAD_REQUEST, "too many files"));
+    }
+    let mut out = Vec::with_capacity(list.len());
+    for f in list {
+        let hash = f.get("hash").and_then(Value::as_str).unwrap_or("");
+        let Some(size) = f.get("size").and_then(Value::as_u64) else {
+            return Err(http_error(StatusCode::BAD_REQUEST, "bad size"));
+        };
+        if !files::valid_hash(hash) {
+            return Err(http_error(StatusCode::BAD_REQUEST, "bad hash"));
+        }
+        out.push((hash.to_string(), size));
+    }
+    Ok(out)
+}
+
+/// Presigned PUT URLs so the editor uploads straight into the object store
+/// (R2) instead of through this server. `{direct:false}` when there is no
+/// object store (LAN / disk server): use PUT /files/blob. Blobs already
+/// stored are left out of `uploads`.
+async fn upload_urls(
+    State(app): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if let Err(r) = check_token(&app, &headers) {
+        return r;
+    }
+    if let Err(r) = uploads_allowed(&app) {
+        return r;
+    }
+    let store = match file_store(&app) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let list = match hash_sizes(&body) {
+        Ok(l) => l,
+        Err(r) => return r,
+    };
+    let Some(remote) = store.remote() else {
+        return Json(json!({"direct": false})).into_response();
+    };
+    let max = app.cfg.max_blob_bytes;
+    let mut wanted = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut total: u64 = 0;
+    for (hash, size) in list {
+        if store.has_blob(&hash) || !seen.insert(hash.clone()) {
+            continue;
+        }
+        if size > max {
+            return http_error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                &format!("file too large (max {max} bytes)"),
+            );
+        }
+        total = total.saturating_add(size);
+        wanted.push((hash, size));
+    }
+    if store.used_bytes().saturating_add(total) > app.cfg.max_storage_bytes {
+        return http_error(StatusCode::INSUFFICIENT_STORAGE, "server storage is full");
+    }
+    let mut uploads = Vec::with_capacity(wanted.len());
+    for (hash, size) in wanted {
+        match remote.presign_put(&hash, size).await {
+            Ok(Some(d)) => {
+                let headers: serde_json::Map<String, Value> = d
+                    .headers
+                    .into_iter()
+                    .map(|(k, v)| (k, Value::String(v)))
+                    .collect();
+                uploads.push(json!({"hash": hash, "url": d.url, "headers": headers}));
+            }
+            Ok(None) => return Json(json!({"direct": false})).into_response(),
+            Err(e) => {
+                tracing::warn!(%hash, error = %e, "presign failed");
+                return storage_error();
+            }
+        }
+    }
+    Json(json!({"direct": true, "uploads": uploads})).into_response()
+}
+
+/// After direct uploads: the object store is asked for each blob (size +
+/// SHA-256); only verified ones count as stored. `{confirmed, failed}`.
+async fn confirm_uploads(
+    State(app): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if let Err(r) = check_token(&app, &headers) {
+        return r;
+    }
+    if let Err(r) = uploads_allowed(&app) {
+        return r;
+    }
+    let store = match file_store(&app) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let list = match hash_sizes(&body) {
+        Ok(l) => l,
+        Err(r) => return r,
+    };
+    let Some(remote) = store.remote() else {
+        return http_error(
+            StatusCode::BAD_REQUEST,
+            "this server takes uploads at PUT /files/blob",
+        );
+    };
+    let results: Vec<(String, Result<bool, String>)> =
+        futures_util::stream::iter(list.into_iter().map(|(hash, size)| {
+            let remote = remote.clone();
+            let known = store.has_blob(&hash);
+            async move {
+                let r = if known {
+                    Ok(true)
+                } else {
+                    remote.confirm_put(&hash, size).await
+                };
+                (hash, r)
+            }
+        }))
+        .buffer_unordered(CONFIRM_PARALLEL)
+        .collect()
+        .await;
+    let mut confirmed = Vec::new();
+    let mut failed = Vec::new();
+    let mut store_error = false;
+    for (hash, r) in results {
+        match r {
+            Ok(true) => confirmed.push(hash),
+            Ok(false) => failed.push(hash),
+            Err(e) => {
+                tracing::warn!(%hash, error = %e, "confirm failed");
+                store_error = true;
+                failed.push(hash);
+            }
+        }
+    }
+    if store_error && confirmed.is_empty() {
+        return storage_error();
+    }
+    Json(json!({"confirmed": confirmed, "failed": failed})).into_response()
 }
 
 async fn get_blob(

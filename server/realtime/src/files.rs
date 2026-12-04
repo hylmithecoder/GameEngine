@@ -8,6 +8,12 @@
 //!   publisher: POST /files/missing {hashes}   → {missing}
 //!              PUT  /files/blob/<hash>        (only the missing ones)
 //!              PUT  /rooms/<room>/files       {files:[{path,hash,size}], by}
+//!   direct:    POST /files/upload-urls {files:[{hash,size}]} → presigned PUT
+//!              URLs into the object store (cloud server only); the editor
+//!              uploads there itself, then POST /files/confirm {files} so the
+//!              server checks size + SHA-256 before counting the blob as stored.
+//!              Servers without an object store answer {direct:false} and the
+//!              editor falls back to PUT /files/blob.
 //!   joiner:    GET  /rooms/<room>/files       → manifest
 //!              GET  /files/blob/<hash>        (only what it does not have)
 //!   editor:    PATCH /rooms/<room>/files      {set:[{path,hash,size}], del:[path], by}
@@ -62,6 +68,29 @@ pub trait RemoteBlobs: Send + Sync {
     /// Deletes blobs not in `keep` that are older than `grace`. Called from a
     /// blocking thread (housekeeping), so it may block. Returns how many.
     fn gc(&self, keep: &HashSet<String>, grace: Duration) -> usize;
+    /// A URL the editor can PUT `len` bytes of blob `hash` to directly (the
+    /// upload skips this server). Ok(None) = not supported (the default).
+    fn presign_put<'a>(
+        &'a self,
+        _hash: &'a str,
+        _len: u64,
+    ) -> BoxFuture<'a, Result<Option<DirectUpload>, String>> {
+        Box::pin(async { Ok(None) })
+    }
+    /// After a direct upload: Ok(true) when the object exists with `len`
+    /// bytes and SHA-256 `hash` (it is then counted as stored); Ok(false) when
+    /// it is missing or wrong (a wrong one is deleted).
+    fn confirm_put<'a>(&'a self, _hash: &'a str, _len: u64) -> BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async { Ok(false) })
+    }
+}
+
+/// Presigned upload for one blob: PUT the bytes to `url` with `headers`.
+#[derive(Debug, Clone, Serialize)]
+pub struct DirectUpload {
+    pub url: String,
+    /// Signed headers the request must carry (without Host / Content-Length).
+    pub headers: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

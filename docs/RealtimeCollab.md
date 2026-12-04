@@ -198,6 +198,16 @@ di-cache), dibandingkan dengan manifest server dan base file per server
   `.ilmeee/collab-trash/` (tidak hilang);
 - file diubah di **dua** sisi → dua-duanya disimpan: versi server memakai path
   aslinya, versimu jadi `<nama>.conflict-<nama-kamu>-<waktu>.<ext>` (ikut ter-sync).
+
+**Cara file di-upload.** Hub (*Go online* / *Share files*) dan file live editor
+memakai jalur yang sama: 6 file sekaligus (satu koneksi per thread). Di server
+online (ilmeee-cloud + R2) server hanya membagikan **presigned URL**
+(`POST /files/upload-urls`, per 200 file) dan byte-nya langsung masuk ke R2,
+tidak lewat VPS; URL ditandatangani untuk ukuran + SHA-256 yang tepat, lalu
+`POST /files/confirm` membuat server mengecek isinya sebelum blob dianggap ada.
+Kalau R2 menolak upload langsung (salah setting bucket) atau konfirmasi gagal,
+file itu dikirim ulang lewat `PUT /files/blob`. Server LAN / lama tidak punya
+object store → langsung `PUT /files/blob`, tetap paralel.
 - Source code disinkron **per save** (seluruh file), bukan per ketikan.
 
 Base file per server membuat offline → online (atau LAN → online) aman: yang
@@ -348,6 +358,8 @@ Envelope sama dengan IPC engine (`include/core_engine/net/Message.hpp`):
 | S→C | `notice` | `{level, message}` |
 | HTTP | `GET /rooms` + `Authorization: Bearer <token>` | `{rooms:[{name, peers:[{name,color}], objects, seq, updated_unix, project_id, files:{count,bytes,updated_unix}\|null}], file_uploads, file_store}` (terbaru dulu; 401 bila token salah) |
 | HTTP | `POST /files/missing` | `{hashes:[sha256…]}` → `{missing:[…]}` |
+| HTTP | `POST /files/upload-urls` | `{files:[{hash,size}]}` (maks. 1000) → `{direct:true, uploads:[{hash,url,headers}]}` = presigned PUT langsung ke object store (R2), blob yang sudah ada tidak dicantumkan; `{direct:false}` bila server tanpa object store (LAN/disk) → pakai `PUT /files/blob`. 413/507 dicek sebelum menandatangani |
+| HTTP | `POST /files/confirm` | `{files:[{hash,size}]}` setelah upload langsung → `{confirmed[], failed[]}`; server cek ukuran + SHA-256 di object store, yang salah dihapus. Editor meng-upload ulang yang `failed` lewat `PUT /files/blob` |
 | HTTP | `PUT /files/blob/<sha256>` | isi file mentah; 201 disimpan, 200 sudah ada, 400 isi ≠ hash, 413 terlalu besar, 507 penyimpanan penuh |
 | HTTP | `GET /files/blob/<sha256>` | isi file (404 bila tidak ada) |
 | HTTP | `PUT /rooms/<room>/files` | `{by, files:[{path,hash,size}]}` → `{ok,count,bytes,updated_unix}`; 409 `{missing}` bila blob belum di-upload; 400 path tidak aman (`..`, absolut, `\`, `:`) |
