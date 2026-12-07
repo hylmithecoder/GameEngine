@@ -10,7 +10,7 @@ layout(location = 3) in vec4 vLightColorType; // xyz = color, w = type (special 
 layout(location = 4) in vec4 vLightDir;       // xyz = spotlight forward vector, w = unused
 layout(location = 5) in vec4 vLightParams;    // x = range, y = spotAngleRad, z = gamma, w = spotCosOuter
 layout(location = 6) in vec2 vUV;
-layout(location = 7) in vec4 vMaterial;       // xyz = diffuse tint, w = 0 untextured / 1 textured / 2 textured unlit
+layout(location = 7) in vec4 vMaterial;       // xyz = diffuse tint, w = 0 untextured / 1 textured / 2 textured unlit / 4..5 text / 6 sprite
 
 layout(set = 0, binding = 0) uniform sampler2D albedoTex;
 
@@ -40,6 +40,13 @@ float ToonStep(float x, float bands, float softness) {
 layout(location = 0) out vec4 outColor;
 
 void main() {
+    // Sprite: unlit image with its own transparency.
+    if (vMaterial.w > 5.5) {
+        vec4 texel = texture(albedoTex, vUV);
+        if (texel.a < 0.004) discard;
+        outColor = vec4(texel.rgb * vMaterial.rgb, texel.a);
+        return;
+    }
     // Font-atlas glyph coverage. Unlike Canvas text this is a depth-tested,
     // transformed world surface. Empty texels must not occlude the world.
     if (vMaterial.w > 3.5) {

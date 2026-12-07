@@ -285,6 +285,10 @@ bool VulkanBase::CreateLogicalDevice() {
   }
 
   VkPhysicalDeviceFeatures deviceFeatures{};
+  VkPhysicalDeviceFeatures supported{};
+  vkGetPhysicalDeviceFeatures(ctx.physicalDevice, &supported);
+  deviceFeatures.fillModeNonSolid = supported.fillModeNonSolid;
+  ctx.fillModeNonSolid = supported.fillModeNonSolid == VK_TRUE;
   std::vector<const char *> deviceExtensions = {
       VK_KHR_SWAPCHAIN_EXTENSION_NAME};
 #ifdef __APPLE__

@@ -71,14 +71,24 @@ inline std::string ReadProjectId(const std::filesystem::path &project) {
   return ValidProjectId(id) ? id : std::string();
 }
 
-// The project's id; gives it one first when it has none. Other keys of
-// project.json are kept. Written to a temp file + rename (a full disk must
-// not leave a truncated project.json). "" only when nothing can be written.
-inline std::string EnsureProjectId(const std::filesystem::path &project) {
-  if (project.empty())
-    return {};
-  if (std::string id = ReadProjectId(project); !id.empty())
-    return id;
+// 2D or 3D project: `dimension` ("2d" / "3d") in the same file, picked in the
+// Hub's New Project dialog. Projects from before it existed are 3D.
+inline bool ReadProjectIs2D(const std::filesystem::path &project) {
+  std::ifstream in(ProjectMetaPath(project), std::ios::binary);
+  if (!in)
+    return false;
+  const auto j = nlohmann::json::parse(in, nullptr, false);
+  if (!j.is_object())
+    return false;
+  const auto it = j.find("dimension");
+  return it != j.end() && it->is_string() && it->get<std::string>() == "2d";
+}
+
+namespace detail {
+// Set one key of project.json, keeping the others. Written to a temp file +
+// rename (a full disk must not leave a truncated project.json).
+inline bool SetProjectMeta(const std::filesystem::path &project,
+                           const char *key, const std::string &value) {
   const std::filesystem::path file = ProjectMetaPath(project);
   nlohmann::json j = nlohmann::json::object();
   if (std::ifstream in(file, std::ios::binary); in) {
@@ -86,8 +96,7 @@ inline std::string EnsureProjectId(const std::filesystem::path &project) {
     if (old.is_object())
       j = std::move(old);
   }
-  std::string id = NewProjectId();
-  j["projectId"] = id;
+  j[key] = value;
   std::error_code ec;
   std::filesystem::create_directories(file.parent_path(), ec);
   std::filesystem::path tmp = file;
@@ -95,17 +104,35 @@ inline std::string EnsureProjectId(const std::filesystem::path &project) {
   {
     std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
     out << j.dump(2);
+    out.flush();
     if (!out) {
       std::filesystem::remove(tmp, ec);
-      return {};
+      return false;
     }
   }
   std::filesystem::rename(tmp, file, ec);
   if (ec) {
     std::filesystem::remove(tmp, ec);
-    return {};
+    return false;
   }
-  return id;
+  return true;
+}
+} // namespace detail
+
+inline bool WriteProjectIs2D(const std::filesystem::path &project, bool is2D) {
+  return !project.empty() &&
+         detail::SetProjectMeta(project, "dimension", is2D ? "2d" : "3d");
+}
+
+// The project's id; gives it one first when it has none. Other keys of
+// project.json are kept. "" only when nothing can be written.
+inline std::string EnsureProjectId(const std::filesystem::path &project) {
+  if (project.empty())
+    return {};
+  if (std::string id = ReadProjectId(project); !id.empty())
+    return id;
+  const std::string id = NewProjectId();
+  return detail::SetProjectMeta(project, "projectId", id) ? id : std::string();
 }
 
 } // namespace ilmeee

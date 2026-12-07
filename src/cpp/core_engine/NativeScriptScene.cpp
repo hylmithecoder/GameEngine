@@ -680,7 +680,7 @@ script::HostApi ScriptSceneHost(NativeScriptSceneContext &context) {
       auto &renderer = *context->renderer;
       const auto index = static_cast<size_t>(mesh - renderer.meshes3d.data());
       glm::vec3 lo(-0.5f), hi(0.5f);
-      renderer.GetMesh3DLocalBounds(index, lo, hi);
+      renderer.GetMesh3DColliderBounds(index, lo, hi);
       FitColliderToBounds(mesh->collider, lo, hi);
       return true;
     }

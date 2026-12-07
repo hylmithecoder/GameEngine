@@ -46,6 +46,7 @@ struct ImFont;
 #define HICON_KEY          "\xEE\x88\x9D"
 #define HICON_TERMINAL     "\xEE\x88\x9E"
 #define HICON_BOX          "\xEE\x88\x9F"
+#define HICON_IMAGE        "\xEE\x88\xA0"
 
 namespace hub {
 

@@ -51,7 +51,8 @@ void MainWindow::StartEditorSession() {
                                   ? std::string("standalone")
                                   : projectHandler.projectPath;
   editorSessionHistory.Start(project, CaptureEditorSnapshot());
-  viewportDragHistoryActive = false;
+  objectDrag = {};
+  clickSelectMesh = -1;
   viewportCameraHistoryActive = false;
   ::Log("Editor session history: " +
             editorSessionHistory.FilePath().string(),
@@ -155,6 +156,7 @@ void MainWindow::OnInit() {
                                        : Ilmeee::EditorTheme::Variant::Light);
 
   sceneRenderer = new SceneRenderer(800, 600);
+  sceneRenderer->AllowWireframe(ctx.fillModeNonSolid);
   sceneRenderer->SetVulkanContext(ctx.device, ctx.physicalDevice,
                                   ctx.graphicsQueue, ctx.commandPool,
                                   ctx.descriptorPool);

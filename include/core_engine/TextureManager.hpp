@@ -15,6 +15,8 @@ public:
                         VkDescriptorPool descriptorPool, VkSampler sampler);
 
   VkDescriptorSet GetTextureDescriptor(const std::string &path);
+  // Pixel size of a texture GetTextureDescriptor has loaded.
+  bool GetTextureSize(const std::string &path, int &width, int &height) const;
   void ClearTextures();
 
   // Directory for the generated KTX2 texture cache. Defaults to
@@ -48,6 +50,7 @@ private:
     VkDeviceMemory memory = VK_NULL_HANDLE;
     VkImageView view = VK_NULL_HANDLE;
     VkDescriptorSet descriptorSet = VK_NULL_HANDLE;
+    int width = 0, height = 0;
   };
 
   std::unordered_map<std::string, TextureResource> textureCache;

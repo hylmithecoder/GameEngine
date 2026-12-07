@@ -814,6 +814,22 @@ int main() {
     CHECK(a.entities[0].dialog.box == 40);
     CHECK(ExternalReferences(a).size() == 2);
   }
+  // Sprites and the first scene of a 2D project.
+  {
+    IlmeeeScene s = DefaultScene2D();
+    CHECK(s.entities.size() == 2);
+    s.entities[1].surfaceTextures.push_back({0, "assets/textures/hero.png"});
+    IlmeeeScene in;
+    CHECK(LoadSceneFromBytes(SaveSceneToBytes(s), in));
+    CHECK(in.entities.size() == 2);
+    CHECK(in.entities[0].kind == PrimitiveKind::Camera &&
+          in.entities[0].camProjection == 1 &&
+          in.entities[0].camOrthoSize == 5.4f && in.entities[0].position.z == 10.0f);
+    CHECK(in.entities[1].kind == PrimitiveKind::Sprite &&
+          in.entities[1].surfaceTextures.size() == 1 &&
+          in.entities[1].surfaceTextures[0].texturePath ==
+              "assets/textures/hero.png");
+  }
   fs::remove_all(dir);
   std::printf("%d/%d checks passed\n", g_checks - g_failures, g_checks);
   return g_failures == 0 ? 0 : 1;

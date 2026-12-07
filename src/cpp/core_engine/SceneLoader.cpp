@@ -164,6 +164,9 @@ int LoadSceneEntity(SceneRenderer &renderer, const SceneEntity &e,
   case PrimitiveKind::Screen:
     ok = renderer.LoadScreen(e.name);
     break;
+  case PrimitiveKind::Sprite:
+    ok = renderer.LoadSprite(e.name);
+    break;
   case PrimitiveKind::WorldText:
     ok = renderer.LoadWorldText(e.name, e.worldText);
     break;
@@ -282,6 +285,8 @@ SceneEntity CaptureSceneEntity(const SceneRenderer &renderer, size_t i,
         e.kind = PrimitiveKind::Plane;
       else if (path.find("screen") != std::string::npos)
         e.kind = PrimitiveKind::Screen;
+      else if (path.find("sprite") != std::string::npos)
+        e.kind = PrimitiveKind::Sprite;
       else
         e.kind = PrimitiveKind::Cube;
     } else if (path.empty()) {

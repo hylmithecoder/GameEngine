@@ -13,7 +13,7 @@ layout(set = 1, binding = 0) uniform Scene {
     mat4 viewProj;
     vec4 lightPosOrDir;
     vec4 lightColorType;
-    vec4 lightDir;
+    vec4 lightDir;   // w = outline distance of an orthographic view, 0 = perspective
     vec4 lightParams;
     vec4 cameraPos;
     vec4 npr;
@@ -36,7 +36,9 @@ void main() {
     float len = length(normal);
     normal = len > 1e-6 ? normal / len : vec3(0.0);
     // Scale by distance so the line keeps the same on-screen width.
-    float dist = length(scene.cameraPos.xyz - world.xyz);
+    float dist = scene.lightDir.w > 0.0
+                     ? scene.lightDir.w
+                     : length(scene.cameraPos.xyz - world.xyz);
     world.xyz += normal * scene.nprOutline.w * 0.001 * dist;
     vNormalWorld = normal;
     vPosWorld = world.xyz;

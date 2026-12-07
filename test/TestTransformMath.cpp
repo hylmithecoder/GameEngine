@@ -3,6 +3,7 @@
 //
 //   cmake --build build --target TestTransformMath && ./build/bin/TestTransformMath
 
+#include "../include/core_engine/EditorCamera.hpp"
 #include "../include/core_engine/TransformMath.hpp"
 #include <cstdio>
 #include <random>
@@ -90,6 +91,88 @@ int main() {
     glm::vec3 p, r, s;
     DecomposeTRS(M, p, r, s);
     CHECK(Near(M, ComposeTRS(p, r, s)));
+  }
+
+  // 6. Scene view camera: 2D <-> 3D, rays, pan, zoom.
+  {
+    const auto close = [](const glm::vec3 &a, const glm::vec3 &b,
+                          float eps = 2e-3f) {
+      return glm::all(glm::lessThan(glm::abs(a - b), glm::vec3(eps)));
+    };
+    const float W = 1600.0f, H = 900.0f;
+    // World point -> panel pixel through the matrices the renderer uses.
+    const auto pixel = [&](const EditorCamera &c, const glm::vec3 &p) {
+      const glm::vec4 q = c.Proj(W / H) * c.View() * glm::vec4(p, 1.0f);
+      return glm::vec3((q.x / q.w * 0.5f + 0.5f) * W,
+                       (0.5f - q.y / q.w * 0.5f) * H, q.z / q.w);
+    };
+    EditorCamera cam;
+    cam.position = {3.0f, 8.0f, 12.0f};
+    cam.yaw = -110.0f;
+    cam.pitch = -35.0f;
+    const EditorCamera before = cam;
+
+    for (ViewPlane plane : {ViewPlane::Front, ViewPlane::Top, ViewPlane::Side}) {
+      cam = before;
+      cam.Enter2D(plane, {0, 1, 0});
+      CHECK(cam.ortho && close(cam.Forward(), -ViewPlaneNormal(plane)));
+      CHECK(std::fabs(cam.position.y) < 1e-3f); // looked-at ground point
+      const glm::vec3 c = pixel(cam, cam.position);
+      CHECK(std::fabs(c.x - W / 2) < 0.1f && std::fabs(c.y - H / 2) < 0.1f);
+      // Everything near the plane is inside Vulkan's 0..1 depth range.
+      for (float d : {-900.0f, -1.0f, 1.0f, 900.0f}) {
+        const float z = pixel(cam, cam.position + cam.Forward() * d).z;
+        CHECK(z > 0.0f && z < 1.0f);
+      }
+      // A flat object turned to the plane faces the viewer, upright.
+      const glm::mat4 R = ComposeTRS({0, 0, 0}, ViewPlaneFacing(plane), {1, 1, 1});
+      CHECK(close(glm::vec3(R[2]), ViewPlaneNormal(plane)));
+      CHECK(close(glm::vec3(R[1]), cam.Up()));
+      // And back to the exact 3D view we came from.
+      cam.Enter3D();
+      CHECK(!cam.ortho && close(cam.position, before.position));
+      CHECK(cam.yaw == before.yaw && cam.pitch == before.pitch);
+    }
+
+    // Rays pass through the pixel they were made from, in both views.
+    for (int mode = 0; mode < 2; ++mode) {
+      cam = before;
+      if (mode)
+        cam.Enter2D(ViewPlane::Top, {0, 1, 0});
+      glm::vec3 o, d;
+      cam.Ray(321.0f, 654.0f, W, H, o, d);
+      const glm::vec3 p = pixel(cam, o + d * (mode ? 1000.0f : 10.0f));
+      CHECK(std::fabs(p.x - 321.0f) < 0.2f && std::fabs(p.y - 654.0f) < 0.2f);
+    }
+
+    // Panning carries the content with the mouse; zoom holds the cursor.
+    cam = before;
+    cam.Enter2D(ViewPlane::Front, {0, 1, 0});
+    const glm::vec3 mark = cam.position + glm::vec3(1.0f, 0.5f, 0.0f);
+    glm::vec3 a = pixel(cam, mark);
+    cam.Pan(40.0f, -25.0f, H);
+    glm::vec3 b = pixel(cam, mark);
+    CHECK(std::fabs(b.x - a.x - 40.0f) < 0.1f);
+    CHECK(std::fabs(b.y - a.y + 25.0f) < 0.1f);
+    cam.ZoomAt(3.0f, b.x, b.y, W, H);
+    const glm::vec3 z = pixel(cam, mark);
+    CHECK(std::fabs(z.x - b.x) < 0.2f && std::fabs(z.y - b.y) < 0.2f);
+
+    // Framing fits the box in both views.
+    for (int mode = 0; mode < 2; ++mode) {
+      cam = before;
+      if (mode)
+        cam.Enter2D(ViewPlane::Top, {0, 1, 0});
+      const glm::vec3 lo(-20, 0, 5), hi(30, 4, 15);
+      cam.Frame(lo, hi, W / H);
+      bool inside = true;
+      for (int k = 0; k < 8; ++k) {
+        const glm::vec3 p = pixel(cam, {k & 1 ? hi.x : lo.x, k & 2 ? hi.y : lo.y,
+                                        k & 4 ? hi.z : lo.z});
+        inside &= p.x >= 0 && p.x <= W && p.y >= 0 && p.y <= H;
+      }
+      CHECK(inside);
+    }
   }
 
   std::printf("%d/%d checks passed\n", g_checks - g_failures, g_checks);

@@ -100,6 +100,17 @@ VkDescriptorSet TextureManager::GetTextureDescriptor(const std::string &path) {
   }
 }
 
+bool TextureManager::GetTextureSize(const std::string &path, int &width,
+                                    int &height) const {
+  const auto it = textureCache.find(path);
+  if (it == textureCache.end() || it->second.width <= 0 ||
+      it->second.height <= 0)
+    return false;
+  width = it->second.width;
+  height = it->second.height;
+  return true;
+}
+
 void TextureManager::ClearTextures() {
   if (device == VK_NULL_HANDLE)
     return;
@@ -192,6 +203,8 @@ TextureManager::LoadTextureVulkan(const std::string &path) {
 
   // 2. Create Image
   TextureResource res;
+  res.width = texWidth;
+  res.height = texHeight;
   VkImageCreateInfo imageInfo{};
   imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
   imageInfo.imageType = VK_IMAGE_TYPE_2D;
@@ -540,6 +553,8 @@ TextureManager::LoadTextureFromKTX(const std::string &ktxPath) {
   ktxTexture_Destroy(kt); // data already copied into the staging buffer
 
   TextureResource res;
+  res.width = (int)width;
+  res.height = (int)height;
   VkImageCreateInfo ici{};
   ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
   ici.imageType = VK_IMAGE_TYPE_2D;

@@ -111,23 +111,25 @@ json ToolList() {
        {{"name", "create_object"},
         {"description",
          "Create a primitive, 3D model (.pmx/.fbx/.obj/.gltf/.glb), audio source, video "
-         "screen, light, camera, or 3D text in the stopped editor scene; "
+         "screen, light, camera, 3D text, or sprite (2D image) in the stopped editor scene; "
          "records Undo. For kind=\"model\", provide path (project-relative or "
          "external .pmx/.fbx/.obj/.gltf/.glb file; see list_assets). For "
          "kind=\"audio_source\" or \"screen\", path optionally assigns the "
-         "initial audio/video clip (local, external, or http(s):// stream URL)."},
+         "initial audio/video clip (local, external, or http(s):// stream URL). For "
+         "kind=\"sprite\", path is the image file; 100 pixels = 1 unit, and in a 2D "
+         "project z is the layer (higher = in front)."},
         {"inputSchema",
          ObjectSchema(
              {{"kind",
                {{"type", "string"},
                 {"enum", {"cube", "sphere", "plane", "light", "camera",
-                          "audio_source", "screen", "text_3d", "model"}}}},
+                          "audio_source", "screen", "text_3d", "sprite", "model"}}}},
               {"path",
                {{"type", "string"},
                 {"description",
                  "Model file path (.pmx/.fbx/.obj/.gltf/.glb) when kind=\"model\", or "
                  "optional media clip path / http(s):// URL for audio_source "
-                 "and screen."}}},
+                 "and screen, or image file for sprite."}}},
               {"name",
                {{"type", "string"},
                 {"description", "Optional display name for the spawned object."}}},

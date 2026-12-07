@@ -362,6 +362,9 @@ std::string SnapshotSignature(const EditorSessionHistory::Snapshot &snapshot) {
   AppendFloat(out, snapshot.renderer.camera3d.farPlane);
   AppendFloat(out, snapshot.renderer.camera3d.moveSpeed);
   AppendFloat(out, snapshot.renderer.camera3d.mouseSensitivity);
+  AppendBool(out, snapshot.renderer.camera3d.ortho);
+  out << static_cast<int>(snapshot.renderer.camera3d.plane) << ';';
+  AppendFloat(out, snapshot.renderer.camera3d.orthoSize);
   AppendVec3(out, snapshot.renderer.sunLight.direction);
   AppendVec3(out, snapshot.renderer.sunLight.color);
   AppendFloat(out, snapshot.renderer.sunLight.intensity);
@@ -636,6 +639,9 @@ void WriteSnapshot(std::ostream &out, std::size_t index,
   WriteFloat(out, 8, "far", renderer.camera3d.farPlane);
   WriteFloat(out, 8, "move_speed", renderer.camera3d.moveSpeed);
   WriteFloat(out, 8, "mouse_sensitivity", renderer.camera3d.mouseSensitivity);
+  WriteBool(out, 8, "view_2d", renderer.camera3d.ortho);
+  WriteInt(out, 8, "view_2d_plane", static_cast<int>(renderer.camera3d.plane));
+  WriteFloat(out, 8, "view_2d_size", renderer.camera3d.orthoSize);
 
   out << "      sun:\n";
   WriteVec3(out, 8, "direction", renderer.sunLight.direction);

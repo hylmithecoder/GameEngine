@@ -139,8 +139,19 @@ private:
   // per-surface texture binding. -1 = none yet.
   int selectedSurface = -1;
   EditorSessionHistory editorSessionHistory;
-  bool viewportDragHistoryActive = false;
   ilmeee::TransformGizmoState transformGizmo;
+  // Press-and-drag on an object in the Scene view.
+  ilmeee::ObjectDragState objectDrag;
+  // Pressing a child of the selected object drags the selection; released
+  // without dragging, it selects the child instead. -1 = nothing waiting.
+  int clickSelectMesh = -1, clickSelectSurface = -1;
+  void SelectMesh(size_t index, int surface);
+  // First free name: `base`, `base 1`, ... (selection is by name). `except`
+  // is the mesh that is getting the name.
+  std::string UniqueMeshName(const std::string &base, int except = -1) const;
+  // 2D / 3D project: work plane, default 2D plane and, with `resetView`, the
+  // Scene view the project opens in.
+  void ApplyProjectDimension(bool is2D, bool resetView);
   ilmeee::OrientationGizmoState orientationGizmo;
   bool viewportCameraHistoryActive = false;
   // Scene focus (Ctrl+Shift+F, Esc leaves): the mouse is captured and flies

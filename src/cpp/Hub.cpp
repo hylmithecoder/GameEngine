@@ -149,6 +149,7 @@ struct ProjectEntry {
   std::string lastOpened;    // ISO date, e.g. "2026-05-17"
   std::string lastScene;     // optional, last opened scene filename
   std::string projectId;     // .ilmeee/project.json "projectId" (see ProjectIdentity.hpp)
+  bool is2D = false;         // .ilmeee/project.json "dimension"
   bool mcpEnabled = false;   // Hub launch preference, stored in hub.json
 };
 
@@ -353,6 +354,7 @@ void ReadProjectMetadata(ProjectEntry &entry) {
       entry.lastScene = j["lastScene"].get<std::string>();
     if (j.contains("projectId") && j["projectId"].is_string())
       entry.projectId = j["projectId"].get<std::string>();
+    entry.is2D = j.contains("dimension") && j["dimension"] == "2d";
   } catch (...) {
     // Bad JSON shouldn't kill Hub startup.
   }
@@ -559,6 +561,11 @@ public:
                      : page == "settings" ? Section::Settings
                      : page == "templates" ? Section::Templates
                                            : Section::Projects;
+    if (page == "new" || page == "new2d") {
+      showNewProjectDialog = true;
+      newProj2D = page == "new2d";
+      std::snprintf(newProjLocation, sizeof(newProjLocation), "/tmp");
+    }
     logStore.Push("Editor:4242", "[INFO] Initializing Application Manager...");
     logStore.Push("Editor:4242", "[WARNING] [VulkanCheck]   GPU: Intel");
     logStore.Push("Editor:4242",
@@ -1200,6 +1207,7 @@ private:
   char newProjName[128] = "";
   char newProjLocation[512] = "";
   std::string newProjError;
+  bool newProj2D = false;
 
   // Online workspaces (realtime collab rooms on the server).
   bool onlineLoaded = false;
@@ -1616,6 +1624,8 @@ private:
     ImGui::SameLine(0, 10);
     Chip(("v" + (p.engineVersion.empty() ? std::string("0.1") : p.engineVersion)).c_str(),
          Pal::Muted());
+    ImGui::SameLine(0, 6);
+    Chip(p.is2D ? HICON_IMAGE " 2D" : HICON_BOX " 3D", Pal::AccentText());
     if (running) {
       ImGui::SameLine(0, 6);
       Chip(HICON_PLAY " RUNNING", Pal::Success());
@@ -2703,8 +2713,8 @@ private:
 
   void DrawTemplatesPlaceholder() {
     EmptyState(HICON_TEMPLATE, "Templates are coming",
-               "Project templates (2D visual novel, 3D, sandbox) will land here. For now, "
-               "New Project scaffolds an empty project structure.");
+               "Project templates (visual novel, sandbox) will land here. For now, "
+               "New Project starts an empty 2D or 3D project.");
   }
 
   void DrawLearnPlaceholder() {
@@ -2865,6 +2875,34 @@ private:
   }
 
   // ---------------- New-project dialog ----------------
+  // One choice of the 2D / 3D picker. True when clicked.
+  static bool ProjectTypeCard(const char *id, const char *icon, const char *title,
+                              const char *text, bool selected, ImVec2 size) {
+    const bool clicked = ImGui::InvisibleButton(id, size);
+    const bool hovered = ImGui::IsItemHovered() || ImGui::IsItemFocused();
+    const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(a, b,
+                      ImGui::GetColorU32(selected ? ImVec4(0.33f, 0.53f, 0.88f, 0.16f)
+                                         : hovered ? Pal::NeutralHover()
+                                                   : Pal::Neutral()),
+                      8.0f);
+    dl->AddRect(a, b, ImGui::GetColorU32(selected ? Pal::Accent() : Pal::CardBorder()),
+                8.0f, 0, selected ? 2.0f : 1.0f);
+    ImFont *font = ImGui::GetFont();
+    const float fs = ImGui::GetFontSize();
+    dl->AddText(font, fs * 1.6f, ImVec2(a.x + 14, a.y + 13),
+                ImGui::GetColorU32(selected ? Pal::AccentText() : Pal::Muted()), icon);
+    dl->AddText(font, fs * 1.15f, ImVec2(a.x + 14 + fs * 1.6f + 10, a.y + 16),
+                ImGui::GetColorU32(ImGuiCol_Text), title);
+    if (selected)
+      dl->AddText(ImVec2(b.x - 14 - ImGui::CalcTextSize(HICON_CHECK).x, a.y + 16),
+                  ImGui::GetColorU32(Pal::AccentText()), HICON_CHECK);
+    dl->AddText(font, fs, ImVec2(a.x + 14, a.y + 46), ImGui::GetColorU32(Pal::Muted()), text,
+                nullptr, size.x - 28);
+    return clicked;
+  }
+
   void DrawNewProjectDialog() {
     ImGui::OpenPopup("New Project");
     ImGui::SetNextWindowSize(ImVec2(520, 0), ImGuiCond_Appearing);
@@ -2874,6 +2912,23 @@ private:
       ImGui::SetNextItemWidth(-1);
       ImGui::InputTextWithHint("##npname", "My Awesome Game", newProjName,
                                IM_ARRAYSIZE(newProjName));
+      ImGui::TextDisabled("Type");
+      {
+        const ImVec2 card((ImGui::GetContentRegionAvail().x - 10) * 0.5f, 100);
+        if (ProjectTypeCard("##np2d", HICON_IMAGE, "2D",
+                            "Sprites, flat camera. Visual novels, platformers, "
+                            "puzzle games.",
+                            newProj2D, card))
+          newProj2D = true;
+        ImGui::SameLine(0, 10);
+        if (ProjectTypeCard("##np3d", HICON_BOX, "3D",
+                            "Models, lights, perspective camera. Worlds you "
+                            "walk around in.",
+                            !newProj2D, card))
+          newProj2D = false;
+        ImGui::TextDisabled("Both can use sprites and models; you can change this later in "
+                            "the editor.");
+      }
       ImGui::TextDisabled("Location");
       const float browseW = ImGui::CalcTextSize(HICON_FOLDER_OPEN "  Browse").x + 24;
       ImGui::SetNextItemWidth(-browseW - 8);
@@ -2917,6 +2972,9 @@ private:
                   "assets/scripts", "scenes", "config", ".ilmeee"}) {
               fs::create_directories(full / sub, ec);
             }
+            // A folder that already is a project keeps its own type.
+            if (!fs::exists(ilmeee::ProjectMetaPath(full), ec))
+              ilmeee::WriteProjectIs2D(full, newProj2D);
             AddOrUpdateProject(full.string(), name);
             showNewProjectDialog = false;
             ImGui::CloseCurrentPopup();

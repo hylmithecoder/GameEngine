@@ -482,6 +482,8 @@ std::string MeshKindName(const SceneRenderer &renderer, size_t i) {
     return "plane";
   if (path == "<primitive:screen>")
     return "screen";
+  if (path == "<primitive:sprite>")
+    return "sprite";
   if (path == "<primitive:text>")
     return "text_3d";
   return "mesh";
@@ -553,10 +555,15 @@ bool ComputeSpectatorPose(const SceneRenderer &r,
 
   outFov = job.fov;
   if (job.viewMode == "editor") {
-    outPos = r.camera3d.position;
+    outPos = r.camera3d.Eye();
     outFwd = r.GetCameraForward();
     outYaw = r.camera3d.yaw;
     outPitch = r.camera3d.pitch;
+    if (r.camera3d.ortho) { // the 2D view as the user sees it
+      outView = r.camera3d.View();
+      outProj = r.camera3d.Proj(aspect);
+      return true;
+    }
   } else if (job.viewMode == "target") {
     if (job.targetIndex < 0 ||
         static_cast<size_t>(job.targetIndex) >= r.GetMesh3DCount()) {
@@ -2013,6 +2020,8 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
       kindIndex = 6;
     else if (kind == "text_3d")
       kindIndex = 7;
+    else if (kind == "sprite")
+      kindIndex = 8;
     if (kindIndex < 0)
       return Error("Unsupported object kind");
     if (!rawPath.empty()) {
@@ -2020,6 +2029,16 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
         return Error("path for audio_source must be a supported audio file or http(s):// stream URL");
       if (kind == "screen" && !ilmeee::IsVideoClipPath(rawPath))
         return Error("path for screen must be a supported video file or http(s):// stream URL");
+    }
+    std::string spriteImage;
+    if (kind == "sprite" && !rawPath.empty()) {
+      std::filesystem::path resolved(rawPath);
+      if (resolved.is_relative() && !projectHandler.projectPath.empty())
+        resolved = std::filesystem::path(projectHandler.projectPath) / resolved;
+      std::error_code ec;
+      if (!std::filesystem::is_regular_file(resolved, ec))
+        return Error("Image file not found: " + rawPath);
+      spriteImage = resolved.string();
     }
     const int created = SpawnSceneObject(kindIndex, parent, position);
     if (created < 0)
@@ -2034,6 +2053,11 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
     }
     if (!customName.empty())
       ensureUniqueName(customName);
+    if (!spriteImage.empty() &&
+        !sceneRenderer->BindMesh3DSubmeshTexture(createdIdx, 0, spriteImage)) {
+      DeleteSceneObject(createdIdx);
+      return Error("Failed to load image: " + rawPath);
+    }
     if (!rawPath.empty()) {
       const std::string clip =
           ilmeee::IsMediaUrl(rawPath)
@@ -2928,7 +2952,7 @@ ilmeee::net::json MainWindow::HandleMcpComponentTool(const std::string &name,
   };
   const auto fitCollider = [&](ilmeee::ColliderComponent &collider) {
     glm::vec3 lo(-0.5f), hi(0.5f);
-    sceneRenderer->GetMesh3DLocalBounds(i, lo, hi);
+    sceneRenderer->GetMesh3DColliderBounds(i, lo, hi);
     ilmeee::FitColliderToBounds(collider, lo, hi);
   };
 
@@ -3346,7 +3370,8 @@ bool MainWindow::PrepareSpectatorJob(const ilmeee::net::json &args,
                                      : sceneRenderer->camera3d.yaw;
   job.pitch = (viewMode == "overview") ? 25.0f
               : (viewMode == "target") ? 15.0f
-                                       : sceneRenderer->camera3d.pitch;
+                                       : std::clamp(sceneRenderer->camera3d.pitch,
+                                                    -89.0f, 89.0f);
   if (!Optional(args, "yaw", job.yaw) || !Optional(args, "pitch", job.pitch)) {
     error = "yaw and pitch must be numbers";
     return false;
@@ -3357,7 +3382,7 @@ bool MainWindow::PrepareSpectatorJob(const ilmeee::net::json &args,
     return false;
   }
 
-  job.camPos = sceneRenderer->camera3d.position;
+  job.camPos = sceneRenderer->camera3d.Eye();
   if (args.contains("position") && !Vec3(args, "position", job.camPos)) {
     error = "position must be [x, y, z]";
     return false;
@@ -3472,10 +3497,9 @@ bool MainWindow::PrepareSpectatorJob(const ilmeee::net::json &args,
                             outPitch, probeView, probeProj, error))
     return false;
 
-  if (applyToEditorCamera && viewMode != "game") {
-    sceneRenderer->camera3d.position = pos;
-    sceneRenderer->camera3d.yaw = outYaw;
-    sceneRenderer->camera3d.pitch = outPitch;
+  if (applyToEditorCamera && viewMode != "game" &&
+      !(viewMode == "editor" && sceneRenderer->camera3d.ortho)) {
+    sceneRenderer->camera3d.Set3DPose(pos, outYaw, outPitch);
     sceneRenderer->camera3d.fovDeg = usedFov;
   }
   return true;

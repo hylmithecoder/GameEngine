@@ -1,12 +1,13 @@
 #version 450
 
-// Infinite ground grid. A single fullscreen triangle (no vertex buffer);
-// each corner is unprojected to a near and far world-space point so the
-// fragment shader can raycast the y=0 plane. This draws grid lines only
-// where the ground is actually visible — constant memory, ~zero CPU.
+// Infinite grid on a world plane. A single fullscreen triangle (no vertex
+// buffer); each corner is unprojected to a near and far world-space point so
+// the fragment shader can raycast the plane. This draws grid lines only
+// where the plane is actually visible — constant memory, ~zero CPU.
 layout(push_constant) uniform PC {
-  mat4 view;
-  mat4 proj;
+  mat4 viewProj;
+  vec4 params; // x = plane: 0 XY (front), 1 XZ (ground), 2 ZY (side)
+               // y = 1: dark background, use light lines
 } pc;
 
 layout(location = 0) out vec3 vNear;
@@ -22,7 +23,7 @@ void main() {
   vec2 uv = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
   vec2 p = uv * 2.0 - 1.0;
 
-  mat4 invVP = inverse(pc.proj * pc.view);
+  mat4 invVP = inverse(pc.viewProj);
   vNear = unproject(p, 0.0, invVP);
   vFar = unproject(p, 1.0, invVP);
 

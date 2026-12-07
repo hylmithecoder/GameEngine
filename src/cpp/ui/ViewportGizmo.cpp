@@ -45,7 +45,7 @@ const ImU32 kHotColor = IM_COL32(255, 220, 60, 255);
 
 struct ViewInfo {
   glm::mat4 viewProj;
-  glm::vec3 camPos;
+  const EditorCamera *cam;
   glm::vec3 camFwd;
   ImVec2 min, size;
 };
@@ -53,7 +53,7 @@ struct ViewInfo {
 ViewInfo MakeView(const SceneRenderer &r, ImVec2 imgMin, ImVec2 imgSize) {
   ViewInfo v;
   v.viewProj = r.GetCamera3DProj() * r.GetCamera3DView();
-  v.camPos = r.camera3d.position;
+  v.cam = &r.camera3d;
   v.camFwd = r.GetCameraForward();
   v.min = imgMin;
   v.size = imgSize;
@@ -110,6 +110,11 @@ bool MouseRay(const SceneRenderer &r, ImVec2 imgMin, glm::vec3 &ro,
               glm::vec3 &rd) {
   const ImVec2 m = ImGui::GetIO().MousePos;
   return r.ScreenToRay(m.x - imgMin.x, m.y - imgMin.y, ro, rd);
+}
+
+// The Snap button and Ctrl: either one snaps, both cancel out.
+bool MoveSnapOn(const SceneRenderer &r) {
+  return r.IsSnapToGrid() != ImGui::GetIO().KeyCtrl;
 }
 
 float Snap(float v, float step) { return std::round(v / step) * step; }
@@ -210,18 +215,19 @@ GizmoResult TransformGizmo(SceneRenderer &renderer, size_t mesh,
     } else {
       glm::vec3 ro, rd, hit;
       const bool ctrl = io.KeyCtrl;
+      const bool snapMove = MoveSnapOn(renderer);
       const bool rayOk = MouseRay(renderer, imgMin, ro, rd);
       if (isMove && rayOk &&
           RayPlane(ro, rd, st.origin, st.planeNormal, hit)) {
         glm::vec3 delta;
         if (st.active <= kAxisZ) {
           float d = glm::dot(hit - st.origin, st.axis) - st.startT;
-          if (ctrl)
+          if (snapMove)
             d = Snap(d, kMoveSnap);
           delta = st.axis * d;
         } else {
           delta = hit - st.startHit;
-          if (ctrl)
+          if (snapMove)
             delta = glm::vec3(Snap(delta.x, kMoveSnap), Snap(delta.y, kMoveSnap),
                               Snap(delta.z, kMoveSnap));
         }
@@ -284,13 +290,13 @@ GizmoResult TransformGizmo(SceneRenderer &renderer, size_t mesh,
   // ---- 2. Geometry at the object's current pose ---------------------------
   const ViewInfo view = MakeView(renderer, imgMin, imgSize);
   const glm::vec3 O = renderer.GetMesh3DWorldPosition(mesh);
-  const float depth = glm::dot(O - view.camPos, view.camFwd);
+  const bool ortho = view.cam->ortho;
+  const glm::vec3 viewFrom = view.cam->ViewOrigin(O);
   ImVec2 os;
-  if (depth <= renderer.camera3d.nearPlane || !Project(view, O, os))
+  if (glm::dot(O - viewFrom, view.camFwd) <= view.cam->nearPlane ||
+      !Project(view, O, os))
     return res;
-  const float L = depth * 2.0f *
-                  std::tan(glm::radians(renderer.camera3d.fovDeg) * 0.5f) *
-                  (kGizmoPx / imgSize.y);
+  const float L = view.cam->UnitsPerPixel(O, imgSize.y) * kGizmoPx;
 
   glm::vec3 axes[3] = {kWorldAxes[0], kWorldAxes[1], kWorldAxes[2]};
   if (isScale) {
@@ -311,6 +317,8 @@ GizmoResult TransformGizmo(SceneRenderer &renderer, size_t mesh,
   bool quadOk[3] = {false, false, false};
   if (isMove) {
     for (int n = 0; n < 3; ++n) {
+      if (ortho && std::fabs(glm::dot(axes[n], view.camFwd)) < 0.1f)
+        continue; // edge-on in the 2D view
       const glm::vec3 a = axes[(n + 1) % 3], b = axes[(n + 2) % 3];
       const float s0 = 0.2f * L, s1 = 0.45f * L;
       quadOk[n] = Project(view, O + a * s0 + b * s0, quads[n][0]) &&
@@ -327,8 +335,11 @@ GizmoResult TransformGizmo(SceneRenderer &renderer, size_t mesh,
   };
   std::vector<RingSeg> rings[3];
   if (isRotate) {
-    const glm::vec3 toCam = view.camPos - O;
+    const glm::vec3 toCam = viewFrom - O;
     for (int i = 0; i < 3; ++i) {
+      // 2D view: only turning in the plane of the screen makes sense.
+      if (ortho && std::fabs(glm::dot(axes[i], view.camFwd)) < 0.9f)
+        continue;
       glm::vec3 u, w;
       PlaneBasis(axes[i], u, w);
       glm::vec3 prev = O + u * L;
@@ -341,7 +352,8 @@ GizmoResult TransformGizmo(SceneRenderer &renderer, size_t mesh,
         const bool curOk = Project(view, cur, curS);
         if (prevOk && curOk) {
           const glm::vec3 mid = (prev + cur) * 0.5f - O;
-          rings[i].push_back({prevS, curS, glm::dot(mid, toCam) >= 0.0f});
+          rings[i].push_back(
+              {prevS, curS, ortho || glm::dot(mid, toCam) >= 0.0f});
         }
         prev = cur;
         prevS = curS;
@@ -383,7 +395,9 @@ GizmoResult TransformGizmo(SceneRenderer &renderer, size_t mesh,
     if (hot >= 0)
       res.usingMouse = true;
 
-    if (hot >= 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+    if (hot == kCenter && isMove) {
+      res.centerPressed = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+    } else if (hot >= 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
       st.mesh = (int)mesh;
       st.startPosition = renderer.GetMesh3DPosition(mesh);
       st.startRotation = renderer.GetMesh3DRotation(mesh);
@@ -405,7 +419,7 @@ GizmoResult TransformGizmo(SceneRenderer &renderer, size_t mesh,
               st.prevDir = glm::normalize(d);
           }
         } else {
-          ok = ok && AxisDragPlane(O, st.axis, view.camPos, st.planeNormal) &&
+          ok = ok && AxisDragPlane(O, st.axis, viewFrom, st.planeNormal) &&
                RayPlane(ro, rd, O, st.planeNormal, hit);
           if (ok) {
             st.startT = glm::dot(hit - O, st.axis);
@@ -415,7 +429,7 @@ GizmoResult TransformGizmo(SceneRenderer &renderer, size_t mesh,
       } else if (hot == kCenter && isScale) {
         // Uniform scale is driven by mouse pixels; no plane needed.
       } else {
-        st.planeNormal = hot == kCenter ? view.camFwd : axes[hot - kPlaneYZ];
+        st.planeNormal = axes[hot - kPlaneYZ];
         ok = ok && RayPlane(ro, rd, O, st.planeNormal, hit);
         st.startHit = hit;
       }
@@ -492,12 +506,163 @@ GizmoResult TransformGizmo(SceneRenderer &renderer, size_t mesh,
   return res;
 }
 
+namespace {
+// Plane the object slides on while held at st.grab, for the current Shift.
+void ChooseDragPlane(const SceneRenderer &r, ObjectDragState &st) {
+  const EditorCamera &cam = r.camera3d;
+  const glm::vec3 from = cam.ViewOrigin(st.grab);
+  const glm::vec3 dir = glm::normalize(st.grab - from);
+  st.lift = false;
+  st.planeNormal = cam.Forward();
+  if (!cam.ortho) {
+    const glm::vec3 side = glm::vec3(dir.x, 0.0f, dir.z);
+    if (st.shift && !r.IsContent2D() && glm::length(side) > 0.05f) {
+      st.lift = true;
+      st.planeNormal = glm::normalize(side);
+    } else if (const glm::vec3 n = ViewPlaneNormal(r.WorkPlane());
+               std::fabs(glm::dot(dir, n)) > 0.12f) {
+      st.planeNormal = n;
+    }
+  }
+  st.maxDistance = std::max(60.0f, 12.0f * glm::length(st.grab - from));
+}
+} // namespace
+
+void BeginObjectDrag(SceneRenderer &renderer, size_t mesh,
+                     const glm::vec3 &grabPoint, ObjectDragState &st) {
+  st = {};
+  if (mesh >= renderer.GetMesh3DCount())
+    return;
+  st.mesh = (int)mesh;
+  st.objectId = renderer.meshes3d[mesh].objectId;
+  st.startPosition = renderer.GetMesh3DPosition(mesh);
+  st.anchor = renderer.GetMesh3DWorldPosition(mesh);
+  st.grab = grabPoint;
+  st.shift = ImGui::GetIO().KeyShift;
+  ChooseDragPlane(renderer, st);
+}
+
+GizmoResult UpdateObjectDrag(SceneRenderer &renderer, ImVec2 imgMin,
+                             ImVec2 imgSize, ObjectDragState &st) {
+  GizmoResult res;
+  if (st.mesh < 0)
+    return res;
+  const size_t mesh = (size_t)st.mesh;
+  // The list changed under us (undo, a remote edit): let go.
+  if (mesh >= renderer.GetMesh3DCount() ||
+      renderer.meshes3d[mesh].objectId != st.objectId) {
+    st = {};
+    return res;
+  }
+  const glm::vec3 rot = renderer.GetMesh3DRotation(mesh);
+  const glm::vec3 scale = renderer.GetMesh3DScale(mesh);
+  if (st.active && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+    renderer.SetMesh3DTransform(mesh, st.startPosition, rot, scale);
+    st = {};
+    return res;
+  }
+  if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+    res.editFinished =
+        st.active && glm::length(renderer.GetMesh3DPosition(mesh) -
+                                 st.startPosition) > 1e-6f;
+    st = {};
+    return res;
+  }
+  res.usingMouse = true;
+  if (!st.active && !ImGui::IsMouseDragging(ImGuiMouseButton_Left))
+    return res;
+  st.active = true;
+
+  if (const bool shift = ImGui::GetIO().KeyShift; shift != st.shift) {
+    // Carry on from here on the new plane (3D); a 2D drag keeps its origin so
+    // the locked axis snaps back to where it started.
+    st.shift = shift;
+    if (!renderer.camera3d.ortho && !renderer.IsContent2D()) {
+      const glm::vec3 now = renderer.GetMesh3DWorldPosition(mesh);
+      st.grab += now - st.anchor;
+      st.anchor = now;
+      ChooseDragPlane(renderer, st);
+    }
+  }
+
+  glm::vec3 ro, rd, hit;
+  if (MouseRay(renderer, imgMin, ro, rd) &&
+      RayPlane(ro, rd, st.grab, st.planeNormal, hit) &&
+      (renderer.camera3d.ortho || glm::length(hit - ro) < st.maxDistance)) {
+    glm::vec3 delta = hit - st.grab;
+    if (st.lift)
+      delta = glm::vec3(0.0f, delta.y, 0.0f);
+    for (int c = 0; c < 3; ++c) // exactly on an axis-aligned plane
+      if (std::fabs(st.planeNormal[c]) > 0.9999f)
+        delta[c] = 0.0f;
+    if (st.shift && !st.lift) {
+      int keep = 0;
+      for (int c = 1; c < 3; ++c)
+        if (std::fabs(delta[c]) > std::fabs(delta[keep]))
+          keep = c;
+      for (int c = 0; c < 3; ++c)
+        if (c != keep)
+          delta[c] = 0.0f;
+    }
+    if (MoveSnapOn(renderer))
+      for (int c = 0; c < 3; ++c) // onto the grid, not just in grid steps
+        if (delta[c] != 0.0f)
+          delta[c] = Snap(st.anchor[c] + delta[c], kMoveSnap) - st.anchor[c];
+    const glm::vec3 local = renderer.GetMesh3DPosition(mesh) +
+                            WorldDeltaToLocal(renderer, mesh,
+                                              st.anchor + delta -
+                                                  renderer.GetMesh3DWorldPosition(mesh));
+    renderer.SetMesh3DTransform(mesh, local, rot, scale);
+  }
+
+  ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+  DrawObjectBounds(renderer, mesh, imgMin, imgSize, kHotColor, 2.0f);
+  const glm::vec3 p = renderer.GetMesh3DPosition(mesh);
+  char buf[64];
+  std::snprintf(buf, sizeof(buf), "%.2f, %.2f, %.2f", p.x, p.y, p.z);
+  const ImVec2 at(ImGui::GetIO().MousePos.x + 18, ImGui::GetIO().MousePos.y + 12);
+  const ImVec2 ts = ImGui::CalcTextSize(buf);
+  ImDrawList *dl = ImGui::GetWindowDrawList();
+  dl->AddRectFilled(ImVec2(at.x - 5, at.y - 3),
+                    ImVec2(at.x + ts.x + 5, at.y + ts.y + 3),
+                    IM_COL32(15, 18, 24, 200), 4.0f);
+  dl->AddText(at, IM_COL32_WHITE, buf);
+  return res;
+}
+
+void DrawObjectBounds(const SceneRenderer &renderer, size_t mesh, ImVec2 imgMin,
+                      ImVec2 imgSize, ImU32 color, float thickness) {
+  glm::vec3 lo, hi;
+  if (!renderer.GetMesh3DLocalBounds(mesh, lo, hi))
+    return;
+  const ViewInfo view = MakeView(renderer, imgMin, imgSize);
+  const glm::mat4 world = renderer.GetMesh3DWorldTRS(mesh);
+  ImVec2 s[8];
+  bool ok[8];
+  for (int c = 0; c < 8; ++c)
+    ok[c] = Project(view,
+                    glm::vec3(world * glm::vec4(c & 1 ? hi.x : lo.x,
+                                                c & 2 ? hi.y : lo.y,
+                                                c & 4 ? hi.z : lo.z, 1.0f)),
+                    s[c]);
+  ImDrawList *dl = ImGui::GetWindowDrawList();
+  dl->PushClipRect(imgMin, ImVec2(imgMin.x + imgSize.x, imgMin.y + imgSize.y),
+                   true);
+  for (int a = 0; a < 8; ++a)
+    for (int bit = 1; bit < 8; bit <<= 1)
+      if (const int b = a | bit; b != a && ok[a] && ok[b])
+        dl->AddLine(s[a], s[b], color, thickness);
+  dl->PopClipRect();
+}
+
 GizmoResult OrientationGizmo(SceneRenderer &renderer, int selectedMesh,
                              ImVec2 imgMin, ImVec2 imgSize, bool hovered,
                              bool cameraInput, float deltaTime,
                              OrientationGizmoState &st) {
   GizmoResult res;
   auto &cam = renderer.camera3d;
+  if (cam.ortho)
+    st.animating = false;
 
   // ---- Snap animation ------------------------------------------------------
   if (st.animating) {
@@ -577,10 +742,22 @@ GizmoResult OrientationGizmo(SceneRenderer &renderer, int selectedMesh,
   if (hot >= 0) {
     static const char *kViews[2][3] = {{"Left (-X)", "Bottom (-Y)", "Back (-Z)"},
                                        {"Right (+X)", "Top (+Y)", "Front (+Z)"}};
-    ImGui::SetTooltip("View from %s", kViews[h[hot].positive][h[hot].axis]);
+    static const char *kPlanes[3] = {"Side (ZY)", "Top (XZ)", "Front (XY)"};
+    if (cam.ortho)
+      ImGui::SetTooltip("2D view: %s", kPlanes[h[hot].axis]);
+    else
+      ImGui::SetTooltip("View from %s",
+                        kViews[h[hot].positive][h[hot].axis]);
   }
 
   // ---- Click: start the snap animation -------------------------------------
+  if (hot >= 0 && cam.ortho && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+    static const ViewPlane kPlaneOf[3] = {ViewPlane::Side, ViewPlane::Top,
+                                          ViewPlane::Front};
+    renderer.SetView2D(kPlaneOf[h[hot].axis]);
+    res.editFinished = true;
+    return res;
+  }
   if (hot >= 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
     const glm::vec3 axisDir =
         kWorldAxes[h[hot].axis] * (h[hot].positive ? 1.0f : -1.0f);

@@ -1,5 +1,6 @@
 #pragma once
 #include "DialogComponent.hpp"
+#include "EditorCamera.hpp"
 #include "MediaComponents.hpp"
 #include "MovementScript.hpp"
 #include "NativeScriptTypes.hpp"
@@ -183,6 +184,8 @@ private:
   VkPipeline worldTextPipeline = VK_NULL_HANDLE;
   // NPR ink outline: inverted hull, same layout/descriptors as meshPipeline.
   VkPipeline outlinePipeline = VK_NULL_HANDLE;
+  // meshPipeline as lines; null unless AllowWireframe(true).
+  VkPipeline wirePipeline = VK_NULL_HANDLE;
   int worldTextFontTexture = 0;
   VkPipelineLayout meshPipelineLayout = VK_NULL_HANDLE;
   // set=0 binding=0 = combined image sampler (fragment). Defined identically
@@ -348,6 +351,9 @@ public:
     ilmeee::VideoPlayerComponent video;
     // Dialog component (run by ilmeee::DialogSystem).
     ilmeee::DialogComponent dialog;
+    // Sprite (2D image): an unlit, alpha-blended quad in the XY plane, sized
+    // by its texture (kSpritePixelsPerUnit).
+    bool isSprite = false;
     // Pure "Audio Source" object: its mesh is only an editor marker (hidden
     // in the game, like light/camera markers).
     bool isAudioEmitter = false;
@@ -371,7 +377,8 @@ public:
 
 private:
 
-  // Infinite ground grid drawn on the XZ plane (Y=0). Rendered as one
+  // Infinite grid drawn on the XZ ground (Y=0), or on the plane a 2D view
+  // faces. Rendered as one
   // fullscreen triangle whose fragment shader raycasts the plane, so it
   // covers exactly the visible ground with constant memory (no per-line
   // vertex buffer). The buffer fields are unused now but kept for the
@@ -446,7 +453,7 @@ private:
   // drawMarkers: also draw the stand-in meshes of lights and cameras (editor
   // only — a game never shows them).
   void DrawMeshes(VkCommandBuffer cmd, const glm::mat4 &viewProj,
-                  bool drawMarkers);
+                  bool drawMarkers, bool drawWireframe = false);
   bool UploadMeshBuffers(Mesh3D &mesh, const std::vector<MeshVertex> &verts,
                          const std::vector<uint32_t> &indices);
   void DestroyMesh(Mesh3D &mesh);
@@ -531,6 +538,10 @@ public:
   // "Video Screen" object (with its Video Player component switched on).
   bool LoadScreen(const std::string &name = "Video Screen",
                   float width = 1.6f, float height = 0.9f);
+  // 2D image object. Bind its picture with BindMesh3DSubmeshTexture(i, 0,
+  // path); until then it is a white 1x1 square.
+  static constexpr float kSpritePixelsPerUnit = 100.0f;
+  bool LoadSprite(const std::string &name = "Sprite");
   // "Audio Source" object: an editor-only marker carrying an Audio Source
   // component.
   bool LoadAudioSource(const std::string &name = "Audio Source");
@@ -591,6 +602,9 @@ public:
   // transform not) — the space Collider center/size use. False without
   // CPU geometry.
   bool GetMesh3DLocalBounds(size_t i, glm::vec3 &min, glm::vec3 &max) const;
+  // The box a collider is fitted to: the local bounds, with sprites made one
+  // unit deep (as thin as drawn, contacts would push them along Z).
+  bool GetMesh3DColliderBounds(size_t i, glm::vec3 &min, glm::vec3 &max) const;
   // Rotates a local-space direction of mesh `i` by its parents' rotation.
   glm::vec3 Mesh3DLocalDirToWorld(size_t i, const glm::vec3 &localDir) const;
 
@@ -621,8 +635,9 @@ public:
 
   // Click-pick: cast a ray through panel pixel (pxX,pxY) and return the
   // nearest mesh + surface hit. Returns false if the ray misses everything.
+  // `outPoint` (optional) receives the world position of the hit.
   bool PickMesh3DSurface(float pxX, float pxY, int &outMeshIndex,
-                         int &outSubmesh) const;
+                         int &outSubmesh, glm::vec3 *outPoint = nullptr) const;
   // Build a world-space ray from a panel pixel using the current 3D camera.
   bool ScreenToRay(float pxX, float pxY, glm::vec3 &outOrigin,
                    glm::vec3 &outDir) const;
@@ -697,10 +712,6 @@ public:
                            std::vector<uint8_t> &outRgba);
   int GetPreviewWidth() const { return previewWidth; }
   int GetPreviewHeight() const { return previewHeight; }
-  // Translate the i-th mesh in the camera's screen plane by (dxPx, dyPx)
-  // mouse pixels. Resolves pixel→world using the object's distance from
-  // the camera and the viewport height.
-  void DragMesh3DScreen(size_t i, float dxPx, float dyPx, int viewportHeight);
 
   void SetGrid3DVisible(bool v) { grid3dVisible = v; }
   bool IsGrid3DVisible() const { return grid3dVisible; }
@@ -713,8 +724,9 @@ public:
   glm::vec3 GetCameraForward() const;
 
   // Unproject a viewport pixel (top-left origin, panel pixels) onto the
-  // y=0 ground plane using the current 3D camera. Returns false when the
-  // ray is parallel to the ground or the hit is behind the camera.
+  // WorkPlane() through the origin (y=0 for a 3D scene seen in 3D) using the
+  // editor camera. Returns false when the ray is parallel to the plane or
+  // the hit is behind the camera.
   bool ScreenToGround(float pxX, float pxY, glm::vec3 &outWorld) const;
 
   bool IsSnapToGrid() const { return snapToGrid; }
@@ -758,16 +770,38 @@ public:
   // FPS-style 3D camera driven by the Scene viewport. The 2D pan/zoom
   // controls are kept for sprite scenes; when meshes3d is non-empty the
   // 3D camera takes over the matrix used for rendering.
-  struct Camera3D {
-    glm::vec3 position = glm::vec3(0.0f, 1.6f, 3.0f);
-    float yaw = -90.0f; // facing -Z
-    float pitch = 0.0f;
-    float fovDeg = 60.0f;
-    float nearPlane = 0.01f;
-    float farPlane = 500.0f;
-    float moveSpeed = 2.5f;
-    float mouseSensitivity = 0.12f;
-  } camera3d;
+  // In its 2D view the camera is orthographic (see EditorCamera.hpp).
+  using Camera3D = ilmeee::EditorCamera;
+  Camera3D camera3d;
+
+  // Scene built on the XY plane (a 2D project): the 3D view's grid, drops and
+  // object drags use that plane instead of the ground.
+  void SetContent2D(bool on) { content2D = on; }
+  bool IsContent2D() const { return content2D; }
+  // Plane new objects land on and the grid is drawn on in the current view.
+  ilmeee::ViewPlane WorkPlane() const {
+    if (camera3d.ortho)
+      return camera3d.plane;
+    return content2D ? ilmeee::ViewPlane::Front : ilmeee::ViewPlane::Top;
+  }
+  void SetView2D(ilmeee::ViewPlane plane) {
+    camera3d.Enter2D(plane, ilmeee::ViewPlaneNormal(WorkPlane()));
+  }
+  void SetView3D() { camera3d.Enter3D(); }
+  // Move the editor camera so mesh `i` (or, with -1, every object) fills the
+  // view. Lights, cameras and audio markers only count when nothing else does.
+  void FrameMeshes(int i = -1);
+  // World-space box around mesh `i` as drawn. False without geometry.
+  bool GetMesh3DWorldBounds(size_t i, glm::vec3 &min, glm::vec3 &max) const;
+
+  // Wireframe Scene view. The device must have fillModeNonSolid enabled; call
+  // AllowWireframe before SetVulkanContext.
+  void AllowWireframe(bool deviceFeatureEnabled) {
+    wireframeAllowed = deviceFeatureEnabled;
+  }
+  bool WireframeAvailable() const { return wirePipeline != VK_NULL_HANDLE; }
+  void SetWireframe(bool on) { wireframe = on; }
+  bool IsWireframe() const { return wireframe; }
 
   // Logical editor state used by the per-engine-session undo history. GPU
   // handles and decoded vertex data deliberately stay out of this snapshot;
@@ -850,6 +884,9 @@ public:
   struct ViewportInput {
     bool hovered = false;
     bool rmbDown = false;
+    bool mmbDown = false; // 2D view: pans like the right button
+    float mouseX = 0.0f;  // cursor in panel pixels (2D zoom keeps it fixed)
+    float mouseY = 0.0f;
     float mouseDeltaX = 0.0f;
     float mouseDeltaY = 0.0f;
     bool wDown = false;
@@ -872,6 +909,10 @@ private:
   // Grid properties
   bool gridVisible = true;
   bool snapToGrid = true;
+
+  bool content2D = false;
+  bool wireframeAllowed = false;
+  bool wireframe = false;
 
   // Edit properties
   // MOVE by default so selecting an object shows the transform gizmo.

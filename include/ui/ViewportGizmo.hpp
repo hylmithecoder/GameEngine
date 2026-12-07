@@ -4,10 +4,13 @@
 //  - TransformGizmo: Move / Rotate / Scale handles on the selected object
 //    (Move + Rotate work on world axes, Scale on the object's local axes).
 //    Hold Ctrl while dragging to snap (0.25 units / 15 deg / 0.1). Escape
-//    during a drag cancels it.
+//    during a drag cancels it. The toolbar's Snap button turns Move snapping
+//    on; Ctrl then turns it off.
+//  - ObjectDrag: press on any object and drag it, without aiming for a handle.
 //  - OrientationGizmo: the X/Y/Z axis widget in the top-right corner of the
 //    viewport. Clicking an axis animates the editor camera to look at the
 //    scene from that side, orbiting the selected object (or a point ahead).
+//    In the 2D view it switches between the Front / Top / Side planes.
 //
 // Both are pure overlays (ImDrawList + mouse); nothing goes through Vulkan.
 
@@ -23,6 +26,9 @@ struct GizmoResult {
   bool usingMouse = false;
   // A gizmo action changed the scene/camera and just ended: record history.
   bool editFinished = false;
+  // Move tool: the centre square was pressed. The caller starts an ObjectDrag
+  // from the pivot, so it moves the same way as dragging the object itself.
+  bool centerPressed = false;
 };
 
 struct TransformGizmoState {
@@ -47,6 +53,37 @@ GizmoResult TransformGizmo(SceneRenderer &renderer, size_t mesh,
                            SceneRenderer::EditMode mode, ImVec2 imgMin,
                            ImVec2 imgSize, bool hovered,
                            TransformGizmoState &state);
+
+// Drag and drop of whole objects: the point grabbed stays under the cursor.
+//  - 3D view: slides over the ground at the height it was grabbed (over the
+//    XY plane in a 2D project); Shift moves it straight up / down. Looking
+//    along the ground, where that is unusable, it moves in the screen plane.
+//  - 2D view: moves in the plane of the view; Shift keeps one axis.
+// Snapping and Escape work as in TransformGizmo.
+struct ObjectDragState {
+  int mesh = -1; // pressed object, -1 = none
+  uint64_t objectId = 0;
+  bool active = false;       // moved past the click threshold
+  bool shift = false;
+  bool lift = false;         // 3D + Shift: only up / down
+  glm::vec3 startPosition{0.0f}; // local, for cancel and "did it change"
+  glm::vec3 anchor{0.0f};    // world position the current plane started from
+  glm::vec3 grab{0.0f};      // world point held by the cursor
+  glm::vec3 planeNormal{0.0f};
+  float maxDistance = 0.0f;  // ignore hits near the horizon
+};
+
+// `grabPoint`: where the press hit the object (PickMesh3DSurface).
+void BeginObjectDrag(SceneRenderer &renderer, size_t mesh,
+                     const glm::vec3 &grabPoint, ObjectDragState &state);
+// Call every frame while state.mesh >= 0. `editFinished` when a drag that
+// moved the object ended; state.mesh is -1 once the button is up.
+GizmoResult UpdateObjectDrag(SceneRenderer &renderer, ImVec2 imgMin,
+                             ImVec2 imgSize, ObjectDragState &state);
+
+// Box around an object as drawn, in its own orientation.
+void DrawObjectBounds(const SceneRenderer &renderer, size_t mesh, ImVec2 imgMin,
+                      ImVec2 imgSize, ImU32 color, float thickness = 1.5f);
 
 struct OrientationGizmoState {
   bool animating = false;

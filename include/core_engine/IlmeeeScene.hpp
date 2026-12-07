@@ -125,6 +125,7 @@ enum class PrimitiveKind : uint8_t {
   AudioSource = 12, // editor-only marker + Audio Source component (v1.8)
   Screen = 13,      // 16:9 video screen quad (v1.8)
   WorldText = 14,   // world-space text, not part of the Canvas (v1.13)
+  Sprite = 15,      // 2D image quad; picture = surface texture 0
 };
 
 inline bool IsUiElementKind(PrimitiveKind kind) {
@@ -924,6 +925,26 @@ inline IlmeeeScene DefaultScene() {
   e.kind = PrimitiveKind::Cube;
   e.scale = glm::vec3(1.0f);
   s.entities.push_back(std::move(e));
+  return s;
+}
+
+// First scene of a 2D project: everything lives on the XY plane, seen by an
+// orthographic camera that shows 1080 pixels of sprite art from top to bottom
+// (100 pixels = 1 unit). Z is the layer: higher is closer to the camera.
+inline IlmeeeScene DefaultScene2D() {
+  IlmeeeScene s;
+  s.backgroundColor = glm::vec4(0.19f, 0.30f, 0.47f, 1.0f);
+  SceneEntity cam;
+  cam.name = "Main Camera";
+  cam.kind = PrimitiveKind::Camera;
+  cam.position = glm::vec3(0.0f, 0.0f, 10.0f);
+  cam.camProjection = 1;
+  cam.camOrthoSize = 5.4f;
+  s.entities.push_back(std::move(cam));
+  SceneEntity sprite;
+  sprite.name = "Sprite";
+  sprite.kind = PrimitiveKind::Sprite;
+  s.entities.push_back(std::move(sprite));
   return s;
 }
 

@@ -42,6 +42,7 @@ const Glyph kGlyphs[] = {
     {0xE21A, "hub_server.svg"},       {0xE21B, "hub_check.svg"},
     {0xE21C, "hub_close.svg"},        {0xE21D, "hub_key.svg"},
     {0xE21E, "hub_terminal.svg"},     {0xE21F, "box.svg"},
+    {0xE220, "image.svg"},
 };
 
 // RGBA, size x size, icon centred; nullptr when the file cannot be parsed.

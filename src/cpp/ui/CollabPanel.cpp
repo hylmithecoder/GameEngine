@@ -1138,9 +1138,8 @@ void MainWindow::RenderCollabWindow() {
       if (hasCam) {
         SameLine();
         if (SmallButton("Go to view")) {
-          sceneRenderer->camera3d.position = glm::vec3(cam[0], cam[1], cam[2]);
-          sceneRenderer->camera3d.yaw = cam[3];
-          sceneRenderer->camera3d.pitch = cam[4];
+          sceneRenderer->camera3d.Set3DPose(glm::vec3(cam[0], cam[1], cam[2]),
+                                            cam[3], cam[4]);
         }
         SetItemTooltip("Move your editor camera to where %s is looking from", peer.name.c_str());
       }
@@ -1315,11 +1314,12 @@ std::string PanelName(const ImGuiWindow *w) {
 void MainWindow::SendCollabPresence() {
   const int sel = SelectedMeshIndex();
   const auto &cam = sceneRenderer->camera3d;
+  const glm::vec3 eye = cam.Eye(); // 2D view: an equivalent 3D camera
   ilmeee::net::json presence = {
       {"selection", sel >= 0 ? CollabKeyOf((size_t)sel) : std::string()},
       {"selectionName", sel >= 0 ? std::string(objectName) : std::string()},
       {"cam",
-       {Round2(cam.position.x), Round2(cam.position.y), Round2(cam.position.z),
+       {Round2(eye.x), Round2(eye.y), Round2(eye.z),
         Round2(cam.yaw), Round2(cam.pitch), Round2(cam.fovDeg)}},
       {"panel", PanelName(GImGui ? GImGui->HoveredWindow : nullptr)},
   };
@@ -1497,14 +1497,12 @@ void MainWindow::DrawCollabViewportOverlay(ImVec2 vpMin, ImVec2 vpSize, bool hov
     if (r.ScreenToRay(m.x - vpMin.x, m.y - vpMin.y, ro, rd)) {
       float t = 1e30f;
       RayHitBoxes(r, ro, rd, t);
-      if (std::fabs(rd.y) > 1e-5f) { // ground plane y = 0
-        const float tg = -ro.y / rd.y;
-        if (tg > 0.0f && tg < t)
-          t = tg;
-      }
+      if (glm::vec3 g; r.ScreenToGround(m.x - vpMin.x, m.y - vpMin.y, g))
+        t = std::min(t, glm::dot(g - ro, rd));
       if (t > 1e29f)
         t = 5.0f; // looking at the sky: a point ahead of the camera
-      collabCursor = ro + rd * std::min(t, 500.0f);
+      // A 2D view's rays start far behind the scene.
+      collabCursor = ro + rd * (r.camera3d.ortho ? t : std::min(t, 500.0f));
       collabCursorValid = true;
     }
   }
@@ -1585,7 +1583,7 @@ void MainWindow::DrawCollabViewportOverlay(ImVec2 vpMin, ImVec2 vpSize, bool hov
 
     // their editor camera: a small frustum where they are looking from
     if (collabShowCameras && view.hasCam &&
-        glm::length(view.camPos - r.camera3d.position) > 0.3f) {
+        glm::length(view.camPos - r.camera3d.Eye()) > 0.3f) {
       const glm::vec3 f = YawPitchForward(view.yaw, view.pitch);
       glm::vec3 right = glm::cross(f, glm::vec3(0, 1, 0));
       right = glm::length(right) < 1e-4f ? glm::vec3(1, 0, 0) : glm::normalize(right);

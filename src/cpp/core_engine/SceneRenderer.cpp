@@ -72,6 +72,8 @@ SceneRenderer::~SceneRenderer() {
       vkDestroyPipeline(device, meshPipeline, nullptr);
     if (worldTextPipeline != VK_NULL_HANDLE)
       vkDestroyPipeline(device, worldTextPipeline, nullptr);
+    if (wirePipeline != VK_NULL_HANDLE)
+      vkDestroyPipeline(device, wirePipeline, nullptr);
     if (outlinePipeline != VK_NULL_HANDLE)
       vkDestroyPipeline(device, outlinePipeline, nullptr);
     if (meshPipelineLayout != VK_NULL_HANDLE)
@@ -1307,6 +1309,13 @@ void SceneRenderer::InitMeshPipeline() {
                                 &meshPipeline) != VK_SUCCESS) {
     throw std::runtime_error("failed to create mesh pipeline");
   }
+  if (wireframeAllowed) {
+    rs.polygonMode = VK_POLYGON_MODE_LINE;
+    if (vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pi, nullptr,
+                                  &wirePipeline) != VK_SUCCESS)
+      wirePipeline = VK_NULL_HANDLE; // optional view mode
+    rs.polygonMode = VK_POLYGON_MODE_FILL;
+  }
 
   // World text shares the mesh descriptors, camera and depth buffer. Draw
   // after opaque geometry with coverage blending and no depth writes.
@@ -1468,7 +1477,7 @@ SceneRenderer::ResolveTextureDescriptor(const std::string &path) {
 }
 
 void SceneRenderer::DrawMeshes(VkCommandBuffer cmd, const glm::mat4 &viewProj,
-                               bool drawMarkers) {
+                               bool drawMarkers, bool drawWireframe) {
   if (meshPipeline == VK_NULL_HANDLE)
     return;
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, meshPipeline);
@@ -1535,12 +1544,28 @@ void SceneRenderer::DrawMeshes(VkCommandBuffer cmd, const glm::mat4 &viewProj,
   su.lightParams = glm::vec4(range, spotAngleRad, gamma, spotCosOuter);
   // Eye position from the matrix: the camera centre projects to w = 0, so
   // it is inverse(viewProj) * (0, 0, 1, 0) after the homogeneous divide.
-  const glm::vec4 eye = glm::inverse(viewProj) * glm::vec4(0, 0, 1, 0);
-  const glm::vec3 cameraPos =
-      std::abs(eye.w) > 1e-8f ? glm::vec3(eye) / eye.w : glm::vec3(0.0f);
+  // An orthographic view has no such point: its w row is (0, 0, 0, 1), and the
+  // same product is the view direction instead.
+  const glm::mat4 invViewProj = glm::inverse(viewProj);
+  const glm::vec4 eye = invViewProj * glm::vec4(0, 0, 1, 0);
+  const bool orthoView = viewProj[0][3] == 0.0f && viewProj[1][3] == 0.0f &&
+                         viewProj[2][3] == 0.0f;
+  glm::vec3 cameraPos(0.0f), orthoForward(0.0f);
+  if (orthoView) {
+    orthoForward = glm::normalize(glm::vec3(eye));
+    cameraPos = glm::vec3(invViewProj[3]) - orthoForward * 1.0e4f;
+    // Distance a 60 degree camera would have to show the same height; keeps
+    // the outline as wide as in the perspective view.
+    const float halfHeight =
+        1.0f / glm::length(glm::vec3(viewProj[0][1], viewProj[1][1],
+                                     viewProj[2][1]));
+    su.lightDir.w = halfHeight * 1.732f;
+  } else if (std::abs(eye.w) > 1e-8f) {
+    cameraPos = glm::vec3(eye) / eye.w;
+  }
   const bool nprOn = npr.enabled;
   const bool outlineOn =
-      nprOn && npr.outline && npr.outlineWidth > 0.0f &&
+      nprOn && npr.outline && npr.outlineWidth > 0.0f && !drawWireframe &&
       outlinePipeline != VK_NULL_HANDLE;
   su.cameraPos = glm::vec4(cameraPos, nprOn ? 1.0f : 0.0f);
   su.npr = glm::vec4((float)npr.bands, npr.softness,
@@ -1555,15 +1580,25 @@ void SceneRenderer::DrawMeshes(VkCommandBuffer cmd, const glm::mat4 &viewProj,
 
   // 3. Render all meshes in the scene
   std::vector<size_t> drawOrder;
-  for (size_t i = 0; i < meshes3d.size(); ++i) drawOrder.push_back(i);
+  // Blended objects (text, sprites) go last, far to near. Depth is rounded to
+  // a millimetre so sprites on one layer keep their hierarchy order (later =
+  // on top) instead of flickering on float noise.
+  const auto blended = [&](size_t i) {
+    return meshes3d[i].isWorldText || meshes3d[i].isSprite;
+  };
+  std::vector<float> viewDepth(meshes3d.size(), 0.0f);
+  for (size_t i = 0; i < meshes3d.size(); ++i) {
+    drawOrder.push_back(i);
+    if (!blended(i)) continue;
+    const glm::vec3 p = GetMesh3DWorldPosition(i);
+    const float d = orthoView ? glm::dot(p, orthoForward)
+                              : (viewProj * glm::vec4(p, 1.0f)).w;
+    viewDepth[i] = std::round(d * 1000.0f);
+  }
   std::stable_sort(drawOrder.begin(), drawOrder.end(), [&](size_t a, size_t b) {
-    if (meshes3d[a].isWorldText != meshes3d[b].isWorldText)
-      return !meshes3d[a].isWorldText;
-    if (!meshes3d[a].isWorldText) return false;
-    const auto za = viewProj * glm::vec4(GetMesh3DWorldPosition(a), 1);
-    const auto zb = viewProj * glm::vec4(GetMesh3DWorldPosition(b), 1);
-    return za.z / (std::abs(za.w) > 1e-6f ? za.w : 1e-6f) >
-           zb.z / (std::abs(zb.w) > 1e-6f ? zb.w : 1e-6f);
+    if (blended(a) != blended(b))
+      return !blended(a);
+    return viewDepth[a] > viewDepth[b];
   });
   for (size_t mi : drawOrder) {
     const Mesh3D &m = meshes3d[mi];
@@ -1571,9 +1606,16 @@ void SceneRenderer::DrawMeshes(VkCommandBuffer cmd, const glm::mat4 &viewProj,
       continue;
     if (!drawMarkers && (m.isLight || m.isCamera || m.isAudioEmitter))
       continue;
+    // 2D view: the dashed frame shows an orthographic camera; its body would
+    // sit on top of whatever is in the middle of the picture.
+    if (orthoView && m.isCamera && m.camProjection == 1)
+      continue;
     if (m.isWorldText && (!m.worldText.visible || m.worldText.color.a <= 0)) continue;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                      m.isWorldText ? worldTextPipeline : meshPipeline);
+                      blended(mi) ? worldTextPipeline
+                      : drawWireframe && wirePipeline != VK_NULL_HANDLE
+                          ? wirePipeline
+                          : meshPipeline);
     MeshPushConstants pc;
     pc.model = GetMesh3DWorldModel(mi);
     // Light sources draw as a solid sphere in their light colour, audio
@@ -1586,7 +1628,8 @@ void SceneRenderer::DrawMeshes(VkCommandBuffer cmd, const glm::mat4 &viewProj,
     vkCmdBindVertexBuffers(cmd, 0, 1, &m.vertexBuffer, offsets);
     vkCmdBindIndexBuffer(cmd, m.indexBuffer, 0, VK_INDEX_TYPE_UINT32);
 
-    // texMode: 0 untextured, 1 textured (lit), 2 textured unlit (video).
+    // texMode: 0 untextured, 1 textured (lit), 2 textured unlit (video),
+    // 6 sprite (unlit, blended by the image's alpha).
     auto drawRange = [&](uint32_t indexOffset, uint32_t indexCount,
                          const glm::vec3 &diffuse, float texMode,
                          VkDescriptorSet tex) {
@@ -1624,12 +1667,15 @@ void SceneRenderer::DrawMeshes(VkCommandBuffer cmd, const glm::mat4 &viewProj,
           continue;
         }
         drawRange(sm.indexOffset, sm.indexCount, sm.diffuse,
-                  sm.hasTexture ? 1.0f : 0.0f, sm.textureDescriptor);
+                  m.isSprite      ? 6.0f
+                  : sm.hasTexture ? 1.0f
+                                  : 0.0f,
+                  sm.textureDescriptor);
       }
     }
 
     // NPR ink outline around ordinary geometry (not editor markers or text).
-    if (outlineOn && !m.isWorldText && !m.isLight && !m.isCamera &&
+    if (outlineOn && !blended(mi) && !m.isLight && !m.isCamera &&
         !m.isAudioEmitter) {
       vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, outlinePipeline);
       vkCmdPushConstants(cmd, meshPipelineLayout,
@@ -2449,6 +2495,22 @@ void SceneRenderer::UpdateCamera3D(const ViewportInput &in) {
   if (!in.hovered)
     return;
 
+  if (camera3d.ortho) {
+    // 2D view: drag pans, wheel zooms at the cursor, WASD / arrows-style pan.
+    if (in.rmbDown || in.mmbDown)
+      camera3d.Pan(in.mouseDeltaX, in.mouseDeltaY, (float)height);
+    glm::vec2 move((in.dDown ? 1.0f : 0.0f) - (in.aDown ? 1.0f : 0.0f),
+                   (in.wDown ? 1.0f : 0.0f) - (in.sDown ? 1.0f : 0.0f));
+    const float step = camera3d.orthoSize * (in.shiftDown ? 3.0f : 1.0f) *
+                       in.deltaTime;
+    camera3d.position +=
+        camera3d.Right() * (move.x * step) + camera3d.Up() * (move.y * step);
+    if (in.scroll != 0.0f)
+      camera3d.ZoomAt(in.scroll, in.mouseX, in.mouseY, (float)width,
+                      (float)height);
+    return;
+  }
+
   // Mouselook only while the right mouse button is held — matches Unity
   // / Blender / UE conventions and avoids fighting ImGui hover state.
   if (in.rmbDown) {
@@ -2561,6 +2623,17 @@ bool SceneRenderer::GetMesh3DLocalBounds(size_t i, glm::vec3 &min,
     const glm::vec3 q(fit * glm::vec4(p, 1.0f));
     min = glm::min(min, q);
     max = glm::max(max, q);
+  }
+  return true;
+}
+
+bool SceneRenderer::GetMesh3DColliderBounds(size_t i, glm::vec3 &min,
+                                            glm::vec3 &max) const {
+  if (!GetMesh3DLocalBounds(i, min, max))
+    return false;
+  if (meshes3d[i].isSprite) {
+    min.z = -0.5f;
+    max.z = 0.5f;
   }
   return true;
 }
@@ -2778,6 +2851,13 @@ bool SceneRenderer::BindMesh3DSubmeshTexture(size_t i, uint32_t sub,
   sm.texturePath = path;
   sm.textureDescriptor = ds;
   sm.hasTexture = true;
+  if (meshes3d[i].isSprite) {
+    int w = 0, h = 0;
+    if (textureManager.GetTextureSize(path, w, h))
+      meshes3d[i].autoFit = glm::scale(
+          glm::mat4(1.0f), glm::vec3((float)w / kSpritePixelsPerUnit,
+                                     (float)h / kSpritePixelsPerUnit, 1.0f));
+  }
   cout << "[Tex] Bound '" << path << "' to surface " << sub << " ("
        << (sm.name.empty() ? "?" : sm.name) << ") of "
        << meshes3d[i].displayName << endl;
@@ -2791,40 +2871,60 @@ void SceneRenderer::ClearMesh3DSubmeshTexture(size_t i, uint32_t sub) {
   sm.texturePath.clear();
   sm.textureDescriptor = VK_NULL_HANDLE;
   sm.hasTexture = false;
+  if (meshes3d[i].isSprite)
+    meshes3d[i].autoFit = glm::mat4(1.0f);
 }
 
-glm::mat4 SceneRenderer::GetCamera3DView() const {
-  glm::vec3 forward = GetCameraForward();
-  return glm::lookAt(camera3d.position, camera3d.position + forward,
-                     glm::vec3(0.0f, 1.0f, 0.0f));
-}
+glm::mat4 SceneRenderer::GetCamera3DView() const { return camera3d.View(); }
 
 glm::mat4 SceneRenderer::GetCamera3DProj() const {
-  float aspect = (height > 0) ? (float)width / (float)height : 1.0f;
-  return glm::perspective(glm::radians(camera3d.fovDeg), aspect,
-                          camera3d.nearPlane, camera3d.farPlane);
+  return camera3d.Proj((height > 0) ? (float)width / (float)height : 1.0f);
 }
 
 bool SceneRenderer::ScreenToRay(float pxX, float pxY, glm::vec3 &outOrigin,
                                 glm::vec3 &outDir) const {
   if (width <= 0 || height <= 0)
     return false;
-  glm::mat4 invVP = glm::inverse(GetCamera3DProj() * GetCamera3DView());
-  // Panel pixel -> NDC (display is V-flipped, same as ScreenToGround).
-  float ndcX = 2.0f * (pxX / (float)width) - 1.0f;
-  float ndcY = 1.0f - 2.0f * (pxY / (float)height);
-  glm::vec4 nh = invVP * glm::vec4(ndcX, ndcY, 0.0f, 1.0f);
-  glm::vec4 fh = invVP * glm::vec4(ndcX, ndcY, 1.0f, 1.0f);
-  if (nh.w == 0.0f || fh.w == 0.0f)
-    return false;
-  glm::vec3 nw = glm::vec3(nh) / nh.w;
-  glm::vec3 fw = glm::vec3(fh) / fh.w;
-  glm::vec3 dir = fw - nw;
-  if (glm::dot(dir, dir) < 1e-12f)
-    return false;
-  outOrigin = nw;
-  outDir = glm::normalize(dir);
+  camera3d.Ray(pxX, pxY, (float)width, (float)height, outOrigin, outDir);
   return true;
+}
+
+bool SceneRenderer::GetMesh3DWorldBounds(size_t i, glm::vec3 &min,
+                                         glm::vec3 &max) const {
+  if (i >= meshes3d.size() || meshes3d[i].cpuPositions.empty())
+    return false;
+  glm::vec3 lo, hi;
+  GetMesh3DLocalBounds(i, lo, hi);
+  const glm::mat4 world = GetMesh3DWorldTRS(i);
+  min = glm::vec3(std::numeric_limits<float>::max());
+  max = -min;
+  for (int c = 0; c < 8; ++c) {
+    const glm::vec3 p(world * glm::vec4(c & 1 ? hi.x : lo.x, c & 2 ? hi.y : lo.y,
+                                        c & 4 ? hi.z : lo.z, 1.0f));
+    min = glm::min(min, p);
+    max = glm::max(max, p);
+  }
+  return true;
+}
+
+void SceneRenderer::FrameMeshes(int index) {
+  glm::vec3 lo(std::numeric_limits<float>::max()), hi(-lo);
+  bool any = false;
+  for (int pass = 0; pass < 2 && !any; ++pass)
+    for (size_t i = 0; i < meshes3d.size(); ++i) {
+      const Mesh3D &m = meshes3d[i];
+      if (index >= 0 ? !IsMesh3DInSubtree(i, (size_t)index)
+                     : pass == 0 && (m.isLight || m.isCamera || m.isAudioEmitter))
+        continue;
+      glm::vec3 a, b;
+      if (!GetMesh3DWorldBounds(i, a, b))
+        continue;
+      lo = glm::min(lo, a);
+      hi = glm::max(hi, b);
+      any = true;
+    }
+  if (any)
+    camera3d.Frame(lo, hi, height > 0 ? (float)width / (float)height : 1.0f);
 }
 
 namespace {
@@ -2856,7 +2956,8 @@ bool RayTriangleMT(const glm::vec3 &o, const glm::vec3 &d, const glm::vec3 &a,
 } // namespace
 
 bool SceneRenderer::PickMesh3DSurface(float pxX, float pxY, int &outMeshIndex,
-                                      int &outSubmesh) const {
+                                      int &outSubmesh,
+                                      glm::vec3 *outPoint) const {
   outMeshIndex = -1;
   outSubmesh = -1;
   glm::vec3 ro, rd;
@@ -2868,6 +2969,8 @@ bool SceneRenderer::PickMesh3DSurface(float pxX, float pxY, int &outMeshIndex,
     const Mesh3D &m = meshes3d[mi];
     if (m.cpuPositions.empty() || m.cpuIndices.empty())
       continue;
+    if (camera3d.ortho && m.isCamera && m.camProjection == 1)
+      continue; // not drawn either, see DrawMeshes
     glm::mat4 model = GetMesh3DWorldModel(mi);
     for (size_t i = 0; i + 2 < m.cpuIndices.size(); i += 3) {
       uint32_t ia = m.cpuIndices[i + 0];
@@ -2880,7 +2983,9 @@ bool SceneRenderer::PickMesh3DSurface(float pxX, float pxY, int &outMeshIndex,
       glm::vec3 b = glm::vec3(model * glm::vec4(m.cpuPositions[ib], 1.0f));
       glm::vec3 c = glm::vec3(model * glm::vec4(m.cpuPositions[ic], 1.0f));
       float t;
-      if (RayTriangleMT(ro, rd, a, b, c, t) && t < bestT) {
+      // Sprites on one layer are drawn in hierarchy order: the last wins.
+      if (RayTriangleMT(ro, rd, a, b, c, t) &&
+          t < bestT + (m.isSprite ? 1e-3f : 0.0f)) {
         bestT = t;
         outMeshIndex = (int)mi;
         // Map the hit triangle's first index to its owning surface range.
@@ -2897,40 +3002,9 @@ bool SceneRenderer::PickMesh3DSurface(float pxX, float pxY, int &outMeshIndex,
       }
     }
   }
+  if (outPoint && outMeshIndex >= 0)
+    *outPoint = ro + rd * bestT;
   return outMeshIndex >= 0;
-}
-
-void SceneRenderer::DragMesh3DScreen(size_t i, float dxPx, float dyPx,
-                                     int viewportHeight) {
-  if (i >= meshes3d.size() || viewportHeight <= 0)
-    return;
-  // Build camera basis identical to the render path.
-  float yawR = glm::radians(camera3d.yaw);
-  float pitchR = glm::radians(camera3d.pitch);
-  glm::vec3 forward;
-  forward.x = std::cos(yawR) * std::cos(pitchR);
-  forward.y = std::sin(pitchR);
-  forward.z = std::sin(yawR) * std::cos(pitchR);
-  forward = glm::normalize(forward);
-  glm::vec3 right = glm::normalize(glm::cross(forward, glm::vec3(0, 1, 0)));
-  glm::vec3 up = glm::normalize(glm::cross(right, forward));
-
-  glm::vec3 toObj = GetMesh3DWorldPosition(i) - camera3d.position;
-  float depth = std::max(0.1f, glm::dot(toObj, forward));
-
-  // World units per pixel at the object's depth: vertical FOV maps the
-  // viewport height to 2*depth*tan(fov/2) world units.
-  float worldPerPixel = 2.0f * depth *
-                        std::tan(glm::radians(camera3d.fovDeg) * 0.5f) /
-                        (float)viewportHeight;
-
-  glm::vec3 move = right * (dxPx * worldPerPixel) - up * (dyPx * worldPerPixel);
-  // userPosition is in the parent's space: bring the world-space move there.
-  if (meshes3d[i].parent >= 0)
-    move = glm::vec3(
-        glm::inverse(GetMesh3DWorldTRS((size_t)meshes3d[i].parent)) *
-        glm::vec4(move, 0.0f));
-  meshes3d[i].userPosition += move;
 }
 
 // ---------------------------------------------------------------------------
@@ -3016,11 +3090,11 @@ void SceneRenderer::InitGridResources() {
   dynState.dynamicStateCount = (uint32_t)dyn.size();
   dynState.pDynamicStates = dyn.data();
 
-  // view + proj (128 bytes — within the guaranteed push-constant minimum).
+  // viewProj + params (80 bytes).
   VkPushConstantRange pc{};
   pc.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
   pc.offset = 0;
-  pc.size = sizeof(glm::mat4) * 2;
+  pc.size = sizeof(glm::mat4) + sizeof(glm::vec4);
 
   VkPipelineLayoutCreateInfo li{};
   li.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
@@ -3060,11 +3134,23 @@ void SceneRenderer::DrawGrid3D(VkCommandBuffer cmd, const glm::mat4 &view,
     return;
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, grid3d.pipeline);
   struct PC {
-    glm::mat4 view;
-    glm::mat4 proj;
+    glm::mat4 viewProj;
+    glm::vec4 params;
   } pc;
-  pc.view = view;
-  pc.proj = proj;
+  pc.viewProj = proj * view;
+  // An orthographic view gets the grid it faces; the perspective one the
+  // plane the scene is built on.
+  ilmeee::ViewPlane plane =
+      content2D ? ilmeee::ViewPlane::Front : ilmeee::ViewPlane::Top;
+  if (proj[3][3] == 1.0f) {
+    const glm::vec3 f = glm::abs(glm::vec3(view[0][2], view[1][2], view[2][2]));
+    plane = f.y >= f.x && f.y >= f.z ? ilmeee::ViewPlane::Top
+            : f.z >= f.x            ? ilmeee::ViewPlane::Front
+                                    : ilmeee::ViewPlane::Side;
+  }
+  // Light lines on a dark background, dark ones on a light sky.
+  const float luma = 0.3f * bgColor.x + 0.6f * bgColor.y + 0.1f * bgColor.z;
+  pc.params = glm::vec4((float)plane, luma < 0.4f ? 1.0f : 0.0f, 0.0f, 0.0f);
   vkCmdPushConstants(cmd, grid3d.layout,
                      VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                      0, sizeof(PC), &pc);
@@ -3287,50 +3373,22 @@ void SceneRenderer::DrawSun(VkCommandBuffer cmd, const glm::mat4 &viewProj) {
 // Camera helpers / picking
 // ---------------------------------------------------------------------------
 
-glm::vec3 SceneRenderer::GetCameraForward() const {
-  float yawR = glm::radians(camera3d.yaw);
-  float pitchR = glm::radians(camera3d.pitch);
-  glm::vec3 forward;
-  forward.x = std::cos(yawR) * std::cos(pitchR);
-  forward.y = std::sin(pitchR);
-  forward.z = std::sin(yawR) * std::cos(pitchR);
-  return glm::normalize(forward);
-}
+glm::vec3 SceneRenderer::GetCameraForward() const { return camera3d.Forward(); }
 
 bool SceneRenderer::ScreenToGround(float pxX, float pxY,
                                    glm::vec3 &outWorld) const {
-  if (width <= 0 || height <= 0)
+  glm::vec3 origin, dir;
+  if (!ScreenToRay(pxX, pxY, origin, dir))
     return false;
-
-  // Rebuild the exact view/projection used by RenderSceneToTexture.
-  float aspect = (float)width / (float)height;
-  glm::vec3 forward = GetCameraForward();
-  glm::mat4 view = glm::lookAt(camera3d.position, camera3d.position + forward,
-                               glm::vec3(0.0f, 1.0f, 0.0f));
-  glm::mat4 proj = glm::perspective(glm::radians(camera3d.fovDeg), aspect,
-                                    camera3d.nearPlane, camera3d.farPlane);
-  glm::mat4 invVP = glm::inverse(proj * view);
-
-  // Panel pixel -> NDC. The displayed image is V-flipped (ImGui samples
-  // the framebuffer bottom-up), so panel-top maps to +Y in glm NDC.
-  float ndcX = 2.0f * (pxX / (float)width) - 1.0f;
-  float ndcY = 1.0f - 2.0f * (pxY / (float)height);
-
-  glm::vec4 nh = invVP * glm::vec4(ndcX, ndcY, 0.0f, 1.0f);
-  glm::vec4 fh = invVP * glm::vec4(ndcX, ndcY, 1.0f, 1.0f);
-  if (nh.w == 0.0f || fh.w == 0.0f)
-    return false;
-  glm::vec3 nw = glm::vec3(nh) / nh.w;
-  glm::vec3 fw = glm::vec3(fh) / fh.w;
-  glm::vec3 dir = fw - nw;
-  if (std::fabs(dir.y) < 1e-6f)
-    return false; // ray parallel to the ground
-
-  float t = -nw.y / dir.y;
-  glm::vec3 hit = nw + t * dir;
-  if (glm::dot(hit - camera3d.position, forward) <= 0.0f)
-    return false; // intersection is behind the camera
-  outWorld = hit;
+  const glm::vec3 n = ilmeee::ViewPlaneNormal(WorkPlane());
+  const float denom = glm::dot(dir, n);
+  if (std::fabs(denom) < 1e-6f)
+    return false; // ray parallel to the plane
+  const float t = -glm::dot(origin, n) / denom;
+  if (t <= 0.0f)
+    return false; // behind the camera
+  // On the plane exactly, without float noise.
+  outWorld = (origin + dir * t) * (glm::vec3(1.0f) - n);
   return true;
 }
 
@@ -3643,6 +3701,8 @@ bool SceneRenderer::RestoreEditorSnapshot(const EditorSnapshot &snapshot) {
     } else if (entity.path.rfind("<primitive:", 0) == 0) {
       if (entity.path.find("sphere") != std::string::npos)
         loaded = LoadSphere(entity.name);
+      else if (entity.path.find("sprite") != std::string::npos)
+        loaded = LoadSprite(entity.name);
       else if (entity.path.find("screen") != std::string::npos)
         loaded = LoadScreen(entity.name);
       else if (entity.path.find("plane") != std::string::npos)
@@ -4014,7 +4074,9 @@ bool SceneRenderer::ComputePlayerCameraMatrices(float aspect, glm::mat4 &view,
   if (cam->camProjection == 1) {
     float h = cam->camOrthoSize;
     float w = h * aspect;
-    proj = glm::ortho(-w, w, -h, h, cam->camNear, cam->camFar);
+    // 0..1 depth: with a GL-style range Vulkan clips everything closer than
+    // the middle of near..far.
+    proj = glm::orthoRH_ZO(-w, w, -h, h, cam->camNear, cam->camFar);
   } else {
     proj = glm::perspective(glm::radians(cam->camFov), aspect, cam->camNear,
                             cam->camFar);
@@ -4324,12 +4386,13 @@ void SceneRenderer::RecordWorld(VkCommandBuffer cmd, const glm::mat4 &view3d,
                                 const glm::mat4 &proj3d, WorldView viewKind) {
   const bool editor = viewKind == WorldView::Editor;
   glm::mat4 vp3d = proj3d * view3d;
-  if (editor && sunVisible && sun.pipeline != VK_NULL_HANDLE)
+  // The sun disc is a sky decoration: no sky in an orthographic view.
+  if (editor && sunVisible && proj3d[3][3] != 1.0f && sun.pipeline != VK_NULL_HANDLE)
     DrawSun(cmd, vp3d);
   if (editor && grid3dVisible && grid3d.pipeline != VK_NULL_HANDLE)
     DrawGrid3D(cmd, view3d, proj3d);
   if (!meshes3d.empty() && meshPipeline != VK_NULL_HANDLE)
-    DrawMeshes(cmd, vp3d, /*drawMarkers=*/editor);
+    DrawMeshes(cmd, vp3d, /*drawMarkers=*/editor, editor && wireframe);
   if (editor && gizmoVisible && gizmoPipeline != VK_NULL_HANDLE)
     DrawGizmos(cmd, vp3d);
 }
@@ -4623,6 +4686,33 @@ bool SceneRenderer::LoadScreen(const std::string &name, float width,
   for (SubMesh &sm : mesh.submeshes)
       sm.diffuse = glm::vec3(0.06f, 0.06f, 0.08f);
   mesh.video.enabled = true;
+  meshes3d.push_back(std::move(mesh));
+  return true;
+}
+
+bool SceneRenderer::LoadSprite(const std::string &name) {
+  if (device == VK_NULL_HANDLE)
+    return false;
+  const glm::vec3 n(0.0f, 0.0f, 1.0f);
+  std::vector<MeshVertex> verts = {
+      {{-0.5f, -0.5f, 0.0f}, n, {0.0f, 1.0f}},
+      {{0.5f, -0.5f, 0.0f}, n, {1.0f, 1.0f}},
+      {{0.5f, 0.5f, 0.0f}, n, {1.0f, 0.0f}},
+      {{-0.5f, 0.5f, 0.0f}, n, {0.0f, 0.0f}},
+  };
+  std::vector<uint32_t> idx = {0, 1, 2, 0, 2, 3};
+  Mesh3D mesh;
+  mesh.path = "<primitive:sprite>";
+  mesh.displayName = name;
+  mesh.aabbMin = glm::vec3(-0.5f, -0.5f, 0.0f);
+  mesh.aabbMax = glm::vec3(0.5f, 0.5f, 0.0f);
+  mesh.isSprite = true;
+  if (!UploadMeshBuffers(mesh, verts, idx)) {
+    DestroyMesh(mesh);
+    return false;
+  }
+  for (SubMesh &sm : mesh.submeshes)
+    sm.diffuse = glm::vec3(1.0f);
   meshes3d.push_back(std::move(mesh));
   return true;
 }

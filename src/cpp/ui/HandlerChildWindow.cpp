@@ -3,6 +3,7 @@
 #include "../../../include/core_engine/MovementScript.hpp"
 #include "../../../include/core_engine/InspectMode.hpp"
 #include "../../../include/core_engine/Prefab.hpp"
+#include "../../../include/core_engine/ProjectIdentity.hpp"
 #include "../../../include/core_engine/SceneLoader.hpp"
 #include "../../../include/core_engine/UserDataDir.hpp"
 #include "../../../include/core_engine/core_editor/EditorDockSpace.hpp"
@@ -22,9 +23,15 @@
 
 static const char *kSpawnNames[] = {"Cube",   "Sphere",       "Plane",
                                     "Light",  "Camera",       "Audio Source",
-                                    "Video Screen", "Text (3D)", "Canvas"};
+                                    "Video Screen", "Text (3D)", "Sprite",
+                                    "Canvas"};
 // Scene objects SpawnSceneObject can create; the entry after them is Canvas.
-static constexpr int kSpawnObjectCount = 8;
+static constexpr int kSpawnObjectCount = 9;
+static constexpr int kSpawnSprite = 8;
+// Create-menu order: 2D projects list the Sprite first.
+static int SpawnKindAt(int row, bool is2D) {
+  return !is2D ? row : row == 0 ? kSpawnSprite : row - 1;
+}
 
 namespace {
 // Explorer sends absolute file paths. Keep scene references project-relative
@@ -132,6 +139,27 @@ int MainWindow::SelectedMeshIndex() const {
     if (sceneRenderer->GetMesh3DName(i) == objectName)
       return (int)i;
   return -1;
+}
+
+void MainWindow::SelectMesh(size_t index, int surface) {
+  std::snprintf(objectName, sizeof(objectName), "%s",
+                sceneRenderer->GetMesh3DName(index).c_str());
+  selectedUiElement = -1;
+  selectedSurface = surface;
+}
+
+std::string MainWindow::UniqueMeshName(const std::string &base,
+                                       int except) const {
+  const auto taken = [&](const std::string &s) {
+    for (size_t i = 0; i < sceneRenderer->GetMesh3DCount(); ++i)
+      if ((int)i != except && sceneRenderer->GetMesh3DName(i) == s)
+        return true;
+    return false;
+  };
+  std::string name = base;
+  for (int n = 1; taken(name); ++n)
+    name = base + " " + std::to_string(n);
+  return name;
 }
 
 bool MainWindow::SceneStructureLocked() const { return !builder.IsStopped(); }
@@ -267,15 +295,8 @@ int MainWindow::SpawnSceneObject(int kind, int parent,
     return -1;
   const char *base = kSpawnNames[kind];
   // Auto-number so repeated adds don't collide by name (selection is by name).
-  std::string name = base;
-  auto taken = [&](const std::string &s) {
-    for (size_t i = 0; i < sceneRenderer->GetMesh3DCount(); ++i)
-      if (sceneRenderer->GetMesh3DName(i) == s)
-        return true;
-    return false;
-  };
-  for (int n = 1; taken(name); ++n)
-    name = std::string(base) + " " + std::to_string(n);
+  const std::string name = UniqueMeshName(base);
+  const bool is2D = sceneRenderer->IsContent2D();
 
   bool ok = false;
   if (kind == 0)
@@ -288,11 +309,14 @@ int MainWindow::SpawnSceneObject(int kind, int parent,
     ok = sceneRenderer->LoadLight(name, 0, glm::vec3(1.0f, 0.96f, 0.88f), 1.0f,
                                   10.0f, 30.0f, 1.05f);
   else if (kind == 4)
-    ok = sceneRenderer->LoadCamera(name);
+    ok = is2D ? sceneRenderer->LoadCamera(name, 1, 60.0f, 5.4f)
+              : sceneRenderer->LoadCamera(name);
   else if (kind == 5)
     ok = sceneRenderer->LoadAudioSource(name);
   else if (kind == 6)
     ok = sceneRenderer->LoadScreen(name);
+  else if (kind == kSpawnSprite)
+    ok = sceneRenderer->LoadSprite(name);
   else
     ok = sceneRenderer->LoadWorldText(name);
   if (!ok)
@@ -301,10 +325,21 @@ int MainWindow::SpawnSceneObject(int kind, int parent,
   size_t idx = sceneRenderer->GetMesh3DCount() - 1;
   glm::vec3 spawnPos = localPosition;
   glm::vec3 spawnRot(0.0f);
-  if ((kind == 6 || kind == 7) && parent < 0) {
+  const bool flat = kind == 6 || kind == 7 || kind == kSpawnSprite;
+  if (is2D && parent < 0) {
+    // XY scene: flat things already face the camera, which needs distance.
+    if (kind == 4 && spawnPos.z == 0.0f)
+      spawnPos.z = 10.0f;
+  } else if (flat && parent < 0 && sceneRenderer->camera3d.ortho) {
+    spawnRot = ilmeee::ViewPlaneFacing(sceneRenderer->camera3d.plane);
+    // Off the plane, so a flat object on the ground does not z-fight with it.
+    if (sceneRenderer->camera3d.plane == ilmeee::ViewPlane::Top)
+      spawnPos.y += 0.01f;
+  } else if (flat && parent < 0) {
     // Stand screens on the ground. Text keeps its requested origin; both
     // face the editor camera initially and remain ordinary rotatable meshes.
     if (kind == 6) spawnPos.y += 0.45f + 0.5f;
+    if (kind == kSpawnSprite) spawnPos.y += 0.5f;
     const glm::vec3 toCam = sceneRenderer->camera3d.position - spawnPos;
     spawnRot.y = glm::degrees(std::atan2(toCam.x, toCam.z));
   } else if (kind == 5 && parent < 0) {
@@ -370,12 +405,15 @@ void MainWindow::RenderHierarchyWindow() {
   const bool locked = SceneStructureLocked();
 
   auto createMenu = [&](int parent) {
-    for (int k = 0; k < kSpawnObjectCount; ++k)
+    for (int row = 0; row < kSpawnObjectCount; ++row) {
+      const int k =
+          SpawnKindAt(row, sceneRenderer && sceneRenderer->IsContent2D());
       if (MenuItem(kSpawnNames[k], nullptr, false, !locked)) {
         op = Op::Spawn;
         opKind = k;
         opParent = parent;
       }
+    }
     if (parent < 0 && MenuItem(kSpawnNames[kSpawnObjectCount], nullptr, false,
                                 !locked && !hasGameUiCanvas))
       op = Op::SpawnCanvas;
@@ -478,6 +516,8 @@ void MainWindow::RenderHierarchyWindow() {
         svgPath = "assets/icons/svg/ui_video.svg";
       } else if (sceneRenderer->meshes3d[i].isWorldText) {
         svgPath = "assets/icons/svg/ui_text3d.svg";
+      } else if (sceneRenderer->meshes3d[i].isSprite) {
+        svgPath = "assets/icons/svg/ext_image.svg";
       }
 
       svgIcons.DrawIcon(svgPath, 15);
@@ -1022,15 +1062,18 @@ void MainWindow::RenderInspectorWindow() {
     bool hdrCam = sceneRenderer->IsMesh3DCamera((size_t)meshIdx);
     bool hdrLight = sceneRenderer->IsMesh3DLight((size_t)meshIdx);
     bool hdrText = sceneRenderer->meshes3d[(size_t)meshIdx].isWorldText;
+    bool hdrSprite = sceneRenderer->meshes3d[(size_t)meshIdx].isSprite;
     const char *hdrIcon =
         hdrCam     ? "assets/icons/svg/camera.svg"
         : hdrLight ? "assets/icons/svg/ui_lighting.svg"
         : hdrText  ? "assets/icons/svg/ui_text3d.svg"
+        : hdrSprite ? "assets/icons/svg/ext_image.svg"
                    : "assets/icons/svg/ui_scene.svg";
     const char *hdrTag =
         hdrCam     ? "Camera"
         : hdrLight ? "Light"
         : hdrText  ? "3D Text"
+        : hdrSprite ? "Sprite"
         : (sceneRenderer->GetMesh3DBoneCount((size_t)meshIdx) > 0)
             ? "Skinned Mesh"
             : "GameObject";
@@ -1518,7 +1561,7 @@ void MainWindow::RenderInspectorWindow() {
   // geometry, e.g. markers).
   const auto fitCollider = [&](ilmeee::ColliderComponent &collider) {
     glm::vec3 lo(-0.5f), hi(0.5f);
-    sceneRenderer->GetMesh3DLocalBounds((size_t)meshIdx, lo, hi);
+    sceneRenderer->GetMesh3DColliderBounds((size_t)meshIdx, lo, hi);
     ilmeee::FitColliderToBounds(collider, lo, hi);
   };
 
@@ -1937,7 +1980,9 @@ void MainWindow::RenderSceneToolbarView(ImVec2 parentPos, ImVec2 parentSize) {
       }
       if (IsItemHovered())
         SetTooltip("%s (%d)%s", kToolNames[k], k + 1,
-                   k == 0 ? " - drag in screen plane" : " - Ctrl to snap");
+                   k == 0   ? " - drag any object to move it"
+                   : k == 1 ? " - use the arrows, or drag any object"
+                            : " - Ctrl to snap");
     }
 
     SameLine(0, 6);
@@ -1956,7 +2001,7 @@ void MainWindow::RenderSceneToolbarView(ImVec2 parentPos, ImVec2 parentSize) {
     if (gridVis)
       PopStyleColor();
     if (IsItemHovered())
-      SetTooltip("Toggle 3D Grid (%s)", gridVis ? "Visible" : "Hidden");
+      SetTooltip("Toggle Grid (%s)", gridVis ? "Visible" : "Hidden");
 
     // Snap toggle
     SameLine(0, 3);
@@ -1971,24 +2016,56 @@ void MainWindow::RenderSceneToolbarView(ImVec2 parentPos, ImVec2 parentSize) {
     if (snapOn)
       PopStyleColor();
     if (IsItemHovered())
-      SetTooltip("Snap to Grid (%s)", snapOn ? "On" : "Off");
+      SetTooltip("Snap to Grid (%s)\nMoves in 0.25 steps; hold Ctrl for the "
+                 "opposite",
+                 snapOn ? "On" : "Off");
 
     // View mode selector
     SameLine(0, 4);
-    static int viewMode = 1; // Default 3D
-    const char *viewModes[] = {"2D", "3D", "Wireframe"};
-    SetNextItemWidth(78);
-    Combo("##ViewMode", &viewMode, viewModes, IM_ARRAYSIZE(viewModes));
+    auto &cam = sceneRenderer->camera3d;
+    const auto segment = [&](const char *label, bool on, const char *tip) {
+      PushStyleColor(ImGuiCol_Button, on ? ImVec4(0.22f, 0.50f, 0.95f, 0.95f)
+                                         : ImVec4(0.16f, 0.18f, 0.22f, 0.70f));
+      const bool clicked = Button(label, ImVec2(32, 0));
+      PopStyleColor();
+      if (IsItemHovered())
+        SetTooltip("%s", tip);
+      return clicked && !on;
+    };
+    if (segment("2D", cam.ortho,
+                "2D view: flat, no perspective\n"
+                "Drag with the right / middle button to pan, wheel to zoom")) {
+      sceneRenderer->SetView2D(cam.plane);
+      RecordEditorHistory();
+    }
+    SameLine(0, 1);
+    if (segment("3D", !cam.ortho,
+                "3D view: hold the right button to look, WASD / QE to fly")) {
+      sceneRenderer->SetView3D();
+      RecordEditorHistory();
+    }
+    if (cam.ortho) {
+      static const char *kPlanes[] = {"Front (XY)", "Top (XZ)", "Side (ZY)"};
+      SameLine(0, 4);
+      SetNextItemWidth(104);
+      int plane = (int)cam.plane;
+      if (Combo("##ViewPlane", &plane, kPlanes, IM_ARRAYSIZE(kPlanes))) {
+        sceneRenderer->SetView2D((ilmeee::ViewPlane)plane);
+        RecordEditorHistory();
+      }
+      if (IsItemHovered())
+        SetTooltip("Side the 2D view looks from");
+    }
 
     // Reset camera
     SameLine(0, 4);
     if (Button(ICON_UI_REFRESH "##ResetCam")) {
-      ::Log("Resetting camera view", Debug::LogLevel::INFO);
       sceneRenderer->ResetCamera();
+      sceneRenderer->FrameMeshes();
       RecordEditorHistory();
     }
     if (IsItemHovered())
-      SetTooltip("Reset Scene Camera");
+      SetTooltip("Fit the whole scene in view\nF: fit the selected object");
 
     // Compact Viewport Settings Popover (Zoom, Grid Size, Grid/BG Color)
     SameLine(0, 3);
@@ -2003,12 +2080,39 @@ void MainWindow::RenderSceneToolbarView(ImVec2 parentPos, ImVec2 parentSize) {
       Separator();
 
       SetNextItemWidth(130);
-      if (SliderFloat("Camera Zoom", &sceneRenderer->zoom, 1.0f, 10.0f,
-                      "%.2fx")) {
-        sceneRenderer->SetCameraZoom(sceneRenderer->zoom);
+      if (cam.ortho) {
+        float visible = cam.orthoSize * 2.0f;
+        if (SliderFloat("Visible Height", &visible, 1.0f, 200.0f, "%.1f units",
+                        ImGuiSliderFlags_Logarithmic |
+                            ImGuiSliderFlags_AlwaysClamp))
+          cam.orthoSize = visible * 0.5f;
+      } else {
+        SliderFloat("Field of View", &cam.fovDeg, 20.0f, 100.0f, "%.0f deg",
+                    ImGuiSliderFlags_AlwaysClamp);
       }
       if (IsItemDeactivatedAfterEdit())
         RecordEditorHistory();
+
+      BeginDisabled(!sceneRenderer->WireframeAvailable());
+      bool wire = sceneRenderer->IsWireframe();
+      if (Checkbox("Wireframe", &wire))
+        sceneRenderer->SetWireframe(wire);
+      EndDisabled();
+
+      if (!projectHandler.projectPath.empty()) {
+        int type = sceneRenderer->IsContent2D() ? 0 : 1;
+        SetNextItemWidth(130);
+        if (Combo("Project Type", &type, "2D\0003D\0")) {
+          if (ilmeee::WriteProjectIs2D(projectHandler.projectPath, type == 0))
+            ApplyProjectDimension(type == 0, true);
+          else
+            PushMessage("[WARNING] Could not save the project type");
+        }
+        if (IsItemHovered())
+          SetTooltip("What the project opens as, the plane objects are placed\n"
+                     "and dragged on, and what new cameras look like.\n"
+                     "Existing objects are not changed.");
+      }
 
       float gridSize = sceneRenderer->GetGridSize();
       SetNextItemWidth(130);
@@ -2048,6 +2152,25 @@ void MainWindow::RenderSceneToolbarView(ImVec2 parentPos, ImVec2 parentSize) {
   PopStyleVar(3);
 }
 
+void MainWindow::ApplyProjectDimension(bool is2D, bool resetView) {
+  auto &cam = sceneRenderer->camera3d;
+  sceneRenderer->SetContent2D(is2D);
+  if (!resetView)
+    return;
+  orientationGizmo.animating = false;
+  cam.Enter3D();
+  cam.plane = is2D ? ilmeee::ViewPlane::Front : ilmeee::ViewPlane::Top;
+  if (!is2D)
+    return;
+  // The first switch to 3D shows the layers from an angle instead of the same
+  // flat picture.
+  cam.Set3DPose(glm::vec3(0.0f, 0.0f, 10.0f), -90.0f, 0.0f);
+  sceneRenderer->SetView2D(cam.plane);
+  cam.yaw3D = -118.0f;
+  cam.pitch3D = -14.0f;
+  cam.orthoSize = 6.5f; // the default camera's frame with some margin
+}
+
 void MainWindow::EnsureSceneLoaded() {
   if (!sceneRenderer) return;
   const std::string activeProject = projectHandler.projectPath;
@@ -2057,6 +2180,9 @@ void MainWindow::EnsureSceneLoaded() {
 
   sceneRenderer->ClearMeshes3D();
   projectHandler.currentScene.objects.clear();
+  const bool is2D =
+      !activeProject.empty() && ilmeee::ReadProjectIs2D(activeProject);
+  ApplyProjectDimension(is2D, true);
   if (activeProject.empty()) {
     projectHandler.currentScenePath.clear();
     projectHandler.currentSceneName.clear();
@@ -2088,7 +2214,7 @@ void MainWindow::EnsureSceneLoaded() {
     const fs::path mainScene = scenesDir / "main.ilmeeescene";
     ilmeee::IlmeeeScene scene;
     if (!ilmeee::LoadScene(mainScene.string(), scene)) {
-      scene = ilmeee::DefaultScene();
+      scene = is2D ? ilmeee::DefaultScene2D() : ilmeee::DefaultScene();
       ilmeee::SaveScene(mainScene.string(), scene);
       ::Log("Created default scene at " + mainScene.string(),
             Debug::LogLevel::SUCCESS);
@@ -2166,6 +2292,12 @@ void MainWindow::RenderSceneWindow() {
     vpIn.mouseDeltaX = dragDelta.x;
     vpIn.mouseDeltaY = dragDelta.y;
     vpIn.scroll = io.MouseWheel;
+    vpIn.mmbDown = IsMouseDown(ImGuiMouseButton_Middle);
+    {
+      const ImVec2 origin = GetCursorScreenPos(); // the image goes here
+      vpIn.mouseX = io.MousePos.x - origin.x;
+      vpIn.mouseY = io.MousePos.y - origin.y;
+    }
     if (sceneFocusMode && !gameCameraView) {
       // Captured mouse: motion looks around without the right button (the
       // renderer's mouselook keys off rmbDown), keys fly from anywhere, and
@@ -2177,7 +2309,8 @@ void MainWindow::RenderSceneWindow() {
       vpIn.scroll = sceneFocusWheel;
     }
     sceneFocusDX = sceneFocusDY = sceneFocusWheel = 0.0f;
-    if (vpIn.hovered && !io.WantTextInput) {
+    // Not with Ctrl: Ctrl+S / Ctrl+D would nudge the camera.
+    if (vpIn.hovered && !io.WantTextInput && !io.KeyCtrl) {
       vpIn.wDown = IsKeyDown(ImGuiKey_W);
       vpIn.aDown = IsKeyDown(ImGuiKey_A);
       vpIn.sDown = IsKeyDown(ImGuiKey_S);
@@ -2213,7 +2346,8 @@ void MainWindow::RenderSceneWindow() {
       sceneRenderer->UpdateCamera3D(vpIn);
       const bool cameraContinuousInput =
           vpIn.hovered &&
-          (vpIn.rmbDown || vpIn.wDown || vpIn.aDown || vpIn.sDown ||
+          (vpIn.rmbDown || (vpIn.mmbDown && sceneRenderer->camera3d.ortho) ||
+           vpIn.wDown || vpIn.aDown || vpIn.sDown ||
            vpIn.dDown || vpIn.qDown || vpIn.eDown);
       if (cameraContinuousInput)
         viewportCameraHistoryActive = true;
@@ -2248,7 +2382,11 @@ void MainWindow::RenderSceneWindow() {
       }
       Image((ImTextureID)sceneDesc, imageSize, ImVec2(0, 1), ImVec2(1, 0));
       if (sceneFocusMode && !gameCameraView) {
-        const char *hint = "SCENE FOCUS   WASD move  Q/E down/up  Mouse look  "
+        const char *hint =
+            sceneRenderer->camera3d.ortho
+                ? "SCENE FOCUS   WASD / mouse pan  Shift faster  Wheel zoom   "
+                  "Esc / Ctrl+Shift+F exit"
+                : "SCENE FOCUS   WASD move  Q/E down/up  Mouse look  "
                            "Shift faster  Wheel forward   Esc / Ctrl+Shift+F exit";
         const ImVec2 r0 = GetItemRectMin();
         const ImVec2 r1 = GetItemRectMax();
@@ -2378,12 +2516,30 @@ void MainWindow::RenderSceneWindow() {
               sceneRenderer->SetEditMode((SceneRenderer::EditMode)k);
         }
         const int sel = SelectedMeshIndex();
-        if (sel >= 0 && !SceneStructureLocked() &&
+        // F fits the selection (or everything) in the view.
+        if (vpIn.hovered && !io.WantTextInput && !io.KeyCtrl && !io.KeyAlt &&
+            !io.KeyShift && !sceneFocusMode && IsKeyPressed(ImGuiKey_F, false)) {
+          orientationGizmo.animating = false;
+          sceneRenderer->FrameMeshes(sel);
+          RecordEditorHistory();
+        }
+        // Sprites have no shading to tell them apart: outline the selected one.
+        if (sel >= 0 && sceneRenderer->meshes3d[(size_t)sel].isSprite &&
+            !objectDrag.active)
+          ilmeee::DrawObjectBounds(*sceneRenderer, (size_t)sel, vpMin, vpSize,
+                                   IM_COL32(90, 170, 255, 230));
+        if (sel >= 0 && objectDrag.mesh < 0 && !SceneStructureLocked() &&
             !CollabLockedByOther((size_t)sel)) {
           const ilmeee::GizmoResult g = ilmeee::TransformGizmo(
               *sceneRenderer, (size_t)sel, sceneRenderer->GetEditMode(), vpMin,
               vpSize, vpFree, transformGizmo);
           gizmoOwnsMouse |= g.usingMouse;
+          if (g.centerPressed) {
+            clickSelectMesh = -1;
+            ilmeee::BeginObjectDrag(
+                *sceneRenderer, (size_t)sel,
+                sceneRenderer->GetMesh3DWorldPosition((size_t)sel), objectDrag);
+          }
           if (g.editFinished)
             RecordEditorHistory();
         } else {
@@ -2394,7 +2550,7 @@ void MainWindow::RenderSceneWindow() {
                             vpIn.eDown || (vpIn.hovered && vpIn.scroll != 0.0f);
         const ilmeee::GizmoResult o = ilmeee::OrientationGizmo(
             *sceneRenderer, sel, vpMin, vpSize,
-            vpFree && transformGizmo.active < 0, flying, vpIn.deltaTime,
+            vpFree && transformGizmo.active < 0 && objectDrag.mesh < 0, flying, vpIn.deltaTime,
             orientationGizmo);
         gizmoOwnsMouse |= o.usingMouse;
         if (o.editFinished)
@@ -2443,7 +2599,8 @@ void MainWindow::RenderSceneWindow() {
 
       // Drop target: drag a file from the Explorer onto the viewport. Models
       // (.obj/.pmx/.fbx) spawn at the drop point projected onto the ground;
-      // images bind as the texture of the surface under the cursor.
+      // images bind as the texture of the model surface under the cursor, or
+      // become a Sprite anywhere else (always, in a 2D project).
       if (!SceneStructureLocked() && BeginDragDropTarget()) {
         if (const ImGuiPayload *pl = AcceptDragDropPayload("ASSET_PATH")) {
           std::string assetPath((const char *)pl->Data);
@@ -2489,9 +2646,11 @@ void MainWindow::RenderSceneWindow() {
               if (sceneRenderer->ScreenToGround(lx, ly, world))
                 sceneRenderer->SetMesh3DTransform(idx, world, glm::vec3(0.0f),
                                                   glm::vec3(1.0f));
-              std::snprintf(objectName, sizeof(objectName), "%s",
-                            sceneRenderer->GetMesh3DName(idx).c_str());
-              selectedUiElement = -1;
+              // Two copies of a file must not share a name: selection is by
+              // name, so only the first could ever be selected.
+              sceneRenderer->meshes3d[idx].displayName = UniqueMeshName(
+                  sceneRenderer->GetMesh3DName(idx), (int)idx);
+              SelectMesh(idx, -1);
               projectHandler.ShowNotification("Model added", fname,
                                               ImVec4(0.3f, 1.0f, 0.3f, 1.0f));
               RecordEditorHistory();
@@ -2501,7 +2660,11 @@ void MainWindow::RenderSceneWindow() {
             }
           } else if (isImage) {
             int hm = -1, hs = -1;
-            if (sceneRenderer->PickMesh3DSurface(lx, ly, hm, hs) && hm >= 0) {
+            if (!sceneRenderer->IsContent2D() &&
+                sceneRenderer->PickMesh3DSurface(lx, ly, hm, hs) && hm >= 0 &&
+                !sceneRenderer->meshes3d[(size_t)hm].isSprite &&
+                !sceneRenderer->IsMesh3DCamera((size_t)hm) &&
+                !sceneRenderer->IsMesh3DLight((size_t)hm)) {
               const bool bound = sceneRenderer->BindMesh3DSubmeshTexture(
                   (size_t)hm, (uint32_t)hs, assetPath);
               if (bound) {
@@ -2518,10 +2681,33 @@ void MainWindow::RenderSceneWindow() {
                                                 ImVec4(1.0f, 0.4f, 0.2f, 1.0f));
               }
             } else {
-              projectHandler.ShowNotification(
-                  "Drop on a surface",
-                  "Hover a model surface to bind the image",
-                  ImVec4(1.0f, 0.8f, 0.2f, 1.0f));
+              const int created =
+                  SpawnSceneObject(kSpawnSprite, -1, dropPoint());
+              if (created >= 0 && sceneRenderer->BindMesh3DSubmeshTexture(
+                                      (size_t)created, 0, assetPath)) {
+                auto &mesh = sceneRenderer->meshes3d[(size_t)created];
+                const std::string stem =
+                    std::filesystem::path(assetPath).stem().string();
+                if (!stem.empty())
+                  mesh.displayName = UniqueMeshName(stem, created);
+                if (!sceneRenderer->IsContent2D()) {
+                  // 100 px = 1 unit makes photos house-sized next to models.
+                  const float size = std::max(mesh.autoFit[0][0],
+                                              mesh.autoFit[1][1]);
+                  if (size > 3.0f)
+                    mesh.userScale = glm::vec3(3.0f / size);
+                  if (!sceneRenderer->camera3d.ortho) // stand on the ground
+                    mesh.userPosition.y =
+                        0.5f * mesh.autoFit[1][1] * mesh.userScale.y;
+                }
+                SelectMesh((size_t)created, 0);
+                RecordEditorHistory();
+                projectHandler.ShowNotification("Sprite added", fname,
+                                                ImVec4(0.3f, 1.0f, 0.3f, 1.0f));
+              } else {
+                projectHandler.ShowNotification("Sprite failed", fname,
+                                                ImVec4(1.0f, 0.4f, 0.2f, 1.0f));
+              }
             }
           } else if (isVideo) {
             // On a model surface: that surface becomes the screen. On empty
@@ -2646,48 +2832,58 @@ void MainWindow::RenderSceneWindow() {
         dl->PopClipRect();
       }
 
-      // LMB click on the viewport ray-picks the mesh + surface under the
-      // cursor. Populates the Inspector Name field (which drives the
-      // Hierarchy highlight) and records the hit surface so the Inspector
-      // can target it for texturing.
-      if (!gizmoOwnsMouse && IsItemClicked(ImGuiMouseButton_Left) &&
-          sceneRenderer->HasMesh3D()) {
-        const ImVec2 pickMin = GetItemRectMin();
-        ImVec2 mp = GetMousePos();
-        int hitMesh = -1, hitSurface = -1;
-        if (sceneRenderer->PickMesh3DSurface(mp.x - pickMin.x, mp.y - pickMin.y,
-                                             hitMesh, hitSurface)) {
-          const std::string &nm = sceneRenderer->GetMesh3DName((size_t)hitMesh);
-          std::snprintf(objectName, sizeof(objectName), "%s", nm.c_str());
-          selectedUiElement = -1;
-          selectedSurface = hitSurface;
+      // LMB on an object selects it (Inspector + Hierarchy follow the name,
+      // the surface is what the Inspector textures) and, with the Select or
+      // Move tool, dragging carries it along: see ObjectDrag.
+      {
+        const ImVec2 vpMin = GetItemRectMin();
+        const ImVec2 vpSize = GetItemRectSize();
+        if (!gizmoOwnsMouse && IsItemClicked(ImGuiMouseButton_Left) &&
+            sceneRenderer->HasMesh3D()) {
+          const ImVec2 mp = GetMousePos();
+          int hitMesh = -1, hitSurface = -1;
+          glm::vec3 hitPoint(0.0f);
+          if (sceneRenderer->PickMesh3DSurface(mp.x - vpMin.x, mp.y - vpMin.y,
+                                               hitMesh, hitSurface,
+                                               &hitPoint)) {
+            const int sel = SelectedMeshIndex();
+            int target = hitMesh;
+            clickSelectMesh = -1;
+            if (sel >= 0 && sel != hitMesh && selectedUiElement == -1 &&
+                sceneRenderer->IsMesh3DInSubtree((size_t)hitMesh, (size_t)sel)) {
+              target = sel; // part of the selected group: move the group
+              clickSelectMesh = hitMesh;
+              clickSelectSurface = hitSurface;
+            } else {
+              SelectMesh((size_t)hitMesh, hitSurface);
+            }
+            const auto mode = sceneRenderer->GetEditMode();
+            if ((mode == SceneRenderer::EditMode::SELECT ||
+                 mode == SceneRenderer::EditMode::MOVE) &&
+                !SceneStructureLocked() && !CollabLockedByOther((size_t)target))
+              ilmeee::BeginObjectDrag(*sceneRenderer, (size_t)target, hitPoint,
+                                      objectDrag);
+          }
         }
-      }
-      // LMB drag → move the currently-selected mesh in screen plane. Only
-      // in the Select tool; Move/Rotate/Scale go through the gizmo.
-      int selIdx = -1;
-      for (size_t i = 0; i < sceneRenderer->GetMesh3DCount(); ++i) {
-        if (sceneRenderer->GetMesh3DName(i) == objectName) {
-          selIdx = (int)i;
-          break;
+        if (objectDrag.mesh >= 0) {
+          // Play started, or another editor got the object's lock first.
+          if (SceneStructureLocked() ||
+              ((size_t)objectDrag.mesh < sceneRenderer->GetMesh3DCount() &&
+               CollabLockedByOther((size_t)objectDrag.mesh))) {
+            objectDrag = {};
+          } else if (ilmeee::UpdateObjectDrag(*sceneRenderer, vpMin, vpSize,
+                                              objectDrag)
+                         .editFinished) {
+            RecordEditorHistory();
+          }
+          if (objectDrag.active)
+            clickSelectMesh = -1;
         }
-      }
-      const bool dragging = IsItemHovered() && !gizmoOwnsMouse &&
-                            sceneRenderer->GetEditMode() ==
-                                SceneRenderer::EditMode::SELECT &&
-                            IsMouseDragging(ImGuiMouseButton_Left) &&
-                            !IsMouseDown(ImGuiMouseButton_Right) && selIdx >= 0 &&
-                            !SceneStructureLocked();
-      if (dragging) {
-        viewportDragHistoryActive = true;
-        ImVec2 md = GetIO().MouseDelta;
-        if (md.x != 0.0f || md.y != 0.0f) {
-          sceneRenderer->DragMesh3DScreen((size_t)selIdx, md.x, md.y,
-                                          (int)contentSize.y);
+        if (clickSelectMesh >= 0 && !IsMouseDown(ImGuiMouseButton_Left)) {
+          if ((size_t)clickSelectMesh < sceneRenderer->GetMesh3DCount())
+            SelectMesh((size_t)clickSelectMesh, clickSelectSurface);
+          clickSelectMesh = -1;
         }
-      } else if (viewportDragHistoryActive) {
-        viewportDragHistoryActive = false;
-        RecordEditorHistory();
       }
 
       // Right-click WITHOUT drag opens an "Add" menu and instances a
@@ -2731,14 +2927,15 @@ void MainWindow::RenderSceneWindow() {
               world = glm::vec3(cp.x + fh.x * 6.0f, 0.0f, cp.z + fh.y * 6.0f);
             }
             if (sceneRenderer->IsSnapToGrid()) {
-              world.x = std::round(world.x);
-              world.z = std::round(world.z);
+              world = glm::round(world); // 0 across the work plane
             }
             SpawnSceneObject(kind, -1, world);
           };
-          for (int k = 0; k < kSpawnObjectCount; ++k)
+          for (int row = 0; row < kSpawnObjectCount; ++row) {
+            const int k = SpawnKindAt(row, sceneRenderer->IsContent2D());
             if (MenuItem(kSpawnNames[k]))
               spawn(k);
+          }
           ImGui::EndMenu();
         }
         int sel = SelectedMeshIndex();
@@ -2777,10 +2974,20 @@ void MainWindow::RenderSceneWindow() {
     PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.08f, 0.09f, 0.11f, 0.72f));
     BeginChild("StatusBar", ImVec2(windowSize.x, 24), false);
     SetCursorPosY(3.0f);
-    TextColored(ImVec4(0.76f, 0.80f, 0.86f, 1.0f),
-                "  Scene  •  %.1f FPS  •  Zoom %.2fx  •  Objects: %zu",
-                GetIO().Framerate, sceneRenderer->GetZoom(),
-                sceneRenderer->GetMesh3DCount());
+    {
+      static const char *kViews[] = {"2D Front (XY)", "2D Top (XZ)",
+                                     "2D Side (ZY)"};
+      const auto &cam = sceneRenderer->camera3d;
+      TextColored(ImVec4(0.76f, 0.80f, 0.86f, 1.0f),
+                  "  %s  |  %.1f FPS  |  Objects: %zu  |  %s",
+                  cam.ortho ? kViews[(int)cam.plane] : "3D", GetIO().Framerate,
+                  sceneRenderer->GetMesh3DCount(),
+                  objectDrag.active
+                      ? (cam.ortho || sceneRenderer->IsContent2D()
+                             ? "Shift: one axis   Ctrl: snap on/off   Esc: cancel"
+                             : "Shift: up / down   Ctrl: snap on/off   Esc: cancel")
+                      : "Drag an object to move it");
+    }
     EndChild();
     PopStyleColor();
   }

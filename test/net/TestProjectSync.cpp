@@ -196,6 +196,10 @@ int main() {
     CHECK(ilmeee::EnsureProjectId(pj) == id); // stable
     CHECK(ReadFile(pj / ".ilmeee/project.json").find("Keep me") != std::string::npos);
     CHECK(ilmeee::NewProjectId() != id);
+    CHECK(!ilmeee::ReadProjectIs2D(pj)); // older projects are 3D
+    CHECK(ilmeee::WriteProjectIs2D(pj, true) && ilmeee::ReadProjectIs2D(pj));
+    CHECK(ilmeee::ReadProjectId(pj) == id);
+    CHECK(ilmeee::WriteProjectIs2D(pj, false) && !ilmeee::ReadProjectIs2D(pj));
     CHECK(!ilmeee::ValidProjectId("a/b"));
   }
 

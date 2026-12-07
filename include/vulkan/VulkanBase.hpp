@@ -30,6 +30,7 @@ struct VulkanContext {
   VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
   uint32_t graphicsQueueFamily = 0;
   uint32_t presentQueueFamily = 0;
+  bool fillModeNonSolid = false; // enabled on the device (wireframe view)
 };
 
 /**
