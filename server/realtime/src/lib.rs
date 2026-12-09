@@ -5,6 +5,7 @@
 //! `room.rs` for the model and `server.rs` for the wire flow. The client lives
 //! in the engine: include/core_engine/net/CollabClient.hpp.
 
+pub mod chat;
 pub mod config;
 pub mod files;
 pub mod lan;
@@ -13,6 +14,7 @@ pub mod persist;
 pub mod protocol;
 pub mod room;
 pub mod server;
+pub mod voice;
 
 use std::future::Future;
 use std::sync::Arc;

@@ -8,6 +8,7 @@
 #include "../core_engine/net/CollabFileSync.hpp"
 #include "../core_engine/Process.hpp"
 #include "../core_engine/CollabCodec.hpp"
+#include "../core_engine/VoiceChat.hpp"
 #include "../core_engine/SceneRenderer.hpp"
 #include "../core_engine/GameUI.hpp"
 #include "../core_engine/DialogSystem.hpp"
@@ -240,6 +241,8 @@ public:
   void HandleMcpToolAsync(const std::string &name,
                           const ilmeee::net::json &arguments,
                           ilmeee::net::McpServer::AsyncReply reply);
+  ilmeee::net::json HandleMcpResourceList();
+  ilmeee::net::json HandleMcpResourceRead(const std::string &uri);
   void StepSpectatorCapture(float deltaTime);
   void CancelMcpAsyncJobs();
 
@@ -466,6 +469,29 @@ public:
   bool RenderCollabInspectorBanner(int meshIndex);
   void DrawCollabHierarchyTag(size_t meshIndex);
   void DrawCollabViewportOverlay(ImVec2 vpMin, ImVec2 vpSize, bool hovered);
+  // Chat + voice of the room (CollabChatPanel.cpp): Windows > Collab Chat.
+  // Declared after `collab` so it is destroyed first (it talks through it).
+  std::unique_ptr<ilmeee::VoiceChat> collabVoice;
+  ilmeee::VoiceChat::Settings collabVoiceCfg; // saved in collab.json "voice"
+  bool collabVoiceMuted = false, collabVoiceDeafened = false;
+  int collabPttKey = 0; // index into the push-to-talk key list
+  bool showCollabChat = false;
+  char collabChatInput[2048] = {};
+  bool collabChatFocusInput = false;
+  bool collabChatStick = true;       // log follows new messages
+  uint64_t collabChatSeenId = 0;     // newest message read (unread badge)
+  std::string collabChatError;
+  std::vector<std::string> collabInputDevices, collabOutputDevices;
+  bool collabDevicesListed = false;
+  void RenderCollabChatWindow();
+  void RenderCollabVoiceSection();
+  void StartCollabVoice();
+  void StopCollabVoice();
+  void UpdateCollabVoice();
+  void CollabOnChat(const ilmeee::net::CollabChatMessage &msg);
+  size_t CollabUnreadChat() const;
+  void LoadCollabVoiceSettings(const ilmeee::net::json &j);
+  void SaveCollabVoiceSettings(ilmeee::net::json &j) const;
   std::thread gameBuildThread;
   std::atomic<bool> gameBuildRunning{false};
   std::atomic<bool> gameBuildFinished{false};

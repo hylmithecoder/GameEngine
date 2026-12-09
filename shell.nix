@@ -33,6 +33,7 @@ pkgs.mkShell {
     libGL
     libGLU
     ffmpeg
+    libopus         # voice chat codec in realtime collab (optional: ADPCM without it)
     
     # UI & System
     gtk3

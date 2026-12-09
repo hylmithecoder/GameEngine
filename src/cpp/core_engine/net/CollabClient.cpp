@@ -1,5 +1,6 @@
 #include "../../../../include/core_engine/net/CollabClient.hpp"
 #include "../../../../include/core_engine/net/MessageBus.hpp"
+#include "../../../../include/core_engine/net/VoicePacket.hpp"
 #include "../../../../include/core_engine/net/WsTransport.hpp"
 
 #include <ixwebsocket/IXHttpClient.h>
@@ -36,6 +37,38 @@ CollabOp CollabOp::FromJson(const json &j) {
     op.data = *it;
   return op;
 }
+
+CollabVoice CollabVoice::FromJson(const json &j) {
+  CollabVoice v;
+  if (!j.is_object())
+    return v;
+  v.inVoice = j.value("in", true); // peers[].voice has no "in": present = in voice
+  v.muted = j.value("muted", false);
+  v.deafened = j.value("deafened", false);
+  if (auto it = j.find("codecs"); it != j.end() && it->is_array())
+    for (const auto &c : *it)
+      if (c.is_string())
+        v.codecs.push_back(c.get<std::string>());
+  return v;
+}
+
+CollabChatMessage CollabChatMessage::FromJson(const json &j) {
+  CollabChatMessage m;
+  if (!j.is_object())
+    return m;
+  m.id = j.value("id", std::uint64_t{0});
+  m.from = j.value("from", std::uint32_t{0});
+  m.name = j.value("name", std::string());
+  m.color = j.value("color", std::uint32_t{0});
+  m.text = j.value("text", std::string());
+  m.unixTime = j.value("unix", std::uint64_t{0});
+  return m;
+}
+
+namespace {
+constexpr auto kTypingSendEvery = std::chrono::seconds(3);
+constexpr auto kTypingShownFor = std::chrono::seconds(5);
+} // namespace
 
 // ---- CollabLww ------------------------------------------------------------
 
@@ -158,7 +191,9 @@ bool CollabClient::Start(const CollabOptions &options) {
     Log("collab: connection lost (" + reason + "), reconnecting", true);
     peers_.clear();
     locks_.clear();
+    typing_.clear();
     self_ = 0;
+    selfVoice_ = {};
     lww_.Reset();
     SetState(CollabState::Connecting);
     if (onPeersChanged)
@@ -182,6 +217,7 @@ bool CollabClient::Start(const CollabOptions &options) {
     peer.name = p.value("name", std::string());
     peer.color = p.value("color", std::uint32_t{0});
     peer.presence = p.contains("presence") ? p["presence"] : json();
+    peer.voice = CollabVoice::FromJson(p.value("voice", json()));
     std::erase_if(peers_, [&](const CollabPeer &x) { return x.id == peer.id; });
     Log("collab: " + peer.name + " joined", false);
     peers_.push_back(std::move(peer));
@@ -192,9 +228,26 @@ bool CollabClient::Start(const CollabOptions &options) {
     const auto id = p.value("id", std::uint32_t{0});
     if (const CollabPeer *peer = FindPeer(id))
       Log("collab: " + peer->name + " left", false);
+    const bool wasInVoice = FindPeer(id) && FindPeer(id)->voice.inVoice;
     std::erase_if(peers_, [&](const CollabPeer &x) { return x.id == id; });
+    typing_.erase(id);
     if (onPeersChanged)
       onPeersChanged();
+    if (wasInVoice && onVoiceChanged)
+      onVoiceChanged(id);
+  });
+  bus_->On("chat", [this](ConnectionId, const json &p) { HandleChat(p); });
+  bus_->On("chat.typing", [this](ConnectionId, const json &p) {
+    const auto from = p.value("from", std::uint32_t{0});
+    if (from != 0 && from != self_)
+      typing_[from] = std::chrono::steady_clock::now();
+  });
+  bus_->On("voice", [this](ConnectionId, const json &p) { HandleVoice(p); });
+  bus_->OnBinary([this](ConnectionId, std::vector<std::uint8_t> data) {
+    VoiceDownFrame f;
+    if (state_ != CollabState::Joined || !onVoiceFrame || !ParseVoiceDown(data, f))
+      return;
+    onVoiceFrame(f.from, f.codec, f.seq, f.payload.data(), f.payload.size());
   });
   bus_->On("lock", [this](ConnectionId, const json &p) { HandleLock(p, true); });
   bus_->On("files.changed", [this](ConnectionId, const json &p) {
@@ -236,6 +289,12 @@ void CollabClient::Stop() {
   self_ = 0;
   seq_ = 0;
   lww_.Reset();
+  chat_.clear();
+  chatSupported_ = chatMore_ = chatLoadingOlder_ = false;
+  typing_.clear();
+  voiceWanted_ = false;
+  selfVoice_ = {};
+  voiceMax_ = 0;
   ++joinGeneration_;
   if (state_ != CollabState::Failed)
     SetState(CollabState::Offline);
@@ -278,6 +337,7 @@ void CollabClient::SendJoin() {
             peer.name = j.value("name", std::string());
             peer.color = j.value("color", std::uint32_t{0});
             peer.presence = j.contains("presence") ? j["presence"] : json();
+            peer.voice = CollabVoice::FromJson(j.value("voice", json()));
             if (peer.id != self_)
               peers_.push_back(std::move(peer));
           }
@@ -290,6 +350,16 @@ void CollabClient::SendJoin() {
           for (const auto &j : *it)
             state.push_back(CollabOp::FromJson(j));
         lww_.Reset();
+        // Chat: the server's copy is the truth (it survives our reconnects).
+        chat_.clear();
+        chatSupported_ = p.contains("chat");
+        chatMore_ = p.value("chat_more", false);
+        chatLoadingOlder_ = false;
+        if (auto it = p.find("chat"); it != p.end() && it->is_array())
+          for (const auto &j : *it)
+            chat_.push_back(CollabChatMessage::FromJson(j));
+        voiceMax_ = p.value("voice_max", std::size_t{0});
+        selfVoice_ = {};
         lastError_.clear();
         SetState(CollabState::Joined);
         Log("collab: joined room '" + options_.room + "' (" +
@@ -300,6 +370,13 @@ void CollabClient::SendJoin() {
           onJoined(state, p.value("fresh", state.empty()));
         if (onPeersChanged)
           onPeersChanged();
+        if (onChatChanged)
+          onChatChanged();
+        // Back in voice after a reconnect.
+        if (voiceWanted_ && VoiceSupported())
+          bus_->Emit("voice.join", {{"muted", wantVoice_.muted},
+                                    {"deafened", wantVoice_.deafened},
+                                    {"codecs", wantVoice_.codecs}});
       },
       std::chrono::milliseconds(15000));
 }
@@ -413,6 +490,169 @@ std::size_t CollabClient::QueuePosition(const std::string &key) const {
     if (it->second.queue[i] == self_)
       return i + 1;
   return 0;
+}
+
+// ---- chat --------------------------------------------------------------------
+
+void CollabClient::HandleChat(const json &payload) {
+  if (state_ != CollabState::Joined)
+    return;
+  CollabChatMessage m = CollabChatMessage::FromJson(payload);
+  if (m.id == 0 || (!chat_.empty() && m.id <= chat_.back().id))
+    return; // duplicate
+  typing_.erase(m.from);
+  chat_.push_back(m);
+  // Keep memory bounded in very long sessions; older pages can be reloaded.
+  constexpr std::size_t kKeep = 2000;
+  if (chat_.size() > kKeep) {
+    chat_.erase(chat_.begin(), chat_.begin() + (chat_.size() - kKeep));
+    chatMore_ = true;
+  }
+  if (onChat)
+    onChat(m);
+  if (onChatChanged)
+    onChatChanged();
+}
+
+bool CollabClient::SendChat(const std::string &text,
+                            std::function<void(bool, const std::string &)> done) {
+  if (state_ != CollabState::Joined || !bus_ || !chatSupported_ || text.empty())
+    return false;
+  lastTypingSent_ = {}; // the next keystroke may say "typing" again
+  bus_->Request("chat.send", {{"text", text}},
+                [this, done = std::move(done), generation = joinGeneration_](const Response &r) {
+                  if (generation != joinGeneration_)
+                    return;
+                  if (!r.ok)
+                    Log("collab chat: " + r.error, true);
+                  if (done)
+                    done(r.ok, r.error);
+                });
+  return true;
+}
+
+bool CollabClient::LoadOlderChat() {
+  if (state_ != CollabState::Joined || !bus_ || !chatSupported_ || !chatMore_ ||
+      chatLoadingOlder_)
+    return false;
+  chatLoadingOlder_ = true;
+  const std::uint64_t before = chat_.empty() ? 0 : chat_.front().id;
+  bus_->Request("chat.history", {{"before", before}, {"limit", 50}},
+                [this, generation = joinGeneration_](const Response &r) {
+                  if (generation != joinGeneration_)
+                    return;
+                  chatLoadingOlder_ = false;
+                  if (!r.ok) {
+                    Log("collab chat: " + r.error, true);
+                    return;
+                  }
+                  std::vector<CollabChatMessage> older;
+                  if (auto it = r.payload.find("messages"); it != r.payload.end() &&
+                                                           it->is_array())
+                    for (const auto &j : *it)
+                      older.push_back(CollabChatMessage::FromJson(j));
+                  // Only what is really older than what we have (a reconnect
+                  // may have replaced the list meanwhile).
+                  const std::uint64_t first = chat_.empty() ? UINT64_MAX : chat_.front().id;
+                  std::erase_if(older, [&](const CollabChatMessage &m) {
+                    return m.id == 0 || m.id >= first;
+                  });
+                  chat_.insert(chat_.begin(), older.begin(), older.end());
+                  chatMore_ = r.payload.value("more", false);
+                  if (onChatChanged)
+                    onChatChanged();
+                });
+  return true;
+}
+
+void CollabClient::NotifyTyping() {
+  if (state_ != CollabState::Joined || !bus_ || !chatSupported_)
+    return;
+  const auto now = std::chrono::steady_clock::now();
+  if (now - lastTypingSent_ < kTypingSendEvery)
+    return;
+  lastTypingSent_ = now;
+  bus_->Emit("chat.typing", json::object());
+}
+
+std::vector<std::uint32_t> CollabClient::TypingPeers() const {
+  std::vector<std::uint32_t> out;
+  const auto now = std::chrono::steady_clock::now();
+  for (const auto &[id, at] : typing_)
+    if (now - at < kTypingShownFor && FindPeer(id))
+      out.push_back(id);
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+// ---- voice -------------------------------------------------------------------
+
+void CollabClient::HandleVoice(const json &p) {
+  const auto from = p.value("from", std::uint32_t{0});
+  if (from == 0)
+    return;
+  CollabVoice v = CollabVoice::FromJson(p);
+  if (from == self_) {
+    selfVoice_ = v;
+    if (!v.inVoice && voiceWanted_) {
+      // Refused (voice full) or the server dropped us from voice.
+      voiceWanted_ = false;
+    }
+  } else {
+    bool found = false;
+    for (auto &peer : peers_)
+      if (peer.id == from) {
+        peer.voice = v;
+        found = true;
+      }
+    if (!found)
+      return;
+    if (onPeersChanged)
+      onPeersChanged();
+  }
+  if (onVoiceChanged)
+    onVoiceChanged(from);
+}
+
+bool CollabClient::JoinVoice(bool muted, bool deafened, std::vector<std::string> codecs) {
+  if (state_ != CollabState::Joined || !bus_ || !VoiceSupported())
+    return false;
+  voiceWanted_ = true;
+  wantVoice_.inVoice = true;
+  wantVoice_.muted = muted;
+  wantVoice_.deafened = deafened;
+  wantVoice_.codecs = std::move(codecs);
+  return bus_->Emit("voice.join", {{"muted", muted},
+                                   {"deafened", deafened},
+                                   {"codecs", wantVoice_.codecs}});
+}
+
+bool CollabClient::SetVoiceState(bool muted, bool deafened) {
+  if (!voiceWanted_)
+    return false;
+  wantVoice_.muted = muted;
+  wantVoice_.deafened = deafened;
+  if (state_ != CollabState::Joined || !bus_)
+    return false; // sent with the voice.join after the reconnect
+  return bus_->Emit("voice.state", {{"muted", muted}, {"deafened", deafened}});
+}
+
+bool CollabClient::LeaveVoice() {
+  if (!voiceWanted_)
+    return false;
+  voiceWanted_ = false;
+  if (state_ != CollabState::Joined || !bus_)
+    return false;
+  return bus_->Emit("voice.leave", json::object());
+}
+
+bool CollabClient::SendVoice(std::uint8_t codec, std::uint16_t seq,
+                             const std::uint8_t *payload, std::size_t size) {
+  if (state_ != CollabState::Joined || !bus_ || !voiceWanted_ || !selfVoice_.inVoice ||
+      codec == 0 || size == 0 || size > kVoiceMaxPayload || !bus_->IsReady())
+    return false;
+  const auto frame = PackVoiceUp(codec, seq, {payload, size});
+  return bus_->SendBinary(bus_->Server(), frame);
 }
 
 bool CollabClient::SetPresence(json data) {

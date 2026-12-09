@@ -203,6 +203,14 @@ struct Peer {
   bool joined = false;
   bool fresh = false;
   int resends = 0;
+  std::vector<CollabChatMessage> live;
+  struct Frame {
+    std::uint32_t from;
+    std::uint8_t codec;
+    std::uint16_t seq;
+    std::vector<std::uint8_t> data;
+  };
+  std::vector<Frame> frames;
 
   explicit Peer(const std::string &name, const std::string &room) {
     client.onJoined = [this](const std::vector<CollabOp> &s, bool f) {
@@ -212,6 +220,11 @@ struct Peer {
     };
     client.onOp = [this](const CollabOp &op) { applied.push_back(op); };
     client.onResend = [this](const std::string &) { ++resends; };
+    client.onChat = [this](const CollabChatMessage &m) { live.push_back(m); };
+    client.onVoiceFrame = [this](std::uint32_t from, std::uint8_t codec, std::uint16_t seq,
+                                 const std::uint8_t *d, std::size_t n) {
+      frames.push_back({from, codec, seq, std::vector<std::uint8_t>(d, d + n)});
+    };
     client.onLog = [](const std::string &, bool) {};
     CollabOptions o;
     o.url = std::getenv("ILMEEE_RT_URL");
@@ -233,6 +246,93 @@ static bool Pump(const std::function<bool()> &done, P &...peers) {
     std::this_thread::sleep_for(5ms);
   }
   return false;
+}
+
+// Chat + voice between two editors (server: chat.rs, voice.rs).
+static void TestChatAndVoice() {
+  const std::string room = "cpp-chat-" + std::to_string(getpid()) + "-" +
+                           std::to_string(std::chrono::steady_clock::now().time_since_epoch().count() % 100000);
+  Peer a("Ana", room), b("Budi", room);
+  CHECK(Pump([&] { return a.joined && b.joined && a.client.Peers().size() == 1; }, a, b));
+  CHECK(a.client.ChatSupported() && a.client.VoiceSupported());
+  CHECK(a.client.Chat().empty() && !a.client.ChatHasMore());
+
+  // chat: both get it in the same order, the sender included
+  bool acked = false;
+  CHECK(a.client.SendChat("halo dari Ana", [&](bool ok, const std::string &) { acked = ok; }));
+  CHECK(Pump([&] { return acked && !b.live.empty() && !a.live.empty(); }, a, b));
+  CHECK(!b.live.empty() && b.live[0].text == "halo dari Ana" && b.live[0].name == "Ana");
+  CHECK(!b.live.empty() && b.live[0].from == a.client.Self() && b.live[0].unixTime > 0);
+  CHECK(b.client.Chat().size() == 1);
+  std::string error;
+  bool failed = false;
+  CHECK(b.client.SendChat(std::string(3000, 'x'), [&](bool ok, const std::string &e) {
+    failed = !ok;
+    error = e;
+  }));
+  CHECK(Pump([&] { return failed; }, a, b));
+  CHECK(error.find("too long") != std::string::npos);
+
+  // typing indicator
+  b.client.NotifyTyping();
+  CHECK(Pump([&] {
+    auto t = a.client.TypingPeers();
+    return t.size() == 1 && t[0] == b.client.Self();
+  }, a, b));
+
+  // a late joiner gets the history with the join
+  Peer c("Cici", room);
+  CHECK(Pump([&] { return c.joined; }, a, b, c));
+  CHECK(c.client.Chat().size() == 1 && c.client.Chat()[0].text == "halo dari Ana");
+  CHECK(c.live.empty()); // history is not "live"
+
+  // voice: join, see each other, frames reach voice members only
+  CHECK(a.client.JoinVoice(false, false, {"opus", "adpcm"}));
+  CHECK(b.client.JoinVoice(false, false, {"adpcm"}));
+  CHECK(Pump([&] {
+    const CollabPeer *pa = b.client.FindPeer(a.client.Self());
+    const CollabPeer *pb = a.client.FindPeer(b.client.Self());
+    return a.client.SelfVoice().inVoice && b.client.SelfVoice().inVoice && pa && pb &&
+           pa->voice.inVoice && pb->voice.inVoice;
+  }, a, b, c));
+  {
+    const CollabPeer *pb = a.client.FindPeer(b.client.Self());
+    CHECK(pb && pb->voice.codecs.size() == 1 && pb->voice.codecs[0] == "adpcm");
+    const CollabPeer *pa = c.client.FindPeer(a.client.Self());
+    CHECK(pa && pa->voice.inVoice); // non-members see who is in voice too
+  }
+  const std::uint8_t payload[] = {1, 2, 3, 4};
+  for (std::uint16_t s = 0; s < 5; ++s)
+    CHECK(a.client.SendVoice(2, (std::uint16_t)(1000 + s), payload, sizeof payload));
+  CHECK(Pump([&] { return b.frames.size() == 5; }, a, b, c));
+  CHECK(!b.frames.empty() && b.frames[0].from == a.client.Self() && b.frames[0].codec == 2 &&
+        b.frames[0].seq == 1000 && b.frames[0].data.size() == 4);
+  CHECK(c.frames.empty() && a.frames.empty());
+
+  // muted: the server drops our frames
+  CHECK(a.client.SetVoiceState(true, false));
+  CHECK(Pump([&] {
+    const CollabPeer *pa = b.client.FindPeer(a.client.Self());
+    return pa && pa->voice.muted;
+  }, a, b, c));
+  b.frames.clear();
+  a.client.SendVoice(2, 2000, payload, sizeof payload);
+  for (auto until = std::chrono::steady_clock::now() + 600ms;
+       std::chrono::steady_clock::now() < until;) { // nothing should arrive
+    a.client.Poll();
+    b.client.Poll();
+    std::this_thread::sleep_for(5ms);
+  }
+  CHECK(b.frames.empty());
+
+  // leaving voice
+  CHECK(a.client.LeaveVoice());
+  CHECK(!a.client.VoiceWanted());
+  CHECK(Pump([&] {
+    const CollabPeer *pa = b.client.FindPeer(a.client.Self());
+    return pa && !pa->voice.inVoice;
+  }, a, b, c));
+  CHECK(!a.client.SendVoice(2, 1, payload, sizeof payload));
 }
 
 static void TestHttpBase() {
@@ -386,6 +486,7 @@ int main() {
     std::printf("online: %s (TLS %s)\n", std::getenv("ILMEEE_RT_URL"),
                 WsTlsAvailable() ? "available" : "not built");
     Run("online: join, ops, conflicts, presence, replay, delete", TestOnline);
+    Run("online: chat, typing, history, voice signalling + frames", TestChatAndVoice);
   } else {
     std::printf("[SKIP] online tests (set ILMEEE_RT_URL)\n");
   }

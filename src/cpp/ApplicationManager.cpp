@@ -80,6 +80,11 @@ bool ApplicationManager::StartMcpServer() {
              ilmeee::net::McpServer::AsyncReply reply) {
         window->HandleMcpToolAsync(name, arguments, std::move(reply));
       });
+  mcpServer->SetResourceHandlers(
+      [this]() { return window->HandleMcpResourceList(); },
+      [this](const std::string &uri) {
+        return window->HandleMcpResourceRead(uri);
+      });
   const char *configured = std::getenv("ILMEEE_MCP_TOKEN");
   const std::string token = configured && *configured
       ? configured : ilmeee::net::proto::GenerateToken();

@@ -405,14 +405,20 @@ json ToolList() {
       ObjectSchema());
   add("get_script", "Read the .hpp and .cpp source of a project C++ script in assets/scripts/, plus its compile status, diagnostics and exposed Inspector fields.",
       ObjectSchema({{"name", scriptName}}, {"name"}));
-  add("create_script", "Create a C++ Native Script (assets/scripts/<name>.hpp and .cpp) in the stopped editor, immediately compile and validate it, and optionally attach it to a scene object. Omit header and source to generate the default Component template; when supplying custom code, provide both header and source. Scripts derive from Component (#include <core_engine/core/Component.hpp>) and can override Start, Update(float), OnTriggerEnter/Stay/Exit(GameObject), OnCollisionEnter/Stay/Exit(GameObject), DescribeProperties(ScriptProperties&) and use PhysicsGameObject, ColliderGameObject, AudioGameObject, DialogGameObject, etc. Existing files require overwrite=true.",
+  add("get_scripting_api", "Dynamically inspect the engine's C++ Scripting SDK API directly from the live SDK headers (never hardcoded). Returns API version, discovered headers, classes/structs with public methods and fields, enums, macros, short-name aliases, Inspector field types, and registered movement scripts. Use summaryOnly=true for a compact index, symbol/header/query to filter, or includeSource=true for raw .hpp code. Also exposed as MCP resources under ilmeee://scripting-api/.",
+      ObjectSchema({{"symbol", {{"type", "string"}, {"description", "Optional exact class, struct, enum, macro, or alias name (case-insensitive)"}}},
+                    {"header", {{"type", "string"}, {"description", "Optional SDK header path or filename filter (e.g. Component.hpp or SceneObjects.hpp)"}}},
+                    {"query", {{"type", "string"}, {"description", "Optional case-insensitive substring search across symbols, methods, fields, enums, and doc comments"}}},
+                    {"summaryOnly", {{"type", "boolean"}, {"description", "Return a compact index without full method/field/enum lists (default false)"}}},
+                    {"includeSource", {{"type", "boolean"}, {"description", "Include raw .hpp source text for matching SDK headers (default false)"}}}}));
+  add("create_script", "Create a C++ Native Script (assets/scripts/<name>.hpp and .cpp) in the stopped editor, immediately compile and validate it, and optionally attach it to a scene object. Omit header and source to generate the default Component template; when supplying custom code, provide both header and source. Call get_scripting_api (or read ilmeee://scripting-api/overview) to inspect the live C++ Component/ScriptableObject SDK headers, methods, types, and Inspector fields. Existing files require overwrite=true.",
       ObjectSchema({{"name", scriptName},
                     {"header", {{"type", "string"}, {"description", "Contents for assets/scripts/<name>.hpp"}}},
                     {"source", {{"type", "string"}, {"description", "Contents for assets/scripts/<name>.cpp"}}},
                     {"overwrite", {{"type", "boolean"}}},
                     {"attachTo", {{"type", "integer"}, {"minimum", 0}, {"description", "Optional scene object index to attach the script to when compilation succeeds"}}}},
                    {"name"}));
-  add("edit_script", "Update the .hpp and/or .cpp source of an existing C++ script in assets/scripts/ (stopped editor), immediately recompile and validate it, and return ready status, compiler diagnostics and exposed Inspector fields.",
+  add("edit_script", "Update the .hpp and/or .cpp source of an existing C++ script in assets/scripts/ (stopped editor), immediately recompile and validate it, and return ready status, compiler diagnostics and exposed Inspector fields. Call get_scripting_api for the live C++ SDK reference.",
       ObjectSchema({{"name", scriptName},
                     {"header", {{"type", "string"}, {"description", "New contents for the .hpp file"}}},
                     {"source", {{"type", "string"}, {"description", "New contents for the .cpp file"}}}},
@@ -622,6 +628,13 @@ McpServer::McpServer(AsyncToolHandler handler)
 
 McpServer::~McpServer() { Stop(); }
 
+void McpServer::SetResourceHandlers(ResourceListHandler listHandler,
+                                    ResourceReadHandler readHandler) {
+  std::lock_guard lock(mutex_);
+  resourceListHandler_ = std::move(listHandler);
+  resourceReadHandler_ = std::move(readHandler);
+}
+
 bool McpServer::Start(int port, std::string token, std::string &error,
                       std::string publicHost) {
   if (port < 1 || port > 65535 || token.empty()) {
@@ -728,10 +741,20 @@ bool McpServer::Start(int port, std::string token, std::string &error,
       if (id.is_null())
         return Response(400);
 
+      const bool hasResources = [&]() {
+        std::lock_guard lock(mutex_);
+        return static_cast<bool>(resourceListHandler_ && resourceReadHandler_);
+      }();
+      auto makeCapabilities = [&]() {
+        json caps = {{"tools", json::object()}};
+        if (hasResources)
+          caps["resources"] = json::object();
+        return caps;
+      };
       json result;
       if (method == "server/discover" && modern) {
         result = {{"supportedVersions", {kModern, kLegacy}},
-                  {"capabilities", {{"tools", json::object()}}},
+                  {"capabilities", makeCapabilities()},
                   {"instructions", "Control the active Ilmeee Editor scene. "
                                    "Stop play mode before edits."},
                   {"ttlMs", 0},
@@ -740,7 +763,7 @@ bool McpServer::Start(int port, std::string token, std::string &error,
         const std::string wanted = params.value("protocolVersion", "");
         result = {
             {"protocolVersion", IsLegacyVersion(wanted) ? wanted : kLegacy},
-            {"capabilities", {{"tools", json::object()}}},
+            {"capabilities", makeCapabilities()},
             {"serverInfo", {{"name", "ilmeee-editor"}, {"version", "1.0.0"}}}};
         return Response(200, RpcResult(id, std::move(result), false).dump());
       } else if (method == "tools/list") {
@@ -749,6 +772,65 @@ bool McpServer::Start(int port, std::string token, std::string &error,
           result["ttlMs"] = 0;
           result["cacheScope"] = "private";
         }
+      } else if (method == "resources/list") {
+        if (!hasResources)
+          return Response(404, RpcError(id, -32601, "Method not found").dump());
+        auto pending = std::make_shared<Pending>();
+        pending->kind = Pending::Kind::ResourceList;
+        auto future = pending->reply.get_future();
+        {
+          std::lock_guard lock(mutex_);
+          if (stopping_ || queue_.size() >= 64)
+            return Response(503);
+          queue_.push_back(pending);
+        }
+        if (future.wait_for(std::chrono::seconds(8)) !=
+            std::future_status::ready) {
+          pending->cancelled = true;
+          return Response(
+              503, RpcError(id, -32000, "Editor did not respond").dump());
+        }
+        json value = future.get();
+        if (value.is_object() && value.contains("error"))
+          return Response(
+              200,
+              RpcError(id, -32603, value["error"].get<std::string>()).dump());
+        result = {{"resources", std::move(value)}};
+        if (modern) {
+          result["ttlMs"] = 0;
+          result["cacheScope"] = "private";
+        }
+      } else if (method == "resources/read") {
+        if (!hasResources)
+          return Response(404, RpcError(id, -32601, "Method not found").dump());
+        if (!params.contains("uri") || !params["uri"].is_string() ||
+            params["uri"].get<std::string>().empty())
+          return Response(
+              200, RpcError(id, -32602, "Invalid resource URI").dump());
+        const std::string uri = params["uri"].get<std::string>();
+        auto pending = std::make_shared<Pending>();
+        pending->kind = Pending::Kind::ResourceRead;
+        pending->name = uri;
+        auto future = pending->reply.get_future();
+        {
+          std::lock_guard lock(mutex_);
+          if (stopping_ || queue_.size() >= 64)
+            return Response(503);
+          queue_.push_back(pending);
+        }
+        if (future.wait_for(std::chrono::seconds(8)) !=
+            std::future_status::ready) {
+          pending->cancelled = true;
+          return Response(
+              503, RpcError(id, -32000, "Editor did not respond").dump());
+        }
+        json value = future.get();
+        if (value.is_object() && value.contains("error"))
+          return Response(
+              200, RpcError(id, -32002, value["error"].get<std::string>(),
+                            {{"uri", uri}})
+                       .dump());
+        result = {{"contents", json::array({std::move(value)})}};
       } else if (method == "tools/call") {
         if (!params.contains("name") || !params["name"].is_string() ||
             !params.value("arguments", json::object()).is_object())
@@ -863,8 +945,26 @@ void McpServer::Poll() {
       continue;
     }
     try {
-      handler_(item->name, item->arguments,
-               [item](json reply) { item->Resolve(std::move(reply)); });
+      if (item->kind == Pending::Kind::ResourceList) {
+        ResourceListHandler listFn;
+        {
+          std::lock_guard lock(mutex_);
+          listFn = resourceListHandler_;
+        }
+        item->Resolve(listFn ? listFn()
+                             : json{{"error", "Resources not configured"}});
+      } else if (item->kind == Pending::Kind::ResourceRead) {
+        ResourceReadHandler readFn;
+        {
+          std::lock_guard lock(mutex_);
+          readFn = resourceReadHandler_;
+        }
+        item->Resolve(readFn ? readFn(item->name)
+                             : json{{"error", "Resources not configured"}});
+      } else {
+        handler_(item->name, item->arguments,
+                 [item](json reply) { item->Resolve(std::move(reply)); });
+      }
     } catch (const std::exception &e) {
       item->Resolve({{"error", e.what()}});
     } catch (...) {

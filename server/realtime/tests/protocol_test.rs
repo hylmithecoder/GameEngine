@@ -891,3 +891,236 @@ async fn project_id_and_live_file_patches() {
         400
     );
 }
+
+// ---- chat + voice -----------------------------------------------------------
+
+impl Client {
+    async fn ready(addr: SocketAddr, token: &str, room: &str, name: &str) -> (Self, Value) {
+        let mut c = Client::connect(addr).await;
+        assert_eq!(c.hello(token).await["type"], "welcome");
+        let j = c.join(room, name).await;
+        (c, j)
+    }
+
+    async fn send_binary(&mut self, data: Vec<u8>) {
+        self.ws.send(Message::Binary(data.into())).await.unwrap();
+    }
+
+    /// Next binary frame (skipping text), or None after `ms`.
+    async fn binary(&mut self, ms: u64) -> Option<Vec<u8>> {
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(ms);
+        loop {
+            let m = tokio::time::timeout_at(deadline, self.ws.next()).await.ok()??;
+            if let Ok(Message::Binary(b)) = m {
+                return Some(b.to_vec());
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn chat_is_ordered_stored_and_paged() {
+    let s = Server::start(Config {
+        chat_history: 70,
+        max_chat_chars: 20,
+        ..cfg("")
+    })
+    .await;
+    let (mut a, j) = Client::ready(s.addr, "", "chatroom", "Ana").await;
+    assert_eq!(j["chat"], json!([]));
+    assert_eq!(j["chat_more"], false);
+    let (mut b, _) = Client::ready(s.addr, "", "chatroom", "Budi").await;
+
+    let r = a.request("chat.send", json!({"text": "  halo\u{7} semua "})).await;
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["payload"]["id"], 1);
+    // sender gets its own message too, with the stamped fields
+    let mine = a.expect("chat").await;
+    assert_eq!(mine["payload"]["text"], "halo semua");
+    let got = b.expect("chat").await["payload"].clone();
+    assert_eq!(got["from"], mine["payload"]["from"]);
+    assert_eq!(got["name"], "Ana");
+    assert_eq!(got["color"], 0xff0000);
+
+    let long = b.request("chat.send", json!({"text": "x".repeat(21)})).await;
+    assert_eq!(long["ok"], false);
+    let empty = b.request("chat.send", json!({"text": "  "})).await;
+    assert_eq!(empty["ok"], false);
+
+    // typing reaches others only
+    b.event("chat.typing", json!({})).await;
+    let t = a.expect("chat.typing").await;
+    assert_eq!(t["payload"]["from"], got["from"].as_u64().unwrap() + 1);
+
+    // burst limit: 8 saved up, the 9th in the same instant is refused
+    let mut refused = 0;
+    for i in 0..12 {
+        let r = b.request("chat.send", json!({"text": format!("m{i}")})).await;
+        if r["ok"] == false {
+            assert!(r["error"].as_str().unwrap().contains("too many"));
+            refused += 1;
+        }
+    }
+    assert!(refused >= 3, "refused {refused}");
+
+    // a late joiner gets the newest 50 + paging for older
+    for _ in 0..80 {
+        // fill past the join page using a fresh connection each time (rate limit
+        // is per connection)
+        let (mut c, _) = Client::ready(s.addr, "", "chatroom", "Cici").await;
+        let r = c.request("chat.send", json!({"text": "isi"})).await;
+        assert_eq!(r["ok"], true);
+    }
+    let (mut late, j) = Client::ready(s.addr, "", "chatroom", "Dodi").await;
+    let chat = j["chat"].as_array().unwrap();
+    assert_eq!(chat.len(), 50);
+    assert_eq!(j["chat_more"], true);
+    let oldest = chat[0]["id"].as_u64().unwrap();
+    let newest = chat[49]["id"].as_u64().unwrap();
+    assert_eq!(newest - oldest, 49);
+    let page = late
+        .request("chat.history", json!({"before": oldest, "limit": 100}))
+        .await;
+    let older = page["payload"]["messages"].as_array().unwrap();
+    // 70 kept in total, 50 already shown
+    assert_eq!(older.len(), 20);
+    assert_eq!(page["payload"]["more"], false);
+    assert_eq!(older.last().unwrap()["id"].as_u64().unwrap(), oldest - 1);
+
+    // the room list shows the chat count
+    let rooms = reqwest_rooms(s.addr).await;
+    assert_eq!(rooms[0]["chat_messages"], 70);
+    s.stop().await;
+}
+
+/// GET /rooms without a token (open server).
+async fn reqwest_rooms(addr: SocketAddr) -> Vec<Value> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+    s.write_all(b"GET /rooms HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut buf = Vec::new();
+    s.read_to_end(&mut buf).await.unwrap();
+    let text = String::from_utf8_lossy(&buf);
+    let body = &text[text.find("\r\n\r\n").unwrap() + 4..];
+    let v: Value = serde_json::from_str(body).unwrap();
+    v["rooms"].as_array().unwrap().clone()
+}
+
+#[tokio::test]
+async fn chat_survives_a_restart() {
+    let dir = std::env::temp_dir().join(format!("ilmeee-rt-chat-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let with_dir = || Config {
+        data_dir: Some(dir.clone()),
+        ..cfg("")
+    };
+    let s = Server::start(with_dir()).await;
+    let (mut a, _) = Client::ready(s.addr, "", "persist", "Ana").await;
+    let r = a.request("chat.send", json!({"text": "simpan aku"})).await;
+    assert_eq!(r["ok"], true);
+    drop(a);
+    s.stop().await;
+
+    let s = Server::start(with_dir()).await;
+    let (_b, j) = Client::ready(s.addr, "", "persist", "Budi").await;
+    assert_eq!(j["chat"][0]["text"], "simpan aku");
+    assert_eq!(j["chat"][0]["name"], "Ana");
+    s.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn voice_frames_reach_voice_members_only() {
+    let s = Server::start(Config {
+        max_voice_per_room: 3,
+        ..cfg("")
+    })
+    .await;
+    let (mut a, _) = Client::ready(s.addr, "", "vc", "Ana").await;
+    let (mut b, _) = Client::ready(s.addr, "", "vc", "Budi").await;
+    let (mut c, _) = Client::ready(s.addr, "", "vc", "Cici").await;
+    let a_id = {
+        a.event("voice.join", json!({"codecs": ["opus", "adpcm"]})).await;
+        let v = a.expect("voice").await["payload"].clone();
+        assert_eq!(v["in"], true);
+        assert_eq!(v["codecs"], json!(["opus", "adpcm"]));
+        // others see it too
+        assert_eq!(c.expect("voice").await["payload"]["from"], v["from"]);
+        v["from"].as_u64().unwrap() as u32
+    };
+    b.event("voice.join", json!({"codecs": ["adpcm"]})).await;
+    a.expect("voice").await;
+    b.expect("voice").await;
+
+    // A speaks: B (in voice) hears it, C (not in voice) does not, A gets no echo
+    a.send_binary(vec![0x01, 2, 7, 0, 0xAA, 0xBB]).await;
+    let got = b.binary(2000).await.expect("B should hear A");
+    let mut want = vec![0x81, 2, 7, 0];
+    want.extend_from_slice(&a_id.to_le_bytes());
+    want.extend_from_slice(&[0xAA, 0xBB]);
+    assert_eq!(got, want);
+    assert!(c.binary(200).await.is_none());
+    assert!(a.binary(200).await.is_none());
+
+    // muted: nothing forwarded
+    a.event("voice.state", json!({"muted": true})).await;
+    assert_eq!(b.expect("voice").await["payload"]["muted"], true);
+    a.send_binary(vec![0x01, 2, 8, 0, 1]).await;
+    assert!(b.binary(200).await.is_none());
+    a.event("voice.state", json!({"muted": false})).await;
+    b.expect("voice").await;
+
+    // deafened listener gets nothing either
+    b.event("voice.state", json!({"deafened": true})).await;
+    b.expect("voice").await;
+    a.send_binary(vec![0x01, 2, 9, 0, 1]).await;
+    assert!(b.binary(200).await.is_none());
+    b.event("voice.state", json!({"deafened": false})).await;
+    b.expect("voice").await;
+
+    // garbage frames are ignored, the connection stays
+    a.send_binary(vec![0x55, 1, 2]).await;
+    a.send_binary(vec![0x01, 2, 10, 0, 3]).await;
+    assert_eq!(b.binary(2000).await.unwrap()[2], 10);
+
+    // a late joiner sees who is in voice
+    let (mut d, j) = Client::ready(s.addr, "", "vc", "Dodi").await;
+    let in_voice: Vec<&Value> = j["peers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| !p["voice"].is_null())
+        .collect();
+    assert_eq!(in_voice.len(), 2);
+    assert_eq!(j["voice_max"], 3);
+
+    // limit: C makes 3, D is refused
+    c.event("voice.join", json!({})).await;
+    c.expect("voice").await;
+    d.event("voice.join", json!({})).await;
+    let n = d.expect("notice").await;
+    assert!(n["payload"]["message"].as_str().unwrap().contains("full"));
+    assert_eq!(d.expect("voice").await["payload"]["in"], false);
+
+    // leaving voice is announced; leaving the room frees the slot
+    // (earlier voice events, e.g. C joining, are still queued: skip them)
+    b.event("voice.leave", json!({})).await;
+    loop {
+        let v = a.expect("voice").await["payload"].clone();
+        if v["in"] == false {
+            break;
+        }
+    }
+    d.event("voice.join", json!({})).await;
+    let d_id = j["self"].clone();
+    loop {
+        let v = d.expect("voice").await["payload"].clone();
+        if v["from"] == d_id {
+            assert_eq!(v["in"], true);
+            break;
+        }
+    }
+    s.stop().await;
+}

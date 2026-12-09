@@ -59,6 +59,7 @@ jobs:
             glm:p
             ktx-software:p
             ffmpeg:p
+            opus:p
             curl:p
             openssl:p
             ca-certificates:p

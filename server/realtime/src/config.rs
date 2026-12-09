@@ -50,6 +50,14 @@ pub struct Config {
     /// "Host on LAN" turns it on (`RT_STORE_BLOBS=1`) so other computers on
     /// the network can share onto it.
     pub store_blobs: bool,
+    /// Longest chat message, in characters (chat.rs).
+    pub max_chat_chars: usize,
+    /// Chat messages kept per room (older ones are dropped).
+    pub chat_history: usize,
+    /// Members of one room that can be in voice at the same time (voice.rs).
+    /// Every speaker's audio goes to every listener, so the server's upload
+    /// grows with speakers x listeners; 16 is plenty for a team.
+    pub max_voice_per_room: usize,
 }
 
 impl Default for Config {
@@ -76,6 +84,9 @@ impl Default for Config {
             server_name: String::new(),
             allow_linked: false,
             store_blobs: false,
+            max_chat_chars: 2000,
+            chat_history: 500,
+            max_voice_per_room: 16,
         }
     }
 }
@@ -138,6 +149,9 @@ impl Config {
                 .unwrap_or_else(|| "Ilmeee LAN server".into()),
             allow_linked: env_flag("RT_ALLOW_LINKED"),
             store_blobs: env_flag("RT_STORE_BLOBS"),
+            max_chat_chars: env_or("RT_MAX_CHAT_CHARS", d.max_chat_chars).max(1),
+            chat_history: env_or("RT_CHAT_HISTORY", d.chat_history).max(1),
+            max_voice_per_room: env_or("RT_MAX_VOICE", d.max_voice_per_room),
         }
     }
 }

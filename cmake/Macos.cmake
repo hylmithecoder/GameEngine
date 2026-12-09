@@ -57,6 +57,8 @@ find_package(CURL REQUIRED) # the SDK's libcurl (/usr/lib/libcurl.4.dylib)
 find_package(OpenGL REQUIRED)
 pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET
     libavformat libavcodec libavutil libswresample libswscale)
+# Voice chat codec; optional (falls back to ADPCM, see VoiceCodec.hpp).
+pkg_check_modules(OPUS IMPORTED_TARGET opus)
 find_path(STB_INCLUDE_DIRS NAMES stb/stb_image.h REQUIRED)
 
 set(ILMEEE_MAC_FRAMEWORKS
@@ -124,6 +126,7 @@ endif()
 
 set(ILMEEE_MACOS_TESTS
     TestNetProtocol TestWsTransport TestCollabClient TestProjectSync TestLanDiscovery TestMcpServer
+    TestVoiceChat
     TestSceneFormat TestGltf TestTransformMath TestPhysics TestMovementScripts TestProcess
     TestNativeScripts)
 
@@ -135,6 +138,12 @@ add_executable(TestWsTransport test/net/TestWsTransport.cpp)
 target_link_libraries(TestWsTransport PRIVATE ilmeee_net)
 add_executable(TestCollabClient test/net/TestCollabClient.cpp)
 target_link_libraries(TestCollabClient PRIVATE ilmeee_net glm::glm)
+add_executable(TestVoiceChat test/TestVoiceChat.cpp src/cpp/core_engine/VoiceCodec.cpp)
+target_include_directories(TestVoiceChat PRIVATE ${CMAKE_SOURCE_DIR}/include)
+if(OPUS_FOUND)
+    target_compile_definitions(TestVoiceChat PRIVATE ILMEEE_HAS_OPUS)
+    target_link_libraries(TestVoiceChat PRIVATE PkgConfig::OPUS)
+endif()
 add_executable(TestProjectSync test/net/TestProjectSync.cpp)
 target_link_libraries(TestProjectSync PRIVATE ilmeee_net)
 add_executable(TestLanDiscovery test/net/TestLanDiscovery.cpp)
@@ -270,6 +279,7 @@ set(ILMEEE_EDITOR_SOURCES
     src/cpp/ui/MainWindow.cpp
     src/cpp/ui/McpTools.cpp
     src/cpp/ui/CollabPanel.cpp
+    src/cpp/ui/CollabChatPanel.cpp
     src/cpp/ui/LightingPanel.cpp
     src/cpp/ApplicationManager.cpp
     src/cpp/ui/SecondaryWindow.cpp
@@ -297,6 +307,8 @@ set(ILMEEE_EDITOR_SOURCES
     src/cpp/core_engine/SpringBone.cpp
     src/cpp/core_engine/AnimationController.cpp
     src/cpp/core_engine/AudioEngine.cpp
+    src/cpp/core_engine/VoiceCodec.cpp
+    src/cpp/core_engine/VoiceChat.cpp
     src/cpp/core_engine/VideoDecoder.cpp
     src/cpp/core_engine/MediaHttp.cpp
     src/cpp/core_engine/MediaSystem.cpp
@@ -308,6 +320,7 @@ set(ILMEEE_EDITOR_SOURCES
     src/cpp/core_engine/PhysicsWorld.cpp
     src/cpp/core_engine/PhysicsRuntime.cpp
     src/cpp/core_engine/UserMovementScripts.cpp
+    src/cpp/core_engine/ScriptApiDocs.cpp
     src/cpp/core_engine/ScriptWorkspace.cpp
     src/cpp/core_engine/NativeScripts.cpp
     src/cpp/core_engine/NativeScriptScene.cpp
@@ -370,6 +383,11 @@ target_link_libraries(GameEngineSDL PRIVATE
     Threads::Threads
     ${ILMEEE_MAC_FRAMEWORKS}
 )
+
+if(OPUS_FOUND)
+    target_compile_definitions(GameEngineSDL PRIVATE ILMEEE_HAS_OPUS)
+    target_link_libraries(GameEngineSDL PRIVATE PkgConfig::OPUS)
+endif()
 
 # ---- stage 3: engine process -------------------------------------------------
 # GameEngineSDL starts HandlerIlmeeeEngine, which loads the two dylibs

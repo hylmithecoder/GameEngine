@@ -165,6 +165,10 @@ pkg_check_modules(X11 REQUIRED x11)
 # FFMPEG is usually handled via pkg-config or custom find module
 pkg_check_modules(FFMPEG REQUIRED libavformat libavcodec libavutil libswresample libswscale)
 
+# Voice chat codec (realtime collab). Optional: without it voice uses IMA
+# ADPCM, which every build speaks, so builds with and without Opus interop.
+pkg_check_modules(OPUS IMPORTED_TARGET opus)
+
 # Find stb headers
 find_path(STB_INCLUDE_DIRS NAMES stb/stb_image.h REQUIRED)
 
@@ -270,6 +274,13 @@ target_link_libraries(TestWsTransport PRIVATE ilmeee_net)
 # ILMEEE_RT_TOKEN), e.g. `make -C server/realtime run` in another shell.
 add_executable(TestCollabClient test/net/TestCollabClient.cpp)
 target_link_libraries(TestCollabClient PRIVATE ilmeee_net glm::glm)
+# Voice chat codecs, jitter buffer, voice gate (no audio device needed).
+add_executable(TestVoiceChat test/TestVoiceChat.cpp src/cpp/core_engine/VoiceCodec.cpp)
+target_include_directories(TestVoiceChat PRIVATE ${CMAKE_SOURCE_DIR}/include)
+if(OPUS_FOUND)
+    target_compile_definitions(TestVoiceChat PRIVATE ILMEEE_HAS_OPUS)
+    target_link_libraries(TestVoiceChat PRIVATE PkgConfig::OPUS)
+endif()
 add_executable(TestProjectSync test/net/TestProjectSync.cpp)
 target_link_libraries(TestProjectSync PRIVATE ilmeee_net)
 add_executable(TestLanDiscovery test/net/TestLanDiscovery.cpp)
@@ -355,6 +366,12 @@ add_executable(TestScriptWorkspace test/TestScriptWorkspace.cpp
     src/cpp/core_engine/ScriptWorkspace.cpp)
 target_include_directories(TestScriptWorkspace PRIVATE ${JSON_DIR})
 target_link_libraries(TestScriptWorkspace PRIVATE pthread)
+
+add_executable(TestScriptApiDocs test/TestScriptApiDocs.cpp
+    src/cpp/core_engine/ScriptApiDocs.cpp)
+target_include_directories(TestScriptApiDocs PRIVATE ${CMAKE_SOURCE_DIR}/include ${JSON_DIR})
+target_compile_definitions(TestScriptApiDocs PRIVATE
+    ILMEEE_SCRIPT_INCLUDE="${CMAKE_SOURCE_DIR}/include")
 
 add_executable(TestNativeScripts test/TestNativeScripts.cpp
     src/cpp/core_engine/NativeScripts.cpp src/cpp/core_engine/ScriptWorkspace.cpp)
@@ -826,6 +843,13 @@ else()
 endif()
 
 target_compile_definitions(${PROJECT_NAME} PRIVATE ILMEEE_HAS_FFMPEG)
+if(OPUS_FOUND)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE ILMEEE_HAS_OPUS)
+    target_link_libraries(${PROJECT_NAME} PRIVATE PkgConfig::OPUS)
+    message(STATUS "Voice chat: Opus ${OPUS_VERSION}")
+else()
+    message(STATUS "Voice chat: libopus not found, ADPCM only")
+endif()
 
 # Link libraries
 target_link_libraries(${PROJECT_NAME} PRIVATE

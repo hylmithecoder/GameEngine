@@ -25,10 +25,21 @@
 //! `PATCH /rooms/<room>/files {set, del, by}` also sends
 //! `files.changed {set, del, by, updated_unix}` to everyone in the room.
 //!
+//! Chat (chat.rs): request chat.send {text} -> reply {id, unix} + event
+//! chat {id, from, name, color, text, unix} to the whole room; request
+//! chat.history {before?, limit?} -> {messages[], more}; event chat.typing.
+//! The join reply carries chat[] (newest 50) + chat_more.
+//!
+//! Voice (voice.rs): events voice.join / voice.state / voice.leave -> event
+//! voice {from, in, muted, deafened, codecs} to the whole room; audio travels
+//! as binary frames relayed to the other voice members on a separate, lossy
+//! outbox that never delays text and never gets anyone kicked.
+//!
 //! Every room mutation and the broadcast it causes happen under one lock with
 //! non-blocking sends, so all peers see ops in the same order and a join reply
 //! always lands before the first op broadcast that follows it.
 
+use crate::chat;
 use crate::config::Config;
 use crate::files::{self, Manifest, Store};
 use crate::lan;
@@ -36,8 +47,9 @@ use crate::locks::Locks;
 use crate::persist;
 use crate::protocol::{self, Envelope, Kind, PROTOCOL_VERSION};
 use crate::room::{OpIn, RoomState, now_unix};
+use crate::voice::{self, RateLimit, VoiceInfo};
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -54,6 +66,9 @@ use tokio::sync::{Notify, mpsc};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const OUTBOX: usize = 2048;
+/// Audio frames waiting per listener (~1 s of one speaker at 50 frames/s);
+/// beyond that frames are dropped, which the client conceals.
+const VOICE_OUTBOX: usize = 64;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_NAME: usize = 64;
 const MAX_LOCKS_PER_PEER: usize = 16;
@@ -68,7 +83,11 @@ struct Peer {
     color: u32,
     presence: Value,
     tx: mpsc::Sender<Out>,
+    /// Lossy audio outbox (see VOICE_OUTBOX).
+    vtx: mpsc::Sender<Bytes>,
     kick: Arc<Notify>,
+    /// Some = in the room's voice chat.
+    voice: Option<VoiceInfo>,
 }
 
 #[derive(Default)]
@@ -115,6 +134,10 @@ impl Room {
     }
 
     /// Frees `peer`'s locks and announces the new holders to everyone left.
+    fn voice_count(&self) -> usize {
+        self.peers.values().filter(|p| p.voice.is_some()).count()
+    }
+
     fn drop_locks(&mut self, peer: u32) -> Vec<u32> {
         let mut slow = Vec::new();
         for key in self.locks.release_peer(peer) {
@@ -325,9 +348,13 @@ async fn index() -> &'static str {
 }
 
 async fn health(State(app): State<Arc<AppState>>) -> Json<Value> {
-    let (rooms, peers) = {
+    let (rooms, peers, voice) = {
         let r = app.rooms();
-        (r.len(), r.values().map(|x| x.peers.len()).sum::<usize>())
+        (
+            r.len(),
+            r.values().map(|x| x.peers.len()).sum::<usize>(),
+            r.values().map(Room::voice_count).sum::<usize>(),
+        )
     };
     Json(json!({
         "status": "ok",
@@ -335,6 +362,8 @@ async fn health(State(app): State<Arc<AppState>>) -> Json<Value> {
         "protocol": PROTOCOL_VERSION,
         "rooms": rooms,
         "peers": peers,
+        "voice": voice,
+        "features": ["collab", "locks", "files", "chat", "voice"],
         "uptime_secs": app.started.elapsed().as_secs(),
         "file_uploads": app.cfg.store_blobs,
         // Where uploaded project files go: "remote" (object store, the cloud
@@ -353,6 +382,11 @@ impl AppState {
 
     pub fn peer_count(&self) -> usize {
         self.rooms().values().map(|r| r.peers.len()).sum()
+    }
+
+    /// Members currently in a voice chat, over all rooms.
+    pub fn voice_count(&self) -> usize {
+        self.rooms().values().map(Room::voice_count).sum()
     }
 
     pub fn uptime_secs(&self) -> u64 {
@@ -374,7 +408,12 @@ impl AppState {
                     let mut peers: Vec<(u32, Value)> = r
                         .peers
                         .iter()
-                        .map(|(id, p)| (*id, json!({"name": p.name, "color": p.color})))
+                        .map(|(id, p)| {
+                            (
+                                *id,
+                                json!({"name": p.name, "color": p.color, "voice": p.voice.is_some()}),
+                            )
+                        })
                         .collect();
                     peers.sort_by_key(|(id, _)| *id);
                     let objects = r.state.keys.keys().filter(|k| k.starts_with('o')).count();
@@ -387,6 +426,9 @@ impl AppState {
                             "seq": r.state.seq,
                             "updated_unix": r.state.updated_unix,
                             "project_id": r.state.project_id,
+                            "voice": r.voice_count(),
+                            "chat_messages": r.state.chat.len(),
+                            "chat_last_unix": r.state.chat.messages.back().map(|m| m.unix),
                             "files": r.files.map(|f| json!({
                                 "count": f.count,
                                 "bytes": f.bytes,
@@ -1094,7 +1136,13 @@ struct Conn {
     authed: bool,
     room: Option<String>,
     tx: mpsc::Sender<Out>,
+    vtx: mpsc::Sender<Bytes>,
     kick: Arc<Notify>,
+    /// 1 message/s sustained, bursts of 8.
+    chat_rate: RateLimit,
+    typing_rate: RateLimit,
+    /// Frames of 20 ms = 50/s; allow some catch-up after a hiccup.
+    voice_rate: RateLimit,
 }
 
 impl Conn {
@@ -1115,9 +1163,30 @@ async fn connection(socket: WebSocket, app: Arc<AppState>) {
     let id = app.next_conn.fetch_add(1, Ordering::Relaxed);
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = mpsc::channel::<Out>(OUTBOX);
+    let (vtx, mut vrx) = mpsc::channel::<Bytes>(VOICE_OUTBOX);
 
     let writer = tokio::spawn(async move {
-        while let Some(out) = rx.recv().await {
+        let mut voice_open = true;
+        loop {
+            // Text first: edits and chat must not wait behind audio.
+            let out = tokio::select! {
+                biased;
+                out = rx.recv() => match out {
+                    Some(o) => o,
+                    None => break,
+                },
+                frame = vrx.recv(), if voice_open => {
+                    match frame {
+                        Some(f) => {
+                            if sink.send(Message::Binary(f)).await.is_err() {
+                                break;
+                            }
+                        }
+                        None => voice_open = false,
+                    }
+                    continue;
+                }
+            };
             match out {
                 Out::Text(t) => {
                     if sink.send(Message::Text(t.into())).await.is_err() {
@@ -1145,7 +1214,11 @@ async fn connection(socket: WebSocket, app: Arc<AppState>) {
         authed: false,
         room: None,
         tx,
+        vtx,
         kick: Arc::new(Notify::new()),
+        chat_rate: RateLimit::new(1.0, 8.0),
+        typing_rate: RateLimit::new(0.5, 2.0),
+        voice_rate: RateLimit::new(55.0, 25.0),
     };
     let hello_deadline = tokio::time::sleep(HELLO_TIMEOUT);
     tokio::pin!(hello_deadline);
@@ -1169,12 +1242,13 @@ async fn connection(socket: WebSocket, app: Arc<AppState>) {
                     break;
                 }
             }
-            Some(Ok(Message::Binary(_))) => {
+            Some(Ok(Message::Binary(data))) => {
                 if !conn.authed {
                     conn.refuse("handshake required before binary data");
                     break;
                 }
-                // No binary messages in protocol 1; ignore rather than drop the peer.
+                // Voice frames (voice.rs); anything else is ignored.
+                voice_frame(&app, &mut conn, &data);
             }
             Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
             Some(Ok(_)) => {} // ping/pong: answered by the websocket layer
@@ -1218,6 +1292,8 @@ fn handle_text(app: &Arc<AppState>, conn: &mut Conn, text: &str) -> bool {
             leave_room(app, conn, "left");
             conn.send(protocol::reply("room.leave", *rid, json!({})));
         }
+        (Kind::Request(rid), "chat.send") => chat_send(app, conn, *rid, &env.payload),
+        (Kind::Request(rid), "chat.history") => chat_history(app, conn, *rid, &env.payload),
         (Kind::Request(rid), "ping") => {
             conn.send(protocol::reply("ping", *rid, json!({"unix": now_unix()})));
         }
@@ -1232,6 +1308,10 @@ fn handle_text(app: &Arc<AppState>, conn: &mut Conn, text: &str) -> bool {
         (Kind::Event, "presence") => presence(app, conn, env.payload),
         (Kind::Event, "lock.acquire") => lock(app, conn, &env.payload, true),
         (Kind::Event, "lock.release") => lock(app, conn, &env.payload, false),
+        (Kind::Event, "chat.typing") => typing(app, conn),
+        (Kind::Event, "voice.join") => voice_signal(app, conn, VoiceOp::Join, &env.payload),
+        (Kind::Event, "voice.state") => voice_signal(app, conn, VoiceOp::State, &env.payload),
+        (Kind::Event, "voice.leave") => voice_signal(app, conn, VoiceOp::Leave, &env.payload),
         (Kind::Event, other) => tracing::debug!(conn = conn.id, ty = other, "ignoring event"),
         (Kind::Response(_), _) => {} // the server never sends requests
     }
@@ -1269,7 +1349,10 @@ fn hello(app: &Arc<AppState>, conn: &mut Conn, env: &Envelope) -> bool {
 }
 
 fn peer_json(id: u32, p: &Peer) -> Value {
-    json!({"id": id, "name": p.name, "color": p.color, "presence": p.presence})
+    json!({
+        "id": id, "name": p.name, "color": p.color, "presence": p.presence,
+        "voice": p.voice.as_ref().map(VoiceInfo::to_json),
+    })
 }
 
 fn join(app: &Arc<AppState>, conn: &mut Conn, rid: u64, p: &Value) {
@@ -1332,6 +1415,7 @@ fn join(app: &Arc<AppState>, conn: &mut Conn, rid: u64, p: &Value) {
     }
     let peers: Vec<Value> = r.peers.iter().map(|(id, p)| peer_json(*id, p)).collect();
     let fresh = r.state.keys.is_empty();
+    let (chat, chat_more) = r.state.chat.page(0, chat::JOIN_HISTORY);
     conn.send(protocol::reply(
         "room.join",
         rid,
@@ -1345,6 +1429,9 @@ fn join(app: &Arc<AppState>, conn: &mut Conn, rid: u64, p: &Value) {
             "peers": peers,
             "state": r.state.replay(),
             "locks": r.locks.all(),
+            "chat": chat,
+            "chat_more": chat_more,
+            "voice_max": app.cfg.max_voice_per_room,
         }),
     ));
     let peer = Peer {
@@ -1352,7 +1439,9 @@ fn join(app: &Arc<AppState>, conn: &mut Conn, rid: u64, p: &Value) {
         color,
         presence: Value::Null,
         tx: conn.tx.clone(),
+        vtx: conn.vtx.clone(),
         kick: conn.kick.clone(),
+        voice: None,
     };
     let joined = protocol::event("peer.joined", peer_json(conn.id, &peer));
     r.peers.insert(conn.id, peer);
@@ -1482,6 +1571,180 @@ fn lock(app: &Arc<AppState>, conn: &mut Conn, p: &Value, acquire: bool) {
     } else {
         drop(rooms);
         conn.send(text);
+    }
+}
+
+fn notice(conn: &Conn, level: &str, message: &str) {
+    conn.send(protocol::event(
+        "notice",
+        json!({"level": level, "message": message}),
+    ));
+}
+
+fn chat_send(app: &Arc<AppState>, conn: &mut Conn, rid: u64, p: &Value) {
+    let Some(room) = conn.room.clone() else {
+        conn.send(protocol::fail("chat.send", rid, "join a room first"));
+        return;
+    };
+    let raw = p.get("text").and_then(Value::as_str).unwrap_or("");
+    let text = match chat::clean_text(raw, app.cfg.max_chat_chars) {
+        Ok(t) => t,
+        Err(e) => {
+            conn.send(protocol::fail("chat.send", rid, &e));
+            return;
+        }
+    };
+    if !conn.chat_rate.take() {
+        conn.send(protocol::fail(
+            "chat.send",
+            rid,
+            "too many messages, wait a moment",
+        ));
+        return;
+    }
+    let mut rooms = app.rooms();
+    let Some(r) = rooms.get_mut(&room) else {
+        return;
+    };
+    let Some(me) = r.peers.get(&conn.id) else {
+        return;
+    };
+    let (name, color) = (me.name.clone(), me.color);
+    let now = now_unix();
+    let msg = r
+        .state
+        .chat
+        .push(conn.id, &name, color, text, now, app.cfg.chat_history)
+        .to_json();
+    r.state.updated_unix = now;
+    r.dirty = true;
+    conn.send(protocol::reply(
+        "chat.send",
+        rid,
+        json!({"id": msg["id"], "unix": now}),
+    ));
+    let slow = r.broadcast(None, &protocol::event("chat", msg));
+    app.kick_slow(&mut rooms, &room, slow);
+}
+
+fn chat_history(app: &Arc<AppState>, conn: &mut Conn, rid: u64, p: &Value) {
+    let Some(room) = conn.room.clone() else {
+        conn.send(protocol::fail("chat.history", rid, "join a room first"));
+        return;
+    };
+    let before = p.get("before").and_then(Value::as_u64).unwrap_or(0);
+    let limit = p
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(chat::JOIN_HISTORY as u64) as usize;
+    let (messages, more) = {
+        let rooms = app.rooms();
+        match rooms.get(&room) {
+            Some(r) => r.state.chat.page(before, limit),
+            None => (Vec::new(), false),
+        }
+    };
+    conn.send(protocol::reply(
+        "chat.history",
+        rid,
+        json!({"messages": messages, "more": more}),
+    ));
+}
+
+fn typing(app: &Arc<AppState>, conn: &mut Conn) {
+    let Some(room) = conn.room.clone() else {
+        return;
+    };
+    if !conn.typing_rate.take() {
+        return;
+    }
+    let mut rooms = app.rooms();
+    let Some(r) = rooms.get_mut(&room) else {
+        return;
+    };
+    if !r.peers.contains_key(&conn.id) {
+        return;
+    }
+    let text = protocol::event("chat.typing", json!({"from": conn.id}));
+    let slow = r.broadcast(Some(conn.id), &text);
+    app.kick_slow(&mut rooms, &room, slow);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum VoiceOp {
+    Join,
+    State,
+    Leave,
+}
+
+fn voice_signal(app: &Arc<AppState>, conn: &mut Conn, what: VoiceOp, p: &Value) {
+    let Some(room) = conn.room.clone() else {
+        return;
+    };
+    let max = app.cfg.max_voice_per_room;
+    let mut rooms = app.rooms();
+    let Some(r) = rooms.get_mut(&room) else {
+        return;
+    };
+    let in_voice = r.voice_count();
+    let Some(me) = r.peers.get_mut(&conn.id) else {
+        return;
+    };
+    match what {
+        VoiceOp::Join => {
+            if me.voice.is_none() && in_voice >= max {
+                drop(rooms);
+                notice(conn, "warn", &format!("voice chat is full ({max} people)"));
+                conn.send(protocol::event("voice", voice::event_payload(conn.id, None)));
+                return;
+            }
+            me.voice = Some(VoiceInfo::from_join(p));
+        }
+        VoiceOp::State => match me.voice.as_mut() {
+            Some(v) => v.update(p),
+            None => return,
+        },
+        VoiceOp::Leave => {
+            if me.voice.take().is_none() {
+                return;
+            }
+        }
+    }
+    let text = protocol::event("voice", voice::event_payload(conn.id, me.voice.as_ref()));
+    let slow = r.broadcast(None, &text);
+    app.kick_slow(&mut rooms, &room, slow);
+}
+
+fn voice_frame(app: &Arc<AppState>, conn: &mut Conn, data: &[u8]) {
+    let Some(room) = conn.room.as_deref() else {
+        return;
+    };
+    if !conn.voice_rate.take() {
+        return; // faster than real time: drop rather than flood listeners
+    }
+    let Ok(frame) = voice::relay_frame(data, conn.id) else {
+        return;
+    };
+    let rooms = app.rooms();
+    let Some(r) = rooms.get(room) else {
+        return;
+    };
+    let allowed = r
+        .peers
+        .get(&conn.id)
+        .and_then(|p| p.voice.as_ref())
+        .is_some_and(VoiceInfo::speaking_allowed);
+    if !allowed {
+        return;
+    }
+    for (id, p) in &r.peers {
+        if *id == conn.id {
+            continue;
+        }
+        if p.voice.as_ref().is_some_and(|v| !v.deafened) {
+            // Full = that listener is behind; losing a frame beats lagging.
+            let _ = p.vtx.try_send(frame.clone());
+        }
     }
 }
 

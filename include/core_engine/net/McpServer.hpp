@@ -23,11 +23,18 @@ public:
   using AsyncReply = std::function<void(json)>;
   using AsyncToolHandler =
       std::function<void(const std::string &, const json &, AsyncReply)>;
+  using ResourceListHandler = std::function<json()>;
+  using ResourceReadHandler = std::function<json(const std::string &)>;
   explicit McpServer(ToolHandler handler);
   explicit McpServer(AsyncToolHandler handler);
   ~McpServer();
   McpServer(const McpServer &) = delete;
   McpServer &operator=(const McpServer &) = delete;
+
+  // Optional MCP Resources capability (`resources/list` & `resources/read`),
+  // invoked on the editor thread via Poll() just like tool handlers.
+  void SetResourceHandlers(ResourceListHandler listHandler,
+                           ResourceReadHandler readHandler);
 
   // publicHost (e.g. "mcp.example.com") is the hostname a reverse proxy or
   // tunnel forwards with; empty keeps the server reachable from loopback only.
@@ -38,7 +45,9 @@ public:
 
 private:
   struct Pending {
-    std::string name;
+    enum class Kind { ToolCall, ResourceList, ResourceRead };
+    Kind kind = Kind::ToolCall;
+    std::string name; // tool name or resource URI
     json arguments;
     std::atomic<bool> cancelled{false};
     std::atomic<bool> replied{false};
@@ -49,6 +58,8 @@ private:
     }
   };
   AsyncToolHandler handler_;
+  ResourceListHandler resourceListHandler_;
+  ResourceReadHandler resourceReadHandler_;
   std::unique_ptr<ix::HttpServer> server_;
   std::string token_;
   std::string publicHost_;

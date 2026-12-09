@@ -411,6 +411,8 @@ void MainWindow::OnRender(VkCommandBuffer cmd) {
     RenderLightingWindow();
   if (showCollab)
     RenderCollabWindow();
+  if (showCollabChat)
+    RenderCollabChatWindow();
   RenderCollabMergeDialog(); // modal; shown even when the panel is closed
 
   // Modular panels (e.g. VideoPlayerPanel). Each panel renders into

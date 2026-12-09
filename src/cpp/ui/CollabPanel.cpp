@@ -123,6 +123,7 @@ void MainWindow::LoadCollabSettings() {
     collabColor[1] = v.y;
     collabColor[2] = v.z;
   }
+  LoadCollabVoiceSettings(j);
 }
 
 void MainWindow::SaveCollabSettings() {
@@ -145,13 +146,23 @@ void MainWindow::SaveCollabSettings() {
     j["rooms"] = ilmeee::net::json::object();
   if (!collabSessionServer)
     j["rooms"][projectHandler.projectPath] = collabRoom;
+  SaveCollabVoiceSettings(j);
+  // Write next to it and rename, so a full disk cannot leave a truncated file.
+  const fs::path tmp = path.string() + ".tmp";
+  bool written = false;
   {
-    std::ofstream out(path, std::ios::trunc);
+    std::ofstream out(tmp, std::ios::trunc);
     out << j.dump(2);
+    out.flush();
+    written = static_cast<bool>(out);
   }
   std::error_code ec; // holds the server token
-  fs::permissions(path, fs::perms::owner_read | fs::perms::owner_write,
+  fs::permissions(tmp, fs::perms::owner_read | fs::perms::owner_write,
                   fs::perm_options::replace, ec);
+  if (written)
+    fs::rename(tmp, path, ec);
+  else
+    fs::remove(tmp, ec);
 }
 
 // ---- lifecycle --------------------------------------------------------------
@@ -164,11 +175,15 @@ void MainWindow::StartCollab() {
   if (!sceneRenderer)
     return;
   SaveCollabSettings();
+  StopCollabVoice(); // it talks through the client we are about to replace
   collab = std::make_unique<ilmeee::net::CollabClient>();
   collab->onLog = [this](const std::string &m, bool error) {
     PushMessage(error ? "[WARNING] " + m : m);
   };
   collab->onJoined = [this](const std::vector<CollabOp> &state, bool fresh) {
+    // History from before we came is not "new"; a reconnect keeps the mark.
+    if (collabChatSeenId == 0 && !collab->Chat().empty())
+      collabChatSeenId = collab->Chat().back().id;
     CollabOnJoined(state, fresh);
   };
   collab->onOp = [this](const CollabOp &op) {
@@ -192,6 +207,16 @@ void MainWindow::StartCollab() {
   collab->onFilesChanged = [this](const ilmeee::net::json &p) {
     if (collabFiles)
       collabFiles->NotifyRemote(p);
+  };
+  collab->onChat = [this](const ilmeee::net::CollabChatMessage &m) { CollabOnChat(m); };
+  collab->onVoiceFrame = [this](uint32_t from, uint8_t codec, uint16_t seq,
+                                const uint8_t *data, size_t size) {
+    if (collabVoice)
+      collabVoice->OnFrame(from, codec, seq, data, size);
+  };
+  collab->onVoiceChanged = [this](uint32_t) {
+    if (collabVoice)
+      collabVoice->SyncPeers();
   };
   collab->onResend = [this](const std::string &key) {
     // A remote delete lost against our write: send the whole object again.
@@ -224,11 +249,14 @@ void MainWindow::StartCollab() {
   collabHeldLock = false;
   collabPeerViews.clear();
   collabLastPresence.clear();
+  collabChatSeenId = 0;
+  collabChatError.clear();
   if (!collab->Start(o))
     PushMessage("[ERROR] Realtime collab: " + collab->LastError());
 }
 
 void MainWindow::StopCollab() {
+  StopCollabVoice();
   if (collab)
     collab->Stop();
   if (collabFiles)
@@ -268,6 +296,7 @@ void MainWindow::UpdateCollab(float deltaTime) {
   if (!collab)
     return;
   collab->Poll();
+  UpdateCollabVoice();
   UpdateCollabFiles();
   if (!CollabJoined() || !sceneRenderer)
     return;
@@ -1099,6 +1128,18 @@ void MainWindow::RenderCollabWindow() {
   if (state == CollabState::Joined) {
     Text("Room seq %llu   sent %zu   applied %zu", (unsigned long long)collab->Seq(),
          collabOpsSent, collabOpsApplied);
+    {
+      const size_t unread = CollabUnreadChat();
+      const std::string label = unread ? "Chat & voice (" + std::to_string(unread) + " new)###chatbtn"
+                                       : std::string("Chat & voice###chatbtn");
+      if (Button(label.c_str()))
+        showCollabChat = true;
+      if (collabVoice && collabVoice->Active()) {
+        SameLine();
+        TextColored(ImVec4(0.3f, 0.9f, 0.4f, 1.0f), "in voice%s",
+                    collabVoice->Muted() ? " (muted)" : "");
+      }
+    }
     if (locked && !collabQueue.empty())
       TextDisabled("%zu remote change(s) wait for Stop", collabQueue.size());
 
@@ -1112,6 +1153,12 @@ void MainWindow::RenderCollabWindow() {
       ColorButton("##c", UnpackColor(peer.color), ImGuiColorEditFlags_NoTooltip,
                   ImVec2(12, 12));
       SameLine();
+      if (peer.voice.inVoice) {
+        const bool talking = collabVoice && collabVoice->PeerSpeaking(peer.id);
+        TextColored(talking ? ImVec4(0.3f, 0.95f, 0.4f, 1.0f) : ImVec4(0.6f, 0.6f, 0.6f, 1.0f),
+                    "%s", peer.voice.muted ? "[mic off]" : talking ? "[talking]" : "[voice]");
+        SameLine();
+      }
       std::string selected, panel;
       bool held = false;
       float cam[6] = {};

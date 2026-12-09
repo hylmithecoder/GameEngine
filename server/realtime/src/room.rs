@@ -8,6 +8,7 @@
 //! state. A late joiner gets the stored values as a replay list instead of the
 //! whole history.
 
+use crate::chat::ChatLog;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -38,6 +39,9 @@ pub struct RoomState {
     /// the Hub matches them to the local folder by this id, not by name.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub project_id: String,
+    /// Recent text chat of the room (chat.rs), saved with it.
+    #[serde(default, skip_serializing_if = "ChatLog::is_empty")]
+    pub chat: ChatLog,
 }
 
 pub fn now_unix() -> u64 {

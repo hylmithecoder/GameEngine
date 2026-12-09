@@ -45,7 +45,9 @@ Token buat dengan `openssl rand -hex 24`. Opsional: `RT_MAX_ROOMS` (256),
 `RT_MAX_PEERS` (32/room), `RT_MAX_KEYS` (50000/room), `RT_MAX_MESSAGE_BYTES`
 (1 MiB), `RT_ROOM_TTL_SECS` (7 hari; room kosong lebih lama dari ini dihapus),
 `RT_DATA_DIR` (default `$HOME/rooms`; kosong = tanpa simpan ke disk),
-`RUST_LOG` (default `info`). `HOST`/`PORT` diisi deployer.
+`RT_MAX_VOICE` (16 orang voice/room), `RT_CHAT_HISTORY` (500 pesan/room),
+`RT_MAX_CHAT_CHARS` (2000), `RUST_LOG` (default `info`). `HOST`/`PORT` diisi
+deployer.
 
 **GitHub** → Settings → Environments → `production`:
 
@@ -317,6 +319,54 @@ Server: `RT_DISCOVERY_PORT` (0 = mati, default; Hub memakai 9231),
 `RT_SERVER_ID`, `RT_SERVER_NAME`. Kode: `server/realtime/src/lan.rs`,
 `include/core_engine/net/LanDiscovery.hpp`.
 
+### Chat & voice chat (roadmap 24)
+
+**Windows → Collab Chat & Voice** (atau tombol *Chat & voice* di jendela
+Realtime Collab). Jalan sama persis di server **online** (ilmeee-cloud) dan
+**LAN** (Host on LAN), karena keduanya `server/realtime`. Join room dulu.
+
+**Chat**
+- Pesan disimpan server per room (`RT_CHAT_HISTORY`, default 500 terakhir) di
+  state room → ikut tersimpan di disk, tetap ada setelah server restart /
+  redeploy, ikut backup ilmeee-cloud. Join membawa 50 terbaru; tombol *Load
+  older messages* mengambil sisanya per 50.
+- Server memberi id + nama/warna pengirim + waktu, lalu mengirim ke semua
+  (termasuk pengirim) dalam urutan yang sama.
+- *Enter* kirim, *Ctrl+Enter* baris baru. Maks `RT_MAX_CHAT_CHARS` (2000)
+  karakter; kirim maks ±1 pesan/detik (burst 8) per koneksi — lebih dari itu
+  ditolak dengan pesan.
+- Indikator "… typing…", badge jumlah pesan baru di judul jendela, dan pesan
+  masuk ke Console bila jendela chat tertutup.
+
+**Voice**
+- *Join voice* → mikrofon + speaker default (bisa dipilih di *Voice settings*).
+  Mode: **Voice activity** (ambang dB, ada garis kuning di meter level),
+  **Push to talk** (tombol: `` ` ``, Caps Lock, V, Right Ctrl, Mouse 4/5 — tidak
+  aktif saat mengetik di kolom teks), **Always on**.
+- *Mute* (tidak mengirim), *Deafen* (tidak mendengar & tidak mengirim), volume
+  per orang (lokal), *Hear myself* untuk tes mic. Tanpa echo cancellation:
+  pakai headphone atau push-to-talk.
+- Codec: **Opus** 24 kbit/s + FEC bila semua pendengar mendukung, kalau tidak
+  **IMA ADPCM** 16 kHz (64 kbit/s) yang ada di semua build — jadi build tanpa
+  libopus (mis. macOS CI saat ini) tetap bisa ngobrol dengan yang lain.
+- Audio = frame biner 20 ms di koneksi WebSocket yang sama; server hanya
+  me-relay (tidak decode/mix). Tiap pendengar punya antrean audio sendiri
+  (64 frame): kalau koneksinya lambat, **frame audionya** yang dibuang, edit
+  scene & chat tidak pernah tertahan dan tidak ada yang di-kick gara-gara voice.
+- Penerima: jitter buffer per pembicara (prefill 60 ms, maks ±240 ms delay,
+  urut ulang + concealment / FEC), diputar oleh thread audio SDL sehingga frame
+  editor yang lambat tidak membuat suara patah.
+- Batas: `RT_MAX_VOICE` orang per room (default 16). Bandwidth upload server ≈
+  pembicara × pendengar × 24–64 kbit/s.
+- Setting tersimpan di `collab.json` → `"voice"` (mode, ambang, gain, volume,
+  device, tombol PTT, mute).
+- macOS: app meminta izin mikrofon (`NSMicrophoneUsageDescription`).
+
+Kode: server `server/realtime/src/{chat,voice}.rs`; client
+`net/CollabClient.hpp` (sinyal + chat), `net/VoicePacket.hpp`,
+`VoiceCodec.hpp` (codec, jitter buffer, gate), `VoiceChat.hpp` (SDL3),
+`src/cpp/ui/CollabChatPanel.cpp`.
+
 ## 3. Jalankan lokal (dev)
 
 ```bash
@@ -327,9 +377,10 @@ cd server/realtime && make run          # ws://127.0.0.1:9230/ws, token "dev", d
 Test:
 
 ```bash
-cd server/realtime && make lint test     # 22 test Rust (unit + end-to-end)
-nix-shell --run "cmake --build build --target TestCollabClient"
+cd server/realtime && make lint test     # test Rust (unit + end-to-end, termasuk chat/voice)
+nix-shell --run "cmake --build build --target TestCollabClient TestVoiceChat"
 ./build/bin/TestCollabClient             # offline: codec + aturan konflik
+./build/bin/TestVoiceChat                # codec voice, jitter buffer, gate (tanpa device)
 ILMEEE_RT_URL=ws://127.0.0.1:9230/ws ILMEEE_RT_TOKEN=dev ./build/bin/TestCollabClient
 # file project: SHA-256, aturan ignore, lalu publish -> download fresh -> update
 ILMEEE_RT_URL=ws://127.0.0.1:9230/ws ILMEEE_RT_TOKEN=dev ./build/bin/TestProjectSync
@@ -356,7 +407,7 @@ Envelope sama dengan IPC engine (`include/core_engine/net/Message.hpp`):
 | S→C | `presence` | `{from, data}` |
 | S→C | `peer.joined` / `peer.left` | `{id, name, color, presence}` / `{id, reason}` |
 | S→C | `notice` | `{level, message}` |
-| HTTP | `GET /rooms` + `Authorization: Bearer <token>` | `{rooms:[{name, peers:[{name,color}], objects, seq, updated_unix, project_id, files:{count,bytes,updated_unix}\|null}], file_uploads, file_store}` (terbaru dulu; 401 bila token salah) |
+| HTTP | `GET /rooms` + `Authorization: Bearer <token>` | `{rooms:[{name, peers:[{name,color,voice}], objects, seq, updated_unix, project_id, voice, chat_messages, chat_last_unix, files:{count,bytes,updated_unix}\|null}], file_uploads, file_store}` (terbaru dulu; 401 bila token salah) |
 | HTTP | `POST /files/missing` | `{hashes:[sha256…]}` → `{missing:[…]}` |
 | HTTP | `POST /files/upload-urls` | `{files:[{hash,size}]}` (maks. 1000) → `{direct:true, uploads:[{hash,url,headers}]}` = presigned PUT langsung ke object store (R2), blob yang sudah ada tidak dicantumkan; `{direct:false}` bila server tanpa object store (LAN/disk) → pakai `PUT /files/blob`. 413/507 dicek sebelum menandatangani |
 | HTTP | `POST /files/confirm` | `{files:[{hash,size}]}` setelah upload langsung → `{confirmed[], failed[]}`; server cek ukuran + SHA-256 di object store, yang salah dihapus. Editor meng-upload ulang yang `failed` lewat `PUT /files/blob` |
@@ -369,6 +420,14 @@ Envelope sama dengan IPC engine (`include/core_engine/net/Message.hpp`):
 | C→S | `ping` (request) | `{}` → `{unix}` |
 | C→S | `lock.acquire` / `lock.release` | `{key}` (maks. 16 lock/antrian per peer) |
 | S→C | `lock` (ke semua) | `{key, holder, queue[]}` — holder 0 = bebas; tabel lock juga ada di reply `room.join` sebagai `locks[]` |
+| C→S | `chat.send` (request) | `{text}` → `{id, unix}`; gagal bila kosong/terlalu panjang/terlalu cepat |
+| S→C | `chat` (ke semua, termasuk pengirim) | `{id, from, name, color, text, unix}` — reply `room.join` juga membawa `chat[]` (50 terbaru, lama → baru) + `chat_more` |
+| C→S | `chat.history` (request) | `{before?: id, limit?: ≤100}` → `{messages[], more}` |
+| C→S / S→C | `chat.typing` | `{}` / `{from}` (ke yang lain) |
+| C→S | `voice.join` / `voice.state` / `voice.leave` | `{muted, deafened, codecs:["opus","adpcm"]}` / `{muted?, deafened?}` / `{}` |
+| S→C | `voice` (ke semua) | `{from, in, muted, deafened, codecs[]}`; `peers[]` di join / `peer.joined` membawa `voice` (null = tidak di voice); reply `room.join` membawa `voice_max`. Voice penuh → `notice` + `voice {from:self, in:false}` |
+| C→S biner | audio | `[0x01][codec][seq u16 LE][payload ≤1200]` — codec 1 = Opus 48 kHz mono 20 ms, 2 = IMA ADPCM 16 kHz (header 4 byte + 160 byte) |
+| S→C biner | audio | `[0x81][codec][seq u16 LE][from u32 LE][payload]` ke anggota voice lain yang tidak deafen; diabaikan bila pengirim muted / bukan anggota voice / > ±55 frame/s |
 
 Key editor: objek = `o<objectId 16 hex>` dengan slot `data`
 (`{blob, parent, rigCamera, name}`, blob = base64 `.ilmeeescene` 1 entity) dan

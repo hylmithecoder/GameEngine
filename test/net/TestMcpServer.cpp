@@ -56,6 +56,20 @@ int main() {
                    json::array({{{"mimeType", "image/png"}, {"data", "QUJD"}}})}};
     return json{{"name", name}, {"arguments", args}};
   });
+  server.SetResourceHandlers(
+      []() {
+        return json::array(
+            {{{"uri", "ilmeee://scripting-api/overview"},
+              {"name", "Overview"},
+              {"mimeType", "application/json"}}});
+      },
+      [](const std::string &uri) {
+        if (uri == "ilmeee://scripting-api/overview")
+          return json{{"uri", uri},
+                      {"mimeType", "application/json"},
+                      {"text", "{\"apiVersion\":8}"}};
+        return json{{"error", "Resource not found"}};
+      });
   std::string error;
   if (!server.Start(port, "test-secret", error)) {
     std::cerr << "McpServer::Start failed on port " << port << ": " << error << "\n";
@@ -88,7 +102,8 @@ int main() {
   auto list = Post(port, Modern(4, "tools/list"), "test-secret", true);
   assert(list->statusCode == 200);
   const auto tools = json::parse(list->body)["result"]["tools"];
-  assert(tools.size() == 46);
+  assert(discovery["result"]["capabilities"].contains("resources"));
+  assert(tools.size() == 47);
   for (const char *name : {"list_assets", "set_surface_texture",
                            "download_asset", "delete_object", "set_object_properties",
                            "list_prefabs", "create_prefab", "instantiate_prefab",
@@ -96,7 +111,8 @@ int main() {
                            "create_ui_element", "delete_ui_element",
                            "create_animation_controller", "set_play_mode", "build_game",
                            "list_components", "add_component", "remove_component",
-                           "list_scripts", "get_script", "create_script", "edit_script",
+                           "get_scripting_api", "list_scripts", "get_script",
+                           "create_script", "edit_script",
                            "get_skeleton", "get_animation", "create_animation",
                            "edit_animation", "generate_animation", "sample_animation",
                            "spectate_world", "preview_animation"}) {
@@ -137,6 +153,30 @@ int main() {
     assert(res["content"][1]["mimeType"] == "image/png");
     assert(res["content"][1]["data"] == "QUJD");
   }
+  auto resList = Post(port, Modern(10, "resources/list"), "test-secret", true);
+  assert(resList->statusCode == 200);
+  {
+    const auto resources = json::parse(resList->body)["result"]["resources"];
+    assert(resources.size() == 1);
+    assert(resources[0]["uri"] == "ilmeee://scripting-api/overview");
+  }
+  auto resRead = Post(
+      port,
+      Modern(11, "resources/read", {{"uri", "ilmeee://scripting-api/overview"}}),
+      "test-secret", true);
+  assert(resRead->statusCode == 200);
+  {
+    const auto contents = json::parse(resRead->body)["result"]["contents"];
+    assert(contents.size() == 1);
+    assert(contents[0]["mimeType"] == "application/json");
+    assert(json::parse(contents[0]["text"].get<std::string>())["apiVersion"] == 8);
+  }
+  auto resMissing = Post(
+      port,
+      Modern(12, "resources/read", {{"uri", "ilmeee://scripting-api/missing"}}),
+      "test-secret", true);
+  assert(resMissing->statusCode == 200);
+  assert(json::parse(resMissing->body)["error"]["code"] == -32002);
   auto init = Post(port,
                    {{"jsonrpc", "2.0"},
                     {"id", 6},

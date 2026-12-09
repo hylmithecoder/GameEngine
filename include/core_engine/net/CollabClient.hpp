@@ -33,12 +33,26 @@
 //                  files.changed {set[{path,hash,size}], del[path], by, updated_unix}
 //                  (someone saved / imported project files, see CollabFileSync)
 //
+// Chat (server: chat.rs) — kept by the server per room, also on restarts:
+//   request chat.send {text} -> {id, unix}; everyone (sender included) gets
+//   event chat {id, from, name, color, text, unix}
+//   request chat.history {before, limit} -> {messages[], more}
+//   event chat.typing {} -> others get chat.typing {from}
+//   join reply: chat[] (newest 50) + chat_more
+//
+// Voice (server: voice.rs) — signalling here, audio in VoiceChat.hpp:
+//   event voice.join {muted, deafened, codecs[]} | voice.state {muted, deafened}
+//         | voice.leave {}
+//   server event voice {from, in, muted, deafened, codecs[]}; peers[] carry it
+//   as "voice" (null = not in voice); audio = binary frames, VoicePacket.hpp
+//
 // Locks: an edit lock per key with a FIFO queue. Asking for a held key puts
 // you at the back of its queue; when the holder releases (or leaves) the next
 // one gets it. The server does not reject ops on locked keys — the editor
 // enforces locks in its UI.
 
 #include "Message.hpp"
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -65,11 +79,32 @@ struct CollabOptions {
   std::string projectId;
 };
 
+struct CollabVoice {
+  bool inVoice = false; // joined the room's voice chat
+  bool muted = false;
+  bool deafened = false;
+  std::vector<std::string> codecs; // what it can decode, best first
+
+  static CollabVoice FromJson(const json &j); // null / missing = not in voice
+};
+
 struct CollabPeer {
   std::uint32_t id = 0;
   std::string name;
   std::uint32_t color = 0;
   json presence; // whatever that peer last sent with SetPresence (or null)
+  CollabVoice voice;
+};
+
+struct CollabChatMessage {
+  std::uint64_t id = 0;
+  std::uint32_t from = 0; // connection id at the time (may have left since)
+  std::string name;
+  std::uint32_t color = 0;
+  std::string text;
+  std::uint64_t unixTime = 0; // server time (not "unix": a GNU macro)
+
+  static CollabChatMessage FromJson(const json &j);
 };
 
 struct CollabOp {
@@ -155,6 +190,49 @@ public:
   bool SetPresence(json data);
   bool HasPending(const std::string &key) const { return lww_.HasPending(key); }
 
+  // ---- chat ----------------------------------------------------------------
+  // False when not joined or the server has no chat (too old). `done` fires
+  // with the server's verdict (rate limit, too long, ...).
+  bool SendChat(const std::string &text,
+                std::function<void(bool ok, const std::string &error)> done = {});
+  // Asks for older messages than the oldest in Chat(); onChatChanged fires.
+  bool LoadOlderChat();
+  // Tell the others we are typing; throttled here (call it on every keystroke).
+  void NotifyTyping();
+  // Oldest first. Replaced by the server's copy on every (re)join.
+  const std::vector<CollabChatMessage> &Chat() const { return chat_; }
+  bool ChatSupported() const { return chatSupported_; }
+  bool ChatHasMore() const { return chatMore_; }
+  bool ChatLoadingOlder() const { return chatLoadingOlder_; }
+  // Peers that typed during the last few seconds.
+  std::vector<std::uint32_t> TypingPeers() const;
+  // A new message arrived live (ours included); not for history loads.
+  std::function<void(const CollabChatMessage &msg)> onChat;
+  // Chat() changed (new message, rejoin, older page).
+  std::function<void()> onChatChanged;
+
+  // ---- voice signalling (the audio itself: VoiceChat.hpp) -----------------
+  // Joining is remembered and repeated after every reconnect until LeaveVoice.
+  bool JoinVoice(bool muted, bool deafened, std::vector<std::string> codecs);
+  bool SetVoiceState(bool muted, bool deafened);
+  bool LeaveVoice();
+  // What the server last said about us (in = false when it refused, e.g. full).
+  const CollabVoice &SelfVoice() const { return selfVoice_; }
+  bool VoiceWanted() const { return voiceWanted_; }
+  bool VoiceSupported() const { return voiceMax_ > 0; }
+  std::size_t VoiceMax() const { return voiceMax_; }
+  // One encoded frame to the room's other voice members. Only while joined
+  // and in voice; the server drops it when we are muted.
+  bool SendVoice(std::uint8_t codec, std::uint16_t seq,
+                 const std::uint8_t *payload, std::size_t size);
+  // Called inside Poll() for every relayed frame (payload valid only during
+  // the call).
+  std::function<void(std::uint32_t from, std::uint8_t codec, std::uint16_t seq,
+                     const std::uint8_t *payload, std::size_t size)>
+      onVoiceFrame;
+  // Someone joined/left voice or changed mute/deafen (ourselves included).
+  std::function<void(std::uint32_t peer)> onVoiceChanged;
+
   // Edit locks. Requests are fire-and-forget; the result arrives as a `lock`
   // event that updates Locks() and fires onLocksChanged. Locks die with the
   // connection, so after a reconnect ask again.
@@ -186,6 +264,8 @@ private:
   void SendJoin();
   void HandleOp(const json &payload);
   void HandleLock(const json &payload, bool notify);
+  void HandleChat(const json &payload);
+  void HandleVoice(const json &payload);
   void Log(const std::string &message, bool error);
   void SetState(CollabState s);
 
@@ -201,6 +281,16 @@ private:
   std::vector<CollabPeer> peers_;
   std::unordered_map<std::string, CollabLock> locks_;
   CollabLww lww_;
+  // chat
+  std::vector<CollabChatMessage> chat_;
+  bool chatSupported_ = false, chatMore_ = false, chatLoadingOlder_ = false;
+  std::unordered_map<std::uint32_t, std::chrono::steady_clock::time_point> typing_;
+  std::chrono::steady_clock::time_point lastTypingSent_{};
+  // voice
+  bool voiceWanted_ = false;
+  CollabVoice wantVoice_; // what JoinVoice/SetVoiceState asked for
+  CollabVoice selfVoice_;
+  std::size_t voiceMax_ = 0;
   // Set from the bus log sink (may run on the IO thread), read in Poll().
   struct Shared;
   std::shared_ptr<Shared> shared_;

@@ -6,6 +6,7 @@
 #include "core_engine/AnimationController.hpp"
 #include "core_engine/GifWriter.hpp"
 #include "core_engine/PMXLoader.hpp"
+#include "core_engine/ScriptApiDocs.hpp"
 #include "core_engine/ScriptWorkspace.hpp"
 #include "core_engine/SoftwareRaster.hpp"
 #include "core_engine/UserDataDir.hpp"
@@ -778,6 +779,12 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
         {"sceneLoaded", sceneRenderer != nullptr},
         {"playing", !builder.IsStopped()},
         {"objectCount", sceneRenderer ? sceneRenderer->GetMesh3DCount() : 0}};
+  }
+  if (name == "get_scripting_api") {
+    const auto opts =
+        ilmeee::DefaultScriptCompileOptions(projectHandler.projectPath);
+    return ilmeee::HandleScriptingApiTool(args, opts.sdkInclude,
+                                          ilmeee::MovementScriptNames());
   }
   if (name == "get_device_stats") {
     size_t samples = 20;
@@ -4179,6 +4186,19 @@ void MainWindow::StepSpectatorCapture(float deltaTime) {
       spectatorCapture.duration *
       static_cast<float>(spectatorCapture.frames.size()) /
       static_cast<float>(spectatorCapture.totalFrames - 1);
+}
+
+ilmeee::net::json MainWindow::HandleMcpResourceList() {
+  const auto opts =
+      ilmeee::DefaultScriptCompileOptions(projectHandler.projectPath);
+  return ilmeee::ListScriptingApiResources(opts.sdkInclude);
+}
+
+ilmeee::net::json MainWindow::HandleMcpResourceRead(const std::string &uri) {
+  const auto opts =
+      ilmeee::DefaultScriptCompileOptions(projectHandler.projectPath);
+  return ilmeee::ReadScriptingApiResource(uri, opts.sdkInclude,
+                                          ilmeee::MovementScriptNames());
 }
 
 void MainWindow::CancelMcpAsyncJobs() {

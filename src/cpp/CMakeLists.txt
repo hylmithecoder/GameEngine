@@ -25,6 +25,7 @@ set(MAIN_PROJECT_SOURCE
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/MainWindow.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/McpTools.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/CollabPanel.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/CollabChatPanel.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/LightingPanel.cpp
     # ${CMAKE_CURRENT_SOURCE_DIR}/RocketInterfaces.cpp
     # ${CMAKE_CURRENT_SOURCE_DIR}/SimpleRenderer.cpp
@@ -54,6 +55,8 @@ set(MAIN_PROJECT_SOURCE
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/SpringBone.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/AnimationController.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/AudioEngine.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/VoiceCodec.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/VoiceChat.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/VideoDecoder.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/MediaHttp.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/MediaSystem.cpp
@@ -65,6 +68,7 @@ set(MAIN_PROJECT_SOURCE
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/PhysicsWorld.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/PhysicsRuntime.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/UserMovementScripts.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/ScriptApiDocs.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/ScriptWorkspace.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/NativeScripts.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/NativeScriptScene.cpp
