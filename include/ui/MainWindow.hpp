@@ -161,6 +161,12 @@ private:
   // ImGui's cursor still), summed here until the Scene window reads them.
   bool sceneFocusMode = false;
   float sceneFocusDX = 0.0f, sceneFocusDY = 0.0f, sceneFocusWheel = 0.0f;
+  // Left button from raw SDL events too (ImGui has NoMouse meanwhile): held on
+  // the object under the crosshair, it carries it (see ObjectCarry).
+  bool sceneFocusLmbDown = false, sceneFocusLmbPressed = false;
+  ilmeee::ObjectCarryState objectCarry;
+  // Ends a carry where the object is now (leaving focus mode, Play...).
+  void DropObjectCarry();
   void SetSceneFocusMode(bool on);
   static constexpr float MIN_PANEL_WIDTH = 100.0f;
   float explorerSplitPosition = 200.0f;

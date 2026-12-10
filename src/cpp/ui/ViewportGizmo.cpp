@@ -630,6 +630,128 @@ GizmoResult UpdateObjectDrag(SceneRenderer &renderer, ImVec2 imgMin,
   return res;
 }
 
+void BeginObjectCarry(SceneRenderer &renderer, size_t mesh,
+                      const glm::vec3 &grabPoint, ObjectCarryState &st) {
+  st = {};
+  if (mesh >= renderer.GetMesh3DCount())
+    return;
+  const EditorCamera &cam = renderer.camera3d;
+  st.mesh = (int)mesh;
+  st.objectId = renderer.meshes3d[mesh].objectId;
+  st.startPosition = renderer.GetMesh3DPosition(mesh);
+  st.grab = grabPoint;
+  st.grabToPivot = renderer.GetMesh3DWorldPosition(mesh) - grabPoint;
+  st.onPlane = cam.ortho || renderer.IsContent2D();
+  st.planeNormal = cam.ortho ? cam.Forward() : ViewPlaneNormal(renderer.WorkPlane());
+  st.distance = std::max(0.3f, glm::length(grabPoint - cam.position));
+  st.maxDistance = std::max(60.0f, 12.0f * st.distance);
+}
+
+GizmoResult UpdateObjectCarry(SceneRenderer &renderer, bool held, bool cancel,
+                              float scroll, ObjectCarryState &st) {
+  GizmoResult res;
+  if (st.mesh < 0)
+    return res;
+  const size_t mesh = (size_t)st.mesh;
+  // The list changed under us (undo, a remote edit): let go.
+  if (mesh >= renderer.GetMesh3DCount() ||
+      renderer.meshes3d[mesh].objectId != st.objectId) {
+    st = {};
+    return res;
+  }
+  const glm::vec3 rot = renderer.GetMesh3DRotation(mesh);
+  const glm::vec3 scale = renderer.GetMesh3DScale(mesh);
+  if (cancel) {
+    renderer.SetMesh3DTransform(mesh, st.startPosition, rot, scale);
+    st = {};
+    return res;
+  }
+  if (!held) {
+    res.editFinished = glm::length(renderer.GetMesh3DPosition(mesh) -
+                                   st.startPosition) > 1e-6f;
+    st = {};
+    return res;
+  }
+  res.usingMouse = true;
+
+  const EditorCamera &cam = renderer.camera3d;
+  glm::vec3 ro, rd; // the crosshair ray: the middle of the view
+  cam.Ray(0.5f, 0.5f, 1.0f, 1.0f, ro, rd);
+  if (st.onPlane) {
+    glm::vec3 hit;
+    if (RayPlane(ro, rd, st.grab, st.planeNormal, hit) &&
+        (cam.ortho || glm::length(hit - ro) < st.maxDistance))
+      st.grab = hit;
+  } else {
+    if (scroll != 0.0f)
+      st.distance = std::clamp(st.distance * std::pow(1.15f, scroll), 0.3f,
+                               std::max(1.0f, cam.farPlane * 0.9f));
+    st.grab = ro + rd * st.distance;
+  }
+
+  glm::vec3 target = st.grab + st.grabToPivot;
+  if (MoveSnapOn(renderer))
+    for (int c = 0; c < 3; ++c)
+      if (!st.onPlane || std::fabs(st.planeNormal[c]) < 0.9999f)
+        target[c] = Snap(target[c], kMoveSnap);
+  const glm::vec3 local =
+      renderer.GetMesh3DPosition(mesh) +
+      WorldDeltaToLocal(renderer, mesh,
+                        target - renderer.GetMesh3DWorldPosition(mesh));
+  renderer.SetMesh3DTransform(mesh, local, rot, scale);
+  return res;
+}
+
+void DrawSceneCrosshair(const SceneRenderer &renderer, ImVec2 imgMin,
+                        ImVec2 imgSize, const ObjectCarryState &st,
+                        const char *hoverName) {
+  const bool carrying = st.mesh >= 0 &&
+                        (size_t)st.mesh < renderer.GetMesh3DCount();
+  if (carrying)
+    DrawObjectBounds(renderer, (size_t)st.mesh, imgMin, imgSize, kHotColor,
+                     2.0f);
+  ImDrawList *dl = ImGui::GetWindowDrawList();
+  dl->PushClipRect(imgMin, ImVec2(imgMin.x + imgSize.x, imgMin.y + imgSize.y),
+                   true);
+  const ImVec2 c(std::floor(imgMin.x + imgSize.x * 0.5f) + 0.5f,
+                 std::floor(imgMin.y + imgSize.y * 0.5f) + 0.5f);
+  const bool hot = carrying || (hoverName && *hoverName);
+  const ImU32 col = hot ? kHotColor : IM_COL32(245, 245, 245, 230);
+  const ImU32 shadow = IM_COL32(0, 0, 0, 160);
+  const float gap = 3.0f, len = 8.0f;
+  for (int pass = 0; pass < 2; ++pass) {
+    const ImU32 k = pass == 0 ? shadow : col;
+    const float w = pass == 0 ? 3.5f : 1.5f;
+    dl->AddLine(ImVec2(c.x - gap - len, c.y), ImVec2(c.x - gap, c.y), k, w);
+    dl->AddLine(ImVec2(c.x + gap, c.y), ImVec2(c.x + gap + len, c.y), k, w);
+    dl->AddLine(ImVec2(c.x, c.y - gap - len), ImVec2(c.x, c.y - gap), k, w);
+    dl->AddLine(ImVec2(c.x, c.y + gap), ImVec2(c.x, c.y + gap + len), k, w);
+  }
+  if (carrying)
+    dl->AddCircle(c, gap + len + 4.0f, col, 24, 1.5f);
+
+  char buf[128];
+  if (carrying) {
+    const glm::vec3 p = renderer.GetMesh3DPosition((size_t)st.mesh);
+    std::snprintf(buf, sizeof(buf), "%s  %.2f, %.2f, %.2f",
+                  renderer.GetMesh3DName((size_t)st.mesh).c_str(), p.x, p.y,
+                  p.z);
+  } else if (hot) {
+    std::snprintf(buf, sizeof(buf), "%s", hoverName);
+  } else {
+    buf[0] = '\0';
+  }
+  if (buf[0]) {
+    const ImVec2 at(c.x + 18.0f, c.y + 14.0f);
+    const ImVec2 ts = ImGui::CalcTextSize(buf);
+    dl->AddRectFilled(ImVec2(at.x - 5, at.y - 3),
+                      ImVec2(at.x + ts.x + 5, at.y + ts.y + 3),
+                      IM_COL32(15, 18, 24, 200), 4.0f);
+    dl->AddText(at, IM_COL32_WHITE, buf);
+  }
+  dl->PopClipRect();
+}
+
 void DrawObjectBounds(const SceneRenderer &renderer, size_t mesh, ImVec2 imgMin,
                       ImVec2 imgSize, ImU32 color, float thickness) {
   glm::vec3 lo, hi;

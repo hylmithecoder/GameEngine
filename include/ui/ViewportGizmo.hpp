@@ -81,6 +81,42 @@ void BeginObjectDrag(SceneRenderer &renderer, size_t mesh,
 GizmoResult UpdateObjectDrag(SceneRenderer &renderer, ImVec2 imgMin,
                              ImVec2 imgSize, ObjectDragState &state);
 
+// Scene focus (captured mouse, no cursor): hold the left button on the object
+// under the crosshair to pick it up. The grabbed point stays on the crosshair
+// while the camera looks and flies; releasing drops the object there.
+//  - 3D view of a 3D project: held at the distance it was grabbed; the wheel
+//    pushes it away / pulls it closer.
+//  - 2D view, or a 2D project: slides in the plane it was grabbed on (the
+//    layer, Z, does not change); the wheel keeps zooming the view.
+// Snap (toolbar / Ctrl) and Escape (cancel) work as in ObjectDrag.
+struct ObjectCarryState {
+  int mesh = -1; // carried object, -1 = none
+  uint64_t objectId = 0;
+  bool onPlane = false;          // see above; false = held at `distance`
+  glm::vec3 startPosition{0.0f}; // local, for cancel and "did it change"
+  glm::vec3 grab{0.0f};          // world point on the crosshair
+  glm::vec3 grabToPivot{0.0f};   // world, pivot - grab point
+  glm::vec3 planeNormal{0.0f};
+  float distance = 0.0f;
+  float maxDistance = 0.0f; // onPlane, perspective: ignore far hits
+};
+
+// `grabPoint`: where the crosshair ray hit the object (PickMesh3DSurface).
+void BeginObjectCarry(SceneRenderer &renderer, size_t mesh,
+                      const glm::vec3 &grabPoint, ObjectCarryState &state);
+// Call every frame while state.mesh >= 0, after the camera moved and before
+// the scene is rendered (so the object never trails the view by a frame).
+// `held`: the left button is still down. `cancel`: Escape. `scroll`: wheel
+// steps, used only when !state.onPlane. `editFinished` when a carry that
+// moved the object ended.
+GizmoResult UpdateObjectCarry(SceneRenderer &renderer, bool held, bool cancel,
+                              float scroll, ObjectCarryState &state);
+// Crosshair in the middle of the view; while carrying, the object's box and
+// its position. `hoverName`: object under the crosshair ("" = none).
+void DrawSceneCrosshair(const SceneRenderer &renderer, ImVec2 imgMin,
+                        ImVec2 imgSize, const ObjectCarryState &state,
+                        const char *hoverName);
+
 // Box around an object as drawn, in its own orientation.
 void DrawObjectBounds(const SceneRenderer &renderer, size_t mesh, ImVec2 imgMin,
                       ImVec2 imgSize, ImU32 color, float thickness = 1.5f);

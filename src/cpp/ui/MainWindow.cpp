@@ -52,6 +52,7 @@ void MainWindow::StartEditorSession() {
                                   : projectHandler.projectPath;
   editorSessionHistory.Start(project, CaptureEditorSnapshot());
   objectDrag = {};
+  objectCarry = {};
   clickSelectMesh = -1;
   viewportCameraHistoryActive = false;
   ::Log("Editor session history: " +
@@ -194,8 +195,11 @@ void MainWindow::OnInit() {
 void MainWindow::SetSceneFocusMode(bool on) {
   if (on == sceneFocusMode)
     return;
+  if (!on)
+    DropObjectCarry();
   sceneFocusMode = on;
   sceneFocusDX = sceneFocusDY = sceneFocusWheel = 0.0f;
+  sceneFocusLmbDown = sceneFocusLmbPressed = false;
   // Relative mode hides the cursor and keeps reporting motion past the
   // window edge, so the view can turn all the way round (mouse or trackpad).
   if (SDL_Window *w = GetWindow())
@@ -219,10 +223,34 @@ void MainWindow::SetSceneFocusMode(bool on) {
         Debug::LogLevel::INFO);
 }
 
+void MainWindow::DropObjectCarry() {
+  if (objectCarry.mesh < 0)
+    return;
+  const bool moved =
+      sceneRenderer && (size_t)objectCarry.mesh < sceneRenderer->GetMesh3DCount() &&
+      sceneRenderer->meshes3d[(size_t)objectCarry.mesh].objectId ==
+          objectCarry.objectId &&
+      glm::length(sceneRenderer->GetMesh3DPosition((size_t)objectCarry.mesh) -
+                  objectCarry.startPosition) > 1e-6f;
+  objectCarry = {};
+  if (moved && builder.IsStopped())
+    RecordEditorHistory();
+}
+
 void MainWindow::OnEvent(const SDL_Event &event) {
   if (!sceneFocusMode)
     return;
   switch (event.type) {
+  case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    if (event.button.button == SDL_BUTTON_LEFT) {
+      sceneFocusLmbDown = true;
+      sceneFocusLmbPressed = true;
+    }
+    break;
+  case SDL_EVENT_MOUSE_BUTTON_UP:
+    if (event.button.button == SDL_BUTTON_LEFT)
+      sceneFocusLmbDown = false;
+    break;
   case SDL_EVENT_MOUSE_MOTION:
     sceneFocusDX += event.motion.xrel;
     sceneFocusDY += event.motion.yrel;
@@ -369,8 +397,10 @@ void MainWindow::OnRender(VkCommandBuffer cmd) {
   if (!io.WantTextInput && io.KeyCtrl && io.KeyShift &&
       ImGui::IsKeyPressed(ImGuiKey_F, false))
     SetSceneFocusMode(!sceneFocusMode && builder.IsStopped());
+  // While an object is carried, Esc cancels the carry instead (Scene window).
   if (sceneFocusMode &&
-      (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || !builder.IsStopped() || !showScene))
+      ((ImGui::IsKeyPressed(ImGuiKey_Escape, false) && objectCarry.mesh < 0) ||
+       !builder.IsStopped() || !showScene))
     SetSceneFocusMode(false);
 
   // F2 toggles Inspect Mode. Honored even when --debug wasn't passed so

@@ -2308,7 +2308,16 @@ void MainWindow::RenderSceneWindow() {
       vpIn.mouseDeltaY = sceneFocusDY;
       vpIn.scroll = sceneFocusWheel;
     }
+    // Carrying at a distance: the wheel pushes / pulls the object instead of
+    // flying the camera.
+    float carryScroll = 0.0f;
+    if (objectCarry.mesh >= 0 && !objectCarry.onPlane) {
+      carryScroll = vpIn.scroll;
+      vpIn.scroll = 0.0f;
+    }
+    const bool focusLmbPressed = sceneFocusLmbPressed;
     sceneFocusDX = sceneFocusDY = sceneFocusWheel = 0.0f;
+    sceneFocusLmbPressed = false;
     // Not with Ctrl: Ctrl+S / Ctrl+D would nudge the camera.
     if (vpIn.hovered && !io.WantTextInput && !io.KeyCtrl) {
       vpIn.wDown = IsKeyDown(ImGuiKey_W);
@@ -2359,6 +2368,60 @@ void MainWindow::RenderSceneWindow() {
       }
     }
 
+    // Scene focus: the left button picks up the object under the crosshair
+    // (see ObjectCarry). Done after the camera moved and before rendering so
+    // the carried object never trails the view.
+    std::string focusHoverName;
+    if (sceneFocusMode && !gameCameraView && sceneRenderer->HasMesh3D()) {
+      const float cx = sceneRenderer->GetWidth() * 0.5f;
+      const float cy = sceneRenderer->GetHeight() * 0.5f;
+      if (objectCarry.mesh < 0) {
+        int hitMesh = -1, hitSurface = -1;
+        glm::vec3 hitPoint(0.0f);
+        if (sceneRenderer->PickMesh3DSurface(cx, cy, hitMesh, hitSurface,
+                                             &hitPoint) &&
+            hitMesh >= 0) {
+          focusHoverName = sceneRenderer->GetMesh3DName((size_t)hitMesh);
+          if (focusLmbPressed) {
+            const int sel = SelectedMeshIndex();
+            int target = hitMesh;
+            if (sel >= 0 && sel != hitMesh && selectedUiElement == -1 &&
+                sceneRenderer->IsMesh3DInSubtree((size_t)hitMesh, (size_t)sel))
+              target = sel; // part of the selected group: carry the group
+            else
+              SelectMesh((size_t)hitMesh, hitSurface);
+            if (SceneStructureLocked())
+              ::Log("Scene focus: stop Play to move objects",
+                    Debug::LogLevel::WARNING);
+            else if (CollabLockedByOther((size_t)target))
+              ::Log("Scene focus: '" +
+                        sceneRenderer->GetMesh3DName((size_t)target) +
+                        "' is being edited by someone else",
+                    Debug::LogLevel::WARNING);
+            else
+              ilmeee::BeginObjectCarry(*sceneRenderer, (size_t)target,
+                                       hitPoint, objectCarry);
+          }
+        }
+      }
+      if (objectCarry.mesh >= 0) {
+        // Play started, or another editor got the object's lock first.
+        if (SceneStructureLocked() ||
+            ((size_t)objectCarry.mesh < sceneRenderer->GetMesh3DCount() &&
+             CollabLockedByOther((size_t)objectCarry.mesh))) {
+          objectCarry = {};
+        } else if (ilmeee::UpdateObjectCarry(
+                       *sceneRenderer, sceneFocusLmbDown,
+                       !io.WantTextInput && IsKeyPressed(ImGuiKey_Escape, false),
+                       carryScroll, objectCarry)
+                       .editFinished) {
+          RecordEditorHistory();
+        }
+      }
+    } else if (objectCarry.mesh >= 0) {
+      DropObjectCarry();
+    }
+
     // Render scene dengan ukuran penuh
     sceneRenderer->RenderSceneToTexture(projectHandler.currentScene);
     if (gameCameraView && sceneRenderer->HasPlayerCamera())
@@ -2383,13 +2446,23 @@ void MainWindow::RenderSceneWindow() {
       Image((ImTextureID)sceneDesc, imageSize, ImVec2(0, 1), ImVec2(1, 0));
       if (sceneFocusMode && !gameCameraView) {
         const char *hint =
-            sceneRenderer->camera3d.ortho
-                ? "SCENE FOCUS   WASD / mouse pan  Shift faster  Wheel zoom   "
-                  "Esc / Ctrl+Shift+F exit"
-                : "SCENE FOCUS   WASD move  Q/E down/up  Mouse look  "
-                           "Shift faster  Wheel forward   Esc / Ctrl+Shift+F exit";
+            objectCarry.mesh >= 0
+                ? (objectCarry.onPlane
+                       ? "CARRYING   Release LMB drop  Mouse / WASD move it  "
+                         "Ctrl snap  Esc cancel"
+                       : "CARRYING   Release LMB drop  Mouse / WASD move it  "
+                         "Wheel nearer/farther  Ctrl snap  Esc cancel")
+            : sceneRenderer->camera3d.ortho
+                ? "SCENE FOCUS   Hold LMB grab object  WASD / mouse pan  "
+                  "Shift faster  Wheel zoom   Esc / Ctrl+Shift+F exit"
+                : "SCENE FOCUS   Hold LMB grab object  WASD move  Q/E down/up  "
+                  "Mouse look  Shift faster  Wheel forward   "
+                  "Esc / Ctrl+Shift+F exit";
         const ImVec2 r0 = GetItemRectMin();
         const ImVec2 r1 = GetItemRectMax();
+        ilmeee::DrawSceneCrosshair(*sceneRenderer, r0,
+                                   ImVec2(r1.x - r0.x, r1.y - r0.y),
+                                   objectCarry, focusHoverName.c_str());
         const ImVec2 ts = CalcTextSize(hint);
         const ImVec2 p(r0.x + (r1.x - r0.x - ts.x) * 0.5f, r1.y - ts.y - 14.0f);
         ImDrawList *dl = GetWindowDrawList();
@@ -2528,7 +2601,8 @@ void MainWindow::RenderSceneWindow() {
             !objectDrag.active)
           ilmeee::DrawObjectBounds(*sceneRenderer, (size_t)sel, vpMin, vpSize,
                                    IM_COL32(90, 170, 255, 230));
-        if (sel >= 0 && objectDrag.mesh < 0 && !SceneStructureLocked() &&
+        if (sel >= 0 && objectDrag.mesh < 0 && objectCarry.mesh < 0 &&
+            !SceneStructureLocked() &&
             !CollabLockedByOther((size_t)sel)) {
           const ilmeee::GizmoResult g = ilmeee::TransformGizmo(
               *sceneRenderer, (size_t)sel, sceneRenderer->GetEditMode(), vpMin,
