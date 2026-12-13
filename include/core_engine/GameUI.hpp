@@ -85,10 +85,14 @@ using UiFingers = std::unordered_map<int64_t, UiFinger>;
 // a held joystick writes its drag value there. Returns the clicked action.
 // `pressed` collects the objectId of every visible element clicked or tapped
 // this frame (any kind; scripts and dialogs read it as UiClicked).
+// `fullView`: the whole screen when origin/size is a smaller safe area
+// (phone notch, rounded corners). Stretch Full elements (backgrounds,
+// vignette, fades) then cover the whole screen; the rest stays safe.
 std::string DrawGameUI(
     const GameUI &ui, ImVec2 origin, ImVec2 size,
     const std::function<ImTextureID(const std::string &)> &imageTexture = {},
     bool interactive = true, bool paused = false, UiAxisMap *axes = nullptr,
-    UiFingers *fingers = nullptr, std::vector<uint64_t> *pressed = nullptr);
+    UiFingers *fingers = nullptr, std::vector<uint64_t> *pressed = nullptr,
+    const UiRect *fullView = nullptr);
 
 } // namespace ilmeee

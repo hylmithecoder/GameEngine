@@ -508,10 +508,14 @@ protected:
           uiOrigin = {imagePos.x + left * sx, imagePos.y + top * sy};
           uiSize = {(right - left) * sx, (bottom - top) * sy};
         }
+        // Full-screen layers (Stretch Full) ignore the safe area so menus,
+        // vignette and fades reach the screen edges around a notch.
+        const ilmeee::UiRect fullView{imagePos, ImVec2(imagePos.x + vp->Size.x,
+                                                       imagePos.y + vp->Size.y)};
         const std::string action =
             ilmeee::DrawGameUI(gameUi_, uiOrigin, uiSize, texture, true,
                                paused_, &input_.axes, &fingers_,
-                               &input_.uiPressed);
+                               &input_.uiPressed, &fullView);
         if (action == "TogglePause")
           paused_ = !paused_;
         else if (action == "Interact" && !paused_)

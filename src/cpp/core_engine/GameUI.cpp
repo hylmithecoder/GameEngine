@@ -367,7 +367,7 @@ std::string DrawGameUI(
     const GameUI &ui, ImVec2 origin, ImVec2 size,
     const std::function<ImTextureID(const std::string &)> &imageTexture,
     bool interactive, bool paused, UiAxisMap *axes, UiFingers *fingers,
-    std::vector<uint64_t> *pressed) {
+    std::vector<uint64_t> *pressed, const UiRect *fullView) {
   if (size.x <= 0 || size.y <= 0 ||
       !std::isfinite(ui.referenceWidth) || !std::isfinite(ui.referenceHeight) ||
       ui.referenceWidth <= 0 || ui.referenceHeight <= 0)
@@ -379,7 +379,12 @@ std::string DrawGameUI(
   ImDrawList *draw = ImGui::GetWindowDrawList();
   const ImVec2 oldCursor = ImGui::GetCursorScreenPos();
   std::string clicked;
-  draw->PushClipRect(origin, ImVec2(origin.x + size.x, origin.y + size.y), true);
+  const bool bleed = fullView && fullView->max.x > fullView->min.x &&
+                     fullView->max.y > fullView->min.y;
+  if (bleed)
+    draw->PushClipRect(fullView->min, fullView->max, true);
+  else
+    draw->PushClipRect(origin, ImVec2(origin.x + size.x, origin.y + size.y), true);
   const bool hovered = ImGui::IsWindowHovered();
   const ImVec2 mouse = ImGui::GetIO().MousePos;
   const auto press = [&](uint64_t id) {
@@ -396,7 +401,11 @@ std::string DrawGameUI(
       faded.background.w *= 0.35f;
     }
     const UiElement &e = source.visible ? source : faded;
-    const UiRect rect = GameUIElementRect(ui, e, origin, size);
+    const UiRect rect = bleed && e.anchor == UiAnchor::StretchFull
+        ? GameUIElementRect(ui, e, fullView->min,
+                            ImVec2(fullView->max.x - fullView->min.x,
+                                   fullView->max.y - fullView->min.y))
+        : GameUIElementRect(ui, e, origin, size);
     const ImVec2 pos = rect.min;
     const ImVec2 max = rect.max;
     const float w = max.x - pos.x, h = max.y - pos.y;
