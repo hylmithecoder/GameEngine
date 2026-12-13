@@ -597,6 +597,66 @@ public:
     Say("    " + HumanBytes(before) + " -> " + HumanBytes(after));
   }
 
+  // macOS: <safe>.app with the player and everything it loads. The player
+  // comes from the editor's own bundle (IlmeeeEngine.app/Contents/MacOS),
+  // so its dylibs are the bundle's Frameworks, already @rpath-relinked with
+  // an @executable_path/../Frameworks rpath by installer/macos/package.sh.
+  bool BuildMacBundle(const std::string &safe, const std::string &name) {
+    std::error_code ec;
+    const fs::path contents = stage_ / (safe + ".app") / "Contents";
+    const fs::path exe = contents / "MacOS" / safe;
+    CopyFile(o_.playerExecutable, exe);
+    fs::permissions(exe,
+                    fs::perms::owner_exec | fs::perms::group_exec |
+                        fs::perms::others_exec,
+                    fs::perm_options::add);
+    const fs::path editorContents =
+        o_.playerExecutable.parent_path().parent_path(); // .../Contents
+    const fs::path frameworks = editorContents / "Frameworks";
+    size_t dylibs = 0;
+    if (fs::is_directory(frameworks, ec)) {
+      for (const auto &entry : fs::directory_iterator(frameworks, ec)) {
+        const auto file = entry.path().filename().string();
+        if (entry.path().extension() != ".dylib" ||
+            file.rfind("libIlmeee", 0) == 0) // engine-process libs: editor only
+          continue;
+        CopyFile(entry.path(), contents / "Frameworks" / file);
+        ++dylibs;
+      }
+    }
+    if (!dylibs) {
+      // A dev build (build/bin/IlmeeePlayer) links Homebrew/SDK dylibs by
+      // absolute path: fine on this Mac, not elsewhere.
+      Say("  ! no Frameworks/ next to the player (" + frameworks.string() +
+          "); the game will only run on this Mac");
+    } else {
+      Say("  + " + std::to_string(dylibs) + " dylib(s) -> Contents/Frameworks");
+    }
+    const fs::path icd = editorContents / "Resources" / "vulkan" / "icd.d";
+    if (fs::is_directory(icd, ec)) {
+      CopyTree(icd, contents / "Resources" / "vulkan" / "icd.d");
+      Say("  + MoltenVK ICD -> Contents/Resources/vulkan/icd.d");
+    } else if (dylibs) {
+      Say("  ! no vulkan/icd.d in the editor bundle: the player needs a "
+          "system Vulkan driver (MoltenVK / Vulkan SDK)");
+    }
+    std::ofstream plist(contents / "Info.plist");
+    plist << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+             "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
+             "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+             "<plist version=\"1.0\"><dict>\n"
+             "  <key>CFBundleExecutable</key><string>" << safe << "</string>\n"
+             "  <key>CFBundleIdentifier</key><string>" << DefaultApplicationId(name)
+          << "</string>\n"
+             "  <key>CFBundleName</key><string>" << safe << "</string>\n"
+             "  <key>CFBundlePackageType</key><string>APPL</string>\n"
+             "  <key>CFBundleShortVersionString</key><string>1.0</string>\n"
+             "  <key>LSMinimumSystemVersion</key><string>13.0</string>\n"
+             "  <key>NSHighResolutionCapable</key><true/>\n"
+             "</dict></plist>\n";
+    return plist.good() && fs::is_regular_file(exe, ec);
+  }
+
   bool Bundle() {
     return RunLogged("bash " + ShellQuote(o_.bundleScript.string()) + " " +
                      ShellQuote(stage_.string()));
@@ -790,6 +850,7 @@ public:
     const std::string safe = SafeGameName(name);
     const bool android = o_.target == BuildTarget::Android;
     const bool windows = o_.target == BuildTarget::Windows;
+    const bool macos = o_.target == BuildTarget::MacOS;
     fs::path out = o_.outputDir.empty()
                        ? root_ / "build" / BuildTargetFolder(o_.target) / safe
                        : fs::absolute(o_.outputDir);
@@ -954,6 +1015,9 @@ public:
           continue;
         CopyFile(entry.path(), stage_ / file);
       }
+    } else if (macos) {
+      if (!BuildMacBundle(safe, name))
+        return Fail("could not assemble " + safe + ".app (see the log)");
     } else if (!android) {
       fs::path bin = stage_ / "bin" / safe;
       CopyFile(o_.playerExecutable, bin);
@@ -975,6 +1039,18 @@ public:
 
     if (android) {
       PrepareAndroidProject(name, abis);
+    } else if (macos) {
+      // The game data goes inside the bundle, next to nothing else.
+      const fs::path appName = safe + ".app";
+      const fs::path gameIn = stage_ / appName / "Contents" / "Resources" / "game";
+      fs::create_directories(gameIn);
+      std::vector<fs::path> items; // collect first: renaming while
+      for (const auto &entry : fs::directory_iterator(stage_)) // iterating
+        if (entry.path().filename() != appName)                // is unsafe
+          items.push_back(entry.path());
+      for (const auto &item : items)
+        fs::rename(item, gameIn / item.filename());
+      r_.librariesBundled = true;
     } else if (!windows && !o_.bundleScript.empty()) {
       Say("Bundling libraries (portable build) ...");
       r_.librariesBundled = Bundle();
@@ -998,7 +1074,9 @@ public:
                     out.string());
       }
     } else {
-      r_.launcher = out / (windows ? safe + ".exe" : safe);
+      r_.launcher = out / (windows ? safe + ".exe"
+                           : macos ? safe + ".app"
+                                   : safe);
     }
     r_.ok = true;
     Say("Done: " + std::to_string(r_.filesCopied) + " files, " +

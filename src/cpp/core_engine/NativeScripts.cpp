@@ -1731,6 +1731,12 @@ CompiledScript CompileNativeScript(const ScriptCompileOptions &options,
            << "    case 9: value->OnCollisionEnter({otherId, host}); break;\n"
            << "    case 10: value->OnCollisionStay({otherId, host}); break;\n"
            << "    case 11: value->OnCollisionExit({otherId, host}); break;\n"
+           << "    case 12: {\n"
+           << "      const char* m = host && host->messageText ? host->messageText(host->context, 0) : nullptr;\n"
+           << "      const char* a = host && host->messageText ? host->messageText(host->context, 1) : nullptr;\n"
+           << "      value->OnMessage(m ? m : \"\", a ? a : \"\", {otherId, host});\n"
+           << "      break;\n"
+           << "    }\n"
            << "    default: break;\n"
            << "    }\n"
            << "    return 0;\n"
@@ -2606,8 +2612,38 @@ void NativeScripts::DispatchPhysicsEvents(
   updating_ = false;
   FlushLifecycle();
 }
+int NativeScripts::DispatchMessage(uint64_t target, uint64_t sender) {
+  if (!active_)
+    return 0;
+  // Re-entrant: an OnMessage may send again or Instantiate; only scripts
+  // alive when the message was sent receive it.
+  const bool wasUpdating = updating_;
+  updating_ = true;
+  int received = 0;
+  const size_t count = instances_.size();
+  for (size_t i = 0; i < count && i < instances_.size(); ++i) {
+    auto &instance = instances_[i];
+    if (instance->failed || instance->dead ||
+        (target != 0 && instance->owner != target))
+      continue;
+    std::string err;
+    if (!InvokeCall(instance->component, instance->module, 12, 0.0f, sender,
+                    err)) {
+      instance->failed = true;
+      if (log)
+        log("[ERROR] [Scripts] OnMessage stopped: " + err);
+      continue;
+    }
+    ++received;
+  }
+  updating_ = wasUpdating;
+  if (!wasUpdating)
+    FlushLifecycle();
+  return received;
+}
 void NativeScripts::Update(float deltaTime) {
-  if (!std::isfinite(deltaTime) || deltaTime <= 0)
+  // dt == 0 is a paused game (time scale 0): scripts still run.
+  if (!std::isfinite(deltaTime) || deltaTime < 0)
     return;
   updating_ = true;
   // Index loop: a script may Instantiate (spawned_) or Destroy (dead flag)

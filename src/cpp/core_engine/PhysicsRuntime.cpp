@@ -93,6 +93,114 @@ bool PhysicsSystem::IsGrounded(size_t index) const {
   return it != grounded_.end() && it->second;
 }
 
+bool PhysicsSystem::MoveAndSlide(SceneRenderer &renderer, size_t index,
+                                 const glm::vec3 &worldDelta) {
+  if (index >= renderer.GetMesh3DCount() || !Finite(worldDelta)) return false;
+  const auto &self = renderer.meshes3d[index];
+  if (self.isLight || self.isCamera) {
+    // Nothing to collide with: plain move.
+    const glm::vec3 p = renderer.GetMesh3DPosition(index);
+    renderer.SetMesh3DTransform(index, p + worldDelta,
+                                renderer.GetMesh3DRotation(index),
+                                renderer.GetMesh3DScale(index));
+    return false;
+  }
+  const glm::mat4 world = renderer.GetMesh3DWorldTRS(index);
+  PhysicsShape shape;
+  if (self.collider.enabled && !self.collider.isTrigger) {
+    shape = MakeWorldShape(self.collider, world); // Mesh -> its box
+  } else {
+    ColliderComponent capsule;
+    capsule.shape = ColliderShape::Capsule;
+    glm::vec3 lo(-0.5f), hi(0.5f);
+    renderer.GetMesh3DColliderBounds(index, lo, hi);
+    FitColliderToBounds(capsule, lo, hi);
+    shape = MakeWorldShape(capsule, world);
+  }
+  glm::vec3 lo, hi;
+  ShapeBounds(shape, lo, hi);
+  const glm::vec3 extent = hi - lo;
+  const float thinnest = std::max(0.02f, std::min({extent.x, extent.y, extent.z}));
+  const glm::vec3 start = shape.center;
+
+  // Solid colliders near the swept path.
+  const glm::vec3 pad(0.1f);
+  const glm::vec3 sweepLo = glm::min(lo, lo + worldDelta) - pad;
+  const glm::vec3 sweepHi = glm::max(hi, hi + worldDelta) + pad;
+  std::vector<PhysicsShape> obstacles;
+  for (size_t i = 0; i < renderer.GetMesh3DCount(); ++i) {
+    if (i == index) continue;
+    const auto &mesh = renderer.meshes3d[i];
+    if (mesh.isLight || mesh.isCamera || !mesh.collider.enabled ||
+        mesh.collider.isTrigger)
+      continue;
+    if (IsAncestor(renderer, index, i) || IsAncestor(renderer, i, index))
+      continue;
+    PhysicsShape other = MakeWorldShape(mesh.collider, renderer.GetMesh3DWorldTRS(i));
+    if (mesh.collider.shape == ColliderShape::Mesh)
+      if (const TriangleMeshCollider *tris = renderer.GetMeshCollider(i))
+        other = MakeMeshShape(*tris);
+    glm::vec3 olo, ohi;
+    ShapeBounds(other, olo, ohi);
+    if (glm::any(glm::lessThan(ohi, sweepLo)) || glm::any(glm::lessThan(sweepHi, olo)))
+      continue;
+    obstacles.push_back(other);
+  }
+
+  // Sub-steps no longer than ~40% of the shape, so it cannot skip a wall.
+  const float distance = glm::length(worldDelta);
+  const int steps = std::clamp((int)std::ceil(distance / (0.4f * thinnest)), 1, 64);
+  const glm::vec3 stepDelta = worldDelta / (float)steps;
+  // A level move (no Y) keeps the object's height: floors and ceilings
+  // don't push it, walls push it sideways only. Moves with Y use full
+  // contact normals (land on / bump into things).
+  const bool level = worldDelta.y == 0.0f;
+  bool blocked = false;
+  for (int s = 0; s < steps; ++s) {
+    shape.center += stepDelta;
+    for (int iteration = 0; iteration < 4; ++iteration) {
+      bool pushed = false;
+      // Level moves ignore floor/ceiling contacts, also inside one mesh
+      // that holds both the floor and the walls.
+      const auto sideways = [](const Contact &c) {
+        return glm::length(glm::vec2(c.normal.x, c.normal.z)) >= 0.3f;
+      };
+      for (const PhysicsShape &other : obstacles) {
+        Contact c;
+        const bool hit =
+            other.shape == ColliderShape::Mesh && other.mesh
+                ? CollideMesh(other, shape, c, 0.0f,
+                              level ? std::function<bool(const Contact &)>(sideways)
+                                    : std::function<bool(const Contact &)>())
+                : Collide(other, shape, c, 0.0f);
+        if (!hit || c.depth <= 1e-4f) continue;
+        glm::vec3 push = c.normal * c.depth;
+        if (level) {
+          const glm::vec3 flat(c.normal.x, 0.0f, c.normal.z);
+          const float side = glm::length(flat);
+          if (side < 0.3f) continue; // ground / ceiling
+          push = flat / side * std::min(c.depth / side, c.depth * 4.0f);
+        }
+        shape.center += push;
+        pushed = blocked = true;
+      }
+      if (!pushed) break;
+    }
+  }
+  const glm::vec3 moved = shape.center - start;
+  if (!Finite(moved)) return false;
+  const glm::vec3 worldPos = renderer.GetMesh3DWorldPosition(index) + moved;
+  glm::vec3 local = worldPos;
+  const int parent = renderer.GetMesh3DParent(index);
+  if (parent >= 0)
+    local = glm::vec3(glm::inverse(renderer.GetMesh3DWorldTRS((size_t)parent)) *
+                      glm::vec4(worldPos, 1.0f));
+  if (Finite(local))
+    renderer.SetMesh3DTransform(index, local, renderer.GetMesh3DRotation(index),
+                                renderer.GetMesh3DScale(index));
+  return blocked;
+}
+
 void PhysicsSystem::Update(SceneRenderer &renderer, float deltaSeconds,
                            MovementSystem *movement) {
   if (!std::isfinite(deltaSeconds) || deltaSeconds <= 0.0f) return;
@@ -128,6 +236,11 @@ void PhysicsSystem::Step(SceneRenderer &renderer, float deltaSeconds,
     const glm::mat4 world = renderer.GetMesh3DWorldTRS(i);
     if (collider) {
       body.shape = MakeWorldShape(mesh.collider, world);
+      // Exact triangles for things physics never moves; movers keep the box.
+      if (mesh.collider.shape == ColliderShape::Mesh &&
+          (body.type == BodyType::Static || body.type == BodyType::Kinematic))
+        if (const TriangleMeshCollider *tris = renderer.GetMeshCollider(i))
+          body.shape = MakeMeshShape(*tris);
     } else {
       body.shape.center = glm::vec3(world[3]);
     }

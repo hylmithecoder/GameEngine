@@ -56,6 +56,10 @@ private:
     float gravityY = -9.81f;
     glm::vec3 velocity{0.0f};
     ilmeee::ColliderComponent collider;
+    bool visible = true;
+    glm::vec3 tint{1.0f};
+    glm::vec3 lightColor{1.0f};
+    float lightIntensity = 1.0f;
   };
   std::vector<MeshSnapshot> snapshot_;
 };

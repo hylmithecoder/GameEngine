@@ -203,7 +203,15 @@ private:
     glm::vec4 nprShadow;  // shadow colour, rim width
     glm::vec4 nprRim;     // rim colour, rim strength
     glm::vec4 nprOutline; // outline colour, width (0 = no outline)
+    // Every light after the first ("key") one, nearest to the camera first.
+    // Read by scene_mesh.frag only; the other shaders declare a prefix.
+    glm::vec4 extraLightCount; // x = count (0..kMaxExtraLights)
+    glm::vec4 extraPosRange[16];  // xyz position, w range (0 = directional)
+    glm::vec4 extraColor[16];     // rgb colour, w intensity
+    glm::vec4 extraDirCone[16];   // xyz forward (toward the lit side), w cos
+                                  // outer half-angle (-2 = no cone)
   };
+  static constexpr int kMaxExtraLights = 16;
   struct MeshPushConstants { // matches `PC` in scene_mesh.vert
     glm::mat4 model;
     glm::vec4 material;
@@ -345,6 +353,9 @@ public:
     // Collider (any mesh; static unless it also has a Physics Body or a
     // movement script). Run by ilmeee::PhysicsSystem during Play.
     ilmeee::ColliderComponent collider;
+    // Mesh collider triangles in world space, rebuilt when the transform
+    // or geometry changes (see GetMeshCollider). Shared, never mutated.
+    std::shared_ptr<const ilmeee::TriangleMeshCollider> meshColliderCache;
 
     // Audio Source / Video Player components (played by ilmeee::MediaSystem).
     ilmeee::AudioSourceComponent audio;
@@ -357,6 +368,10 @@ public:
     // Pure "Audio Source" object: its mesh is only an editor marker (hidden
     // in the game, like light/camera markers).
     bool isAudioEmitter = false;
+    // Not drawn when false (still updated, still collides). Scene v1.22.
+    bool visible = true;
+    // Material colour multiplier (diffuse * texture * tint). Scene v1.22.
+    glm::vec3 tint{1.0f};
     // Current video frame, set every frame by MediaSystem; overrides the
     // texture of video.surface while non-null. Not part of the scene data.
     VkDescriptorSet videoTexture = VK_NULL_HANDLE;
@@ -605,6 +620,18 @@ public:
   // The box a collider is fitted to: the local bounds, with sprites made one
   // unit deep (as thin as drawn, contacts would push them along Z).
   bool GetMesh3DColliderBounds(size_t i, glm::vec3 &min, glm::vec3 &max) const;
+  // World triangles of object i's Mesh collider (null when it has no CPU
+  // geometry, e.g. markers). Cached until its transform/geometry changes.
+  const ilmeee::TriangleMeshCollider *GetMeshCollider(size_t i);
+  // One-click collision: turns the Collider on/off for object i (and, with
+  // includeChildren, every descendant that has geometry, e.g. the parts of
+  // an imported model). A new collider picks its shape: Capsule for
+  // characters (Movement Script), Box for physics bodies and simple boxes,
+  // Mesh for any other polygon model; sized to the mesh. Existing
+  // colliders keep their settings. Returns how many objects changed.
+  size_t SetCollisionEnabled(size_t i, bool enabled, bool includeChildren);
+  // True when object i or (includeChildren) any descendant collides.
+  bool HasCollision(size_t i, bool includeChildren) const;
   // Rotates a local-space direction of mesh `i` by its parents' rotation.
   glm::vec3 Mesh3DLocalDirToWorld(size_t i, const glm::vec3 &localDir) const;
 
@@ -638,6 +665,14 @@ public:
   // `outPoint` (optional) receives the world position of the hit.
   bool PickMesh3DSurface(float pxX, float pxY, int &outMeshIndex,
                          int &outSubmesh, glm::vec3 *outPoint = nullptr) const;
+  // Game-side raycast (script Raycast/LineCast): nearest triangle of a
+  // visible, non-marker, non-trigger mesh within maxDist along `dir` (any
+  // length; distances are world units). `ignoreRoot` >= 0 skips that
+  // object's subtree. outNormal faces the ray.
+  bool RaycastMeshes(const glm::vec3 &origin, const glm::vec3 &dir,
+                     float maxDist, int ignoreRoot, int &outIndex,
+                     glm::vec3 &outPoint, glm::vec3 &outNormal,
+                     float &outDistance) const;
   // Build a world-space ray from a panel pixel using the current 3D camera.
   bool ScreenToRay(float pxX, float pxY, glm::vec3 &outOrigin,
                    glm::vec3 &outDir) const;
@@ -843,6 +878,8 @@ public:
     float gravityY = -9.81f;
     glm::vec3 velocity{0.0f};
     ilmeee::ColliderComponent collider;
+    bool visible = true;   // scene v1.22
+    glm::vec3 tint{1.0f};  // scene v1.22
 
     ilmeee::AudioSourceComponent audio;
     ilmeee::VideoPlayerComponent video;

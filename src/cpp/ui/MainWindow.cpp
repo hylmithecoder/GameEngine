@@ -237,7 +237,57 @@ void MainWindow::DropObjectCarry() {
     RecordEditorHistory();
 }
 
+void MainWindow::ApplyGameCursor() {
+  int want = builder.IsPlaying() && !sceneFocusMode
+                 ? nativeScriptContext.cursorMode
+                 : 0;
+  if (want == 2 && gameCursorEscaped)
+    want = 0;
+  if (want != 2)
+    gameLockDX = gameLockDY = 0.0f;
+  if (want == appliedGameCursor)
+    return;
+  SDL_Window *w = GetWindow();
+  ImGuiIO &io = ImGui::GetIO();
+  if (appliedGameCursor == 2) {
+    if (w) SDL_SetWindowRelativeMouseMode(w, false);
+    io.ConfigFlags &= ~ImGuiConfigFlags_NoMouse;
+  }
+  if (appliedGameCursor == 1)
+    SDL_ShowCursor();
+  if (want == 1)
+    SDL_HideCursor();
+  if (want == 2) {
+    if (w) SDL_SetWindowRelativeMouseMode(w, true);
+    io.ConfigFlags |= ImGuiConfigFlags_NoMouse; // editor widgets stay inert
+    focusGameTab = true;
+    ::Log("Game cursor locked (Esc releases, click the Game view to lock)",
+          Debug::LogLevel::INFO);
+  }
+  appliedGameCursor = want;
+}
+
 void MainWindow::OnEvent(const SDL_Event &event) {
+  if (appliedGameCursor == 2) {
+    if (event.type == SDL_EVENT_MOUSE_MOTION) {
+      gameLockDX += event.motion.xrel;
+      gameLockDY += event.motion.yrel;
+    } else if ((event.type == SDL_EVENT_KEY_DOWN &&
+                event.key.key == SDLK_ESCAPE) ||
+               event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+      gameCursorEscaped = true;
+      ApplyGameCursor();
+    }
+    return;
+  }
+  if (gameCursorEscaped && nativeScriptContext.cursorMode == 2 &&
+      builder.IsPlaying() && gameViewHovered &&
+      event.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
+      event.button.button == SDL_BUTTON_LEFT) {
+    gameCursorEscaped = false; // click on the Game view: lock again
+    ApplyGameCursor();
+    return;
+  }
   if (!sceneFocusMode)
     return;
   switch (event.type) {
@@ -305,10 +355,21 @@ void MainWindow::OnUpdate(float deltaTime) {
     nativeScriptContext.dialog = &dialogSystem;
     nativeScriptContext.physics = &physicsSystem;
     nativeScriptContext.previousKeys = 0;
+    nativeScriptContext.previousKeySet.reset();
     nativeScriptContext.scripts = &nativeScripts;
     nativeScriptContext.movement = &movementSystem;
     nativeScriptContext.projectRoot = projectHandler.projectPath;
     nativeScriptContext.recordForRestore = true; // Stop undoes spawn/destroy
+    // Same folder the built game uses (SDL pref path, named after the
+    // project folder like the build's game name), so saves carry over.
+    {
+      const std::string game =
+          std::filesystem::path(projectHandler.projectPath).filename().string();
+      if (char *pref = SDL_GetPrefPath("Ilmeee", game.c_str())) {
+        nativeScriptContext.dataDir = pref;
+        SDL_free(pref);
+      }
+    }
     ilmeee::ScriptSceneBeginPlay(nativeScriptContext);
     if (sceneRenderer) {
       dialogSystem.SetProjectRoot(projectHandler.projectPath);
@@ -320,6 +381,11 @@ void MainWindow::OnUpdate(float deltaTime) {
   if (!gameWasStopped && builder.IsStopped()) {
     if (sceneRenderer) sceneRenderer->ResetAnimations();
     nativeScripts.Stop();
+    ilmeee::ScriptSceneSavePrefs(nativeScriptContext);
+    nativeScriptContext.cursorMode = 0;
+    nativeScriptContext.timeScale = 1.0f;
+    gameCursorEscaped = false;
+    ApplyGameCursor();
     dialogSystem.Stop();
     gameUi = gameUiBeforePlay;
     // Objects scripts spawned/destroyed during Play: back to the edit state.
@@ -328,22 +394,33 @@ void MainWindow::OnUpdate(float deltaTime) {
       selectedSurface = -1;
   }
   gameWasStopped = builder.IsStopped();
+  // Script time scale (API 9): 0 pauses the game world, scripts still run.
+  const float gameDt =
+      std::max(0.0f, deltaTime) * std::max(0.0f, nativeScriptContext.timeScale);
+  nativeScriptContext.unscaledDeltaTime = std::max(0.0f, deltaTime);
   if (builder.IsPlaying() && sceneRenderer) {
-    movementSystem.Update(*sceneRenderer,
-                          dialogSystem.FreezesPlayer()
-                              ? ilmeee::FrozenMovementInput(gameMovementInput)
-                              : gameMovementInput,
-                          std::max(0.0f, deltaTime));
-    physicsSystem.Update(*sceneRenderer, std::max(0.0f, deltaTime),
-                         &movementSystem);
+    if (gameDt > 0.0f) {
+      movementSystem.Update(*sceneRenderer,
+                            dialogSystem.FreezesPlayer()
+                                ? ilmeee::FrozenMovementInput(gameMovementInput)
+                                : gameMovementInput,
+                            gameDt);
+      physicsSystem.Update(*sceneRenderer, gameDt, &movementSystem);
+    }
     dialogSystem.Update(*sceneRenderer, gameUi, gameMovementInput, deltaTime);
   }
   if (builder.IsPlaying()) {
     ilmeee::ScriptSceneDispatchPhysics(nativeScriptContext, nativeScripts);
-    nativeScripts.Update(deltaTime);
+    nativeScripts.Update(gameDt);
     ilmeee::ScriptSceneEndFrame(nativeScriptContext);
-    if (sceneRenderer) sceneRenderer->UpdateAnimations(std::max(0.0f, deltaTime));
+    if (sceneRenderer && gameDt > 0.0f) sceneRenderer->UpdateAnimations(gameDt);
+    if (nativeScriptContext.quitRequested) {
+      nativeScriptContext.quitRequested = false;
+      builder.Stop(); // QuitGame() in the editor ends Play
+    }
   }
+  if (!builder.IsStopped())
+    ApplyGameCursor();
   if (sceneRenderer) {
     media.SetProjectRoot(projectHandler.projectPath);
     const auto state = builder.IsStopped()  ? ilmeee::MediaSystem::State::Stopped

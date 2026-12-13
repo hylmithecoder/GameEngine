@@ -5,7 +5,7 @@
 class ScriptableObject; // script/ScriptableObject.hpp
 
 namespace ilmeee::script {
-inline constexpr uint32_t kApiVersion = 8;
+inline constexpr uint32_t kApiVersion = 10;
 struct Vec3 {
   float x = 0, y = 0, z = 0;
   Vec3 operator+(Vec3 other) const {
@@ -20,6 +20,19 @@ struct Vec3 {
 };
 struct Transform {
   Vec3 position, rotation, scale{1, 1, 1};
+};
+// Result of Component::Raycast (API 9). objectId 0 = nothing hit.
+struct RaycastHit {
+  uint64_t objectId = 0;
+  Vec3 point;          // world position of the hit
+  Vec3 normal;         // world surface normal, facing the ray
+  float distance = 0;  // from the ray origin, world units
+};
+// Mouse cursor while the game runs (API 9).
+enum class CursorMode : int {
+  Visible = 0, // normal pointer; right-drag looks around
+  Hidden = 1,  // pointer hidden over the game, still moves freely
+  Locked = 2,  // hidden + captured: every mouse move turns the camera
 };
 // What an object carries; one object can be several (a video screen with
 // an audio source). Bit values are part of the script ABI.
@@ -115,6 +128,9 @@ enum class Prop : uint32_t {
   ColliderHeight,     // float
   ColliderFriction,   // float, 0..1
   ColliderBounciness, // float, 0..1
+  // API 9: any scene object (not Canvas UI).
+  ObjectVisible, // bool: drawn or not (hidden objects still collide/update)
+  ObjectTint,    // Vec3: material colour multiplier, 1 = unchanged, 0..8
 };
 enum class Command : uint32_t {
   AudioPlay,
@@ -165,6 +181,40 @@ struct HostApi {
   // API 8: removes the object and its children at the end of the frame;
   // their scripts get OnDisable + OnDestroy right away and stop updating.
   bool (*destroy)(void *, uint64_t) = nullptr;
+  // API 9: calls OnMessage(message, argument, sender) right now on every
+  // script of `target` (0 = every object). Returns how many scripts got it.
+  int (*sendMessage)(void *, uint64_t sender, uint64_t target,
+                     const char *message, const char *argument) = nullptr;
+  // API 9: the message being delivered (part 0 text, 1 argument).
+  const char *(*messageText)(void *, int part) = nullptr;
+  // API 9: mouse cursor (CursorMode values).
+  void (*setCursorMode)(void *, int mode) = nullptr;
+  int (*cursorMode)(void *) = nullptr;
+  // API 9: game clock. Update(dt) receives dt * timeScale; 0 pauses
+  // movement, physics, animation and coroutine timers (scripts still run).
+  void (*setTimeScale)(void *, float scale) = nullptr;
+  float (*timeScale)(void *) = nullptr;
+  float (*unscaledDeltaTime)(void *) = nullptr;
+  // API 9: ends the game (built game: closes; editor: stops Play).
+  void (*quit)(void *) = nullptr;
+  // API 9: nearest visible mesh along the ray (triggers, markers and the
+  // `ignore` object's subtree are skipped). Direction need not be unit.
+  bool (*raycast)(void *, const Vec3 *origin, const Vec3 *direction,
+                  float maxDistance, uint64_t ignore,
+                  RaycastHit *hit) = nullptr;
+  // API 9: saved key/value data (PlayerPrefs). getPref returns null when
+  // the key is missing; setPref with a null value deletes it. Written to
+  // disk by savePrefs and automatically when the game stops.
+  const char *(*getPref)(void *, const char *key) = nullptr;
+  bool (*setPref)(void *, const char *key, const char *value) = nullptr;
+  bool (*savePrefs)(void *) = nullptr;
+  // API 9: writable per-game folder (desktop: ~/.ilmeeeengine/saves/<game>,
+  // Android: the app's internal files dir). Always exists.
+  const char *(*dataPath)(void *) = nullptr;
+  // API 10: moves the object by `delta` (world units) but stops at solid
+  // colliders and slides along them (character-controller style). Returns
+  // true when something blocked part of the move.
+  bool (*moveAndSlide)(void *, uint64_t id, const Vec3 *delta) = nullptr;
 };
 class GameObject {
 public:
@@ -199,6 +249,14 @@ public:
   bool Translate(Vec3 delta) const {
     return SetPosition(GetPosition() + delta);
   }
+  // API 10: Translate that cannot pass through solid colliders (walls,
+  // Mesh colliders, ...). Use it for NPCs/enemies moved by scripts. Uses
+  // the object's own collider, or a capsule around its mesh. A level move
+  // (delta.y == 0) keeps the height. Returns true when it hit something.
+  bool MoveAndSlide(Vec3 delta) const {
+    return host_ && host_->moveAndSlide &&
+           host_->moveAndSlide(host_->context, id_, &delta);
+  }
   GameObject Find(const std::string &name) const {
     return {host_ && host_->find ? host_->find(host_->context, name.c_str())
                                  : 0,
@@ -211,6 +269,14 @@ public:
   // Typed view, e.g. target.Get().As<AudioGameObject>(). Check IsValid():
   // it is false when the object lacks that component.
   template <class T> T As() const { return T(*this); }
+  // API 9: hide/show the object (any scene object; it keeps colliding).
+  bool IsVisible() const { return GetBool(Prop::ObjectVisible); }
+  bool SetVisible(bool visible) const {
+    return SetBool(Prop::ObjectVisible, visible);
+  }
+  // API 9: material colour multiplier, {1,1,1} = the original colours.
+  Vec3 GetTint() const { return GetVec3(Prop::ObjectTint); }
+  bool SetTint(Vec3 rgb) const { return SetVec3(Prop::ObjectTint, rgb); }
 
 protected:
   float GetFloat(Prop prop) const {

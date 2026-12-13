@@ -2,7 +2,9 @@
 #include "../NativeScriptTypes.hpp"
 #include "../script/Coroutine.hpp"
 #include "../script/SceneObjects.hpp"
+#include <cmath>
 #include <cstddef>
+#include <cstdlib>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -121,12 +123,22 @@ public:
     host_ = host;
     gameObject = {owner, host};
   }
+  // Any keyboard key by name, case-insensitive: "A".."Z", "0".."9",
+  // "F1".."F12", "Space", "Enter", "Escape"/"Esc", "Tab", "Backspace",
+  // "Shift"/"LeftShift"/"RightShift", "Ctrl", "Alt", "Up"/"Down"/"Left"/
+  // "Right", "Keypad0".., "Minus", "Equal", ... plus mouse buttons "Mouse0"
+  // (left), "Mouse1" (right), "Mouse2" (middle). "Interact" = E or the
+  // on-screen Interact button; W/A/S/D/Space also follow on-screen sticks.
   bool IsKeyDown(const char *key) const {
     return host_ && host_->keyDown && host_->keyDown(host_->context, key);
   }
+  bool IsKeyDown(const std::string &key) const { return IsKeyDown(key.c_str()); }
   // Only on the first frame the key is held (menus, dialog, interaction).
   bool IsKeyPressed(const char *key) const {
     return host_ && host_->keyPressed && host_->keyPressed(host_->context, key);
+  }
+  bool IsKeyPressed(const std::string &key) const {
+    return IsKeyPressed(key.c_str());
   }
   void Log(const std::string &message) const {
     if (host_ && host_->log)
@@ -161,6 +173,114 @@ public:
       return {};
     }
     return Instantiate(prefab.path, position, parent);
+  }
+  // --- API 9 -------------------------------------------------------------
+  // Messaging between scripts: calls OnMessage on every script of `target`
+  // immediately (nested sends are fine). Returns the number of receivers.
+  int SendMessage(ilmeee::script::GameObject target, const std::string &message,
+                  const std::string &argument = {}) const {
+    return host_ && host_->sendMessage && target.Id()
+               ? host_->sendMessage(host_->context, gameObject.Id(),
+                                    target.Id(), message.c_str(),
+                                    argument.c_str())
+               : 0;
+  }
+  // Same, to every scripted object in the scene (an "event bus").
+  int Broadcast(const std::string &message,
+                const std::string &argument = {}) const {
+    return host_ && host_->sendMessage
+               ? host_->sendMessage(host_->context, gameObject.Id(), 0,
+                                    message.c_str(), argument.c_str())
+               : 0;
+  }
+  // Mouse cursor: Visible (default), Hidden, or Locked for first-person
+  // mouse look. In the editor, Esc releases a locked cursor.
+  void SetCursorMode(ilmeee::script::CursorMode mode) const {
+    if (host_ && host_->setCursorMode)
+      host_->setCursorMode(host_->context, static_cast<int>(mode));
+  }
+  ilmeee::script::CursorMode GetCursorMode() const {
+    return static_cast<ilmeee::script::CursorMode>(
+        host_ && host_->cursorMode ? host_->cursorMode(host_->context) : 0);
+  }
+  // Time scale: 1 normal, 0 paused (Update still runs; use
+  // UnscaledDeltaTime() for menus), 0.5 slow motion. Range 0..10.
+  void SetTimeScale(float scale) const {
+    if (host_ && host_->setTimeScale)
+      host_->setTimeScale(host_->context, scale);
+  }
+  float GetTimeScale() const {
+    return host_ && host_->timeScale ? host_->timeScale(host_->context) : 1.0f;
+  }
+  void PauseGame() const { SetTimeScale(0.0f); }
+  void ResumeGame() const { SetTimeScale(1.0f); }
+  bool IsGamePaused() const { return GetTimeScale() <= 0.0f; }
+  float UnscaledDeltaTime() const {
+    return host_ && host_->unscaledDeltaTime
+               ? host_->unscaledDeltaTime(host_->context)
+               : 0.0f;
+  }
+  // Built game: closes the window. Editor: stops Play.
+  void QuitGame() const {
+    if (host_ && host_->quit)
+      host_->quit(host_->context);
+  }
+  // Nearest visible geometry hit by the ray, ignoring this object (and its
+  // children) unless `ignoreSelf` is false. Line of sight:
+  //   RaycastHit hit; if (!Raycast(eye, toPlayer, dist, hit) || hit.objectId == player.Id()) ...
+  bool Raycast(ilmeee::script::Vec3 origin, ilmeee::script::Vec3 direction,
+               float maxDistance, ilmeee::script::RaycastHit &hit,
+               bool ignoreSelf = true) const {
+    hit = {};
+    return host_ && host_->raycast &&
+           host_->raycast(host_->context, &origin, &direction, maxDistance,
+                          ignoreSelf ? gameObject.Id() : 0, &hit);
+  }
+  // True when nothing blocks the straight line from `from` to `to`.
+  bool LineCast(ilmeee::script::Vec3 from, ilmeee::script::Vec3 to,
+                ilmeee::script::RaycastHit &hit, bool ignoreSelf = true) const {
+    const ilmeee::script::Vec3 d = to - from;
+    const float length = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+    return length > 0.0f && Raycast(from, d, length, hit, ignoreSelf);
+  }
+  // PlayerPrefs-style saved data, kept between runs of the game.
+  bool HasPref(const std::string &key) const {
+    return host_ && host_->getPref && host_->getPref(host_->context, key.c_str());
+  }
+  std::string GetPref(const std::string &key,
+                      const std::string &fallback = {}) const {
+    const char *value = host_ && host_->getPref
+                            ? host_->getPref(host_->context, key.c_str())
+                            : nullptr;
+    return value ? value : fallback;
+  }
+  float GetPrefFloat(const std::string &key, float fallback = 0.0f) const {
+    const std::string text = GetPref(key);
+    if (text.empty()) return fallback;
+    char *end = nullptr;
+    const float value = std::strtof(text.c_str(), &end);
+    return end && *end == '\0' ? value : fallback;
+  }
+  bool SetPref(const std::string &key, const std::string &value) const {
+    return host_ && host_->setPref &&
+           host_->setPref(host_->context, key.c_str(), value.c_str());
+  }
+  bool SetPrefFloat(const std::string &key, float value) const {
+    return SetPref(key, std::to_string(value));
+  }
+  bool DeletePref(const std::string &key) const {
+    return host_ && host_->setPref &&
+           host_->setPref(host_->context, key.c_str(), nullptr);
+  }
+  // Writes prefs to disk now (they are also saved when the game stops).
+  bool SavePrefs() const {
+    return host_ && host_->savePrefs && host_->savePrefs(host_->context);
+  }
+  // Writable folder for your own save files (per game, per platform).
+  std::string DataPath() const {
+    const char *path =
+        host_ && host_->dataPath ? host_->dataPath(host_->context) : nullptr;
+    return path ? path : "";
   }
   // Removes `object` and its children at the end of this frame (safe inside
   // Update, also for this component's own gameObject).
@@ -203,6 +323,14 @@ public:
   // Called by the engine after Update; virtual so it runs in the script
   // module. Do not override.
   virtual void TickCoroutines(float deltaTime) { coroutines_.Tick(deltaTime); }
+  // API 9: SendMessage / Broadcast arrived. `sender` is the sending
+  // script's object.
+  virtual void OnMessage(const std::string &message, const std::string &argument,
+                         ilmeee::script::GameObject sender) {
+    (void)message;
+    (void)argument;
+    (void)sender;
+  }
 
 private:
   const ilmeee::script::HostApi *host_ = nullptr;

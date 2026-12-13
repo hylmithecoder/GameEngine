@@ -1476,6 +1476,15 @@ SceneRenderer::ResolveTextureDescriptor(const std::string &path) {
   return ds != VK_NULL_HANDLE ? ds : whiteDescriptor;
 }
 
+// Same convention as the key light below / ForwardFromEuler further down.
+static glm::vec3 ForwardFromEulerDeg(const glm::vec3 &rotDeg) {
+  const float pitch = glm::radians(rotDeg.x);
+  const float yaw = glm::radians(rotDeg.y - 90.0f);
+  return glm::normalize(glm::vec3(std::cos(yaw) * std::cos(pitch),
+                                  std::sin(pitch),
+                                  std::sin(yaw) * std::cos(pitch)));
+}
+
 void SceneRenderer::DrawMeshes(VkCommandBuffer cmd, const glm::mat4 &viewProj,
                                bool drawMarkers, bool drawWireframe) {
   if (meshPipeline == VK_NULL_HANDLE)
@@ -1574,6 +1583,42 @@ void SceneRenderer::DrawMeshes(VkCommandBuffer cmd, const glm::mat4 &viewProj,
   su.nprShadow = glm::vec4(npr.shadowColor, npr.rim ? npr.rimWidth : 0.0f);
   su.nprRim = glm::vec4(npr.rimColor, npr.rimStrength);
   su.nprOutline = glm::vec4(npr.outlineColor, outlineOn ? npr.outlineWidth : 0);
+  // Extra lights (street lamps, torches, ...): every other light object
+  // with some intensity, nearest to the camera first so the cap drops the
+  // far ones. The key light above keeps the old look of one-light scenes.
+  {
+    struct Candidate { size_t index; float distance; };
+    std::vector<Candidate> extras;
+    for (size_t i = 0; i < meshes3d.size(); ++i) {
+      const Mesh3D &m = meshes3d[i];
+      if (!m.isLight || (lightMesh && i == lightIndex) || !m.visible ||
+          m.lightIntensity <= 0.0f)
+        continue;
+      extras.push_back(
+          {i, glm::length(GetMesh3DWorldPosition(i) - cameraPos)});
+    }
+    std::sort(extras.begin(), extras.end(),
+              [](const Candidate &a, const Candidate &b) {
+                return a.distance < b.distance;
+              });
+    const int n = std::min<int>((int)extras.size(), kMaxExtraLights);
+    su.extraLightCount = glm::vec4((float)n, 0.0f, 0.0f, 0.0f);
+    for (int k = 0; k < n; ++k) {
+      const size_t i = extras[(size_t)k].index;
+      const Mesh3D &m = meshes3d[i];
+      const glm::vec3 fwd =
+          Mesh3DLocalDirToWorld(i, ForwardFromEulerDeg(m.userRotation));
+      const bool directional = m.lightType == 0;
+      su.extraPosRange[k] =
+          glm::vec4(directional ? -fwd : GetMesh3DWorldPosition(i),
+                    directional ? 0.0f : std::max(m.lightRange, 0.01f));
+      su.extraColor[k] = glm::vec4(m.lightColor, m.lightIntensity);
+      su.extraDirCone[k] = glm::vec4(
+          fwd, m.lightType == 2
+                   ? std::cos(glm::radians(m.lightSpotAngle * 0.5f))
+                   : -2.0f);
+    }
+  }
   std::memcpy(meshSceneUboMapped, &su, sizeof(su));
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                           meshPipelineLayout, 1, 1, &meshSceneSet, 0, nullptr);
@@ -1611,6 +1656,7 @@ void SceneRenderer::DrawMeshes(VkCommandBuffer cmd, const glm::mat4 &viewProj,
     if (orthoView && m.isCamera && m.camProjection == 1)
       continue;
     if (m.isWorldText && (!m.worldText.visible || m.worldText.color.a <= 0)) continue;
+    if (!m.visible) continue; // hidden from scripts / MCP / Inspector
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                       blended(mi) ? worldTextPipeline
                       : drawWireframe && wirePipeline != VK_NULL_HANDLE
@@ -1634,7 +1680,7 @@ void SceneRenderer::DrawMeshes(VkCommandBuffer cmd, const glm::mat4 &viewProj,
                          const glm::vec3 &diffuse, float texMode,
                          VkDescriptorSet tex) {
       pc.material = solid ? glm::vec4(solidColor, 3.0f)
-                          : glm::vec4(diffuse, texMode);
+                          : glm::vec4(diffuse * m.tint, texMode);
       VkDescriptorSet ds = (tex != VK_NULL_HANDLE) ? tex : whiteDescriptor;
       vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                               meshPipelineLayout, 0, 1, &ds, 0, nullptr);
@@ -2638,15 +2684,121 @@ bool SceneRenderer::GetMesh3DColliderBounds(size_t i, glm::vec3 &min,
   return true;
 }
 
+size_t SceneRenderer::SetCollisionEnabled(size_t root, bool enabled,
+                                          bool includeChildren) {
+  if (root >= meshes3d.size()) return 0;
+  const auto isDescendant = [&](size_t i) {
+    size_t guard = meshes3d.size();
+    for (int p = meshes3d[i].parent; p >= 0 && (size_t)p < meshes3d.size() && guard-- > 0;
+         p = meshes3d[(size_t)p].parent)
+      if ((size_t)p == root) return true;
+    return false;
+  };
+  size_t changed = 0;
+  for (size_t i = 0; i < meshes3d.size(); ++i) {
+    if (i != root && !(includeChildren && isDescendant(i))) continue;
+    Mesh3D &m = meshes3d[i];
+    if (m.isLight || m.isCamera || m.isAudioEmitter || m.isWorldText)
+      continue;
+    // Children without geometry (empty groups) are skipped; the root
+    // itself still gets a box so it can be used as an invisible wall.
+    const bool geometry = !m.cpuPositions.empty() && m.cpuIndices.size() >= 3;
+    if (i != root && !geometry) continue;
+    if (!enabled) {
+      if (m.collider.enabled) {
+        m.collider.enabled = false;
+        ++changed;
+      }
+      continue;
+    }
+    if (m.collider.enabled) continue;
+    // A root group with geometry-carrying children collides through them.
+    if (i == root && !geometry && includeChildren) {
+      bool childGeometry = false;
+      for (size_t k = 0; k < meshes3d.size() && !childGeometry; ++k)
+        childGeometry = k != root && isDescendant(k) && !meshes3d[k].cpuPositions.empty();
+      if (childGeometry) continue;
+    }
+    ilmeee::ColliderComponent c = m.collider;
+    c.enabled = true;
+    c.isTrigger = false;
+    if (m.movable && !m.movementScript.empty())
+      c.shape = ilmeee::ColliderShape::Capsule;
+    else if (m.hasPhysics || !geometry || m.cpuIndices.size() <= 36 || m.isSprite)
+      c.shape = ilmeee::ColliderShape::Box; // a cube is its own box
+    else
+      c.shape = ilmeee::ColliderShape::Mesh;
+    glm::vec3 lo(-0.5f), hi(0.5f);
+    GetMesh3DColliderBounds(i, lo, hi);
+    ilmeee::FitColliderToBounds(c, lo, hi);
+    c.Clamp();
+    m.collider = c;
+    ++changed;
+  }
+  return changed;
+}
+
+bool SceneRenderer::HasCollision(size_t root, bool includeChildren) const {
+  if (root >= meshes3d.size()) return false;
+  if (meshes3d[root].collider.enabled) return true;
+  if (!includeChildren) return false;
+  for (size_t i = 0; i < meshes3d.size(); ++i) {
+    if (!meshes3d[i].collider.enabled) continue;
+    size_t guard = meshes3d.size();
+    for (int p = meshes3d[i].parent; p >= 0 && (size_t)p < meshes3d.size() && guard-- > 0;
+         p = meshes3d[(size_t)p].parent)
+      if ((size_t)p == root) return true;
+  }
+  return false;
+}
+
+const ilmeee::TriangleMeshCollider *SceneRenderer::GetMeshCollider(size_t i) {
+  if (i >= meshes3d.size()) return nullptr;
+  Mesh3D &m = meshes3d[i];
+  if (m.cpuPositions.empty() || m.cpuIndices.size() < 3) return nullptr;
+  const glm::mat4 world = GetMesh3DWorldTRS(i);
+  const auto &cache = m.meshColliderCache;
+  if (!cache || cache->builtFor != world || cache->source != m.cpuPositions.data() ||
+      cache->sourceVertices != m.cpuPositions.size() ||
+      cache->sourceIndices != m.cpuIndices.size()) {
+    auto built = std::make_shared<ilmeee::TriangleMeshCollider>();
+    built->Build(m.cpuPositions, m.cpuIndices, world);
+    m.meshColliderCache = std::move(built);
+  }
+  return m.meshColliderCache->Empty() ? nullptr : m.meshColliderCache.get();
+}
+
 glm::vec3 SceneRenderer::Mesh3DLocalDirToWorld(size_t i,
                                                const glm::vec3 &localDir) const {
   if (i >= meshes3d.size() || meshes3d[i].parent < 0)
     return glm::normalize(localDir);
-  // Parents' rotation only: normalising the basis strips their scale, which
-  // would otherwise bend directions under non-uniform scale.
-  glm::mat4 P = GetMesh3DWorldTRS((size_t)meshes3d[i].parent);
-  glm::mat3 R(glm::normalize(glm::vec3(P[0])), glm::normalize(glm::vec3(P[1])),
-              glm::normalize(glm::vec3(P[2])));
+  // Ancestors' rotation only (scale stripped, so non-uniform scale can't bend
+  // directions). Cameras and lights aim with ForwardFromEuler, whose yaw
+  // turns the opposite way to ComposeTRS's Y rotation; as a parent they
+  // contribute that aiming frame (Rz * Ry(-yaw) * Rx(pitch), which maps -Z
+  // onto ForwardFromEuler). Otherwise a flashlight parented to a first-person
+  // camera points mirrored left/right as the view turns.
+  glm::mat3 R(1.0f);
+  size_t guard = meshes3d.size();
+  int p = meshes3d[i].parent;
+  while (p >= 0 && (size_t)p < meshes3d.size() && guard-- > 0) {
+    const Mesh3D &pm = meshes3d[(size_t)p];
+    glm::mat3 local;
+    if (pm.isCamera || pm.isLight) {
+      glm::mat4 A(1.0f);
+      A = glm::rotate(A, glm::radians(pm.userRotation.z), glm::vec3(0, 0, 1));
+      A = glm::rotate(A, glm::radians(-pm.userRotation.y), glm::vec3(0, 1, 0));
+      A = glm::rotate(A, glm::radians(pm.userRotation.x), glm::vec3(1, 0, 0));
+      local = glm::mat3(A);
+    } else {
+      const glm::mat4 L = pm.ComputeLocal();
+      local = glm::mat3(glm::normalize(glm::vec3(L[0])),
+                        glm::normalize(glm::vec3(L[1])),
+                        glm::normalize(glm::vec3(L[2])));
+    }
+    R = local * R;
+    p = pm.parent;
+  }
   return glm::normalize(R * localDir);
 }
 
@@ -3005,6 +3157,74 @@ bool SceneRenderer::PickMesh3DSurface(float pxX, float pxY, int &outMeshIndex,
   if (outPoint && outMeshIndex >= 0)
     *outPoint = ro + rd * bestT;
   return outMeshIndex >= 0;
+}
+
+bool SceneRenderer::RaycastMeshes(const glm::vec3 &origin, const glm::vec3 &dir,
+                                  float maxDist, int ignoreRoot, int &outIndex,
+                                  glm::vec3 &outPoint, glm::vec3 &outNormal,
+                                  float &outDistance) const {
+  outIndex = -1;
+  const float len = glm::length(dir);
+  if (!(len > 1e-8f) || !std::isfinite(len) || !(maxDist > 0.0f))
+    return false;
+  const glm::vec3 rd = dir / len;
+  float best = std::min(maxDist, 1e7f);
+  glm::vec3 bestNormal(0.0f, 1.0f, 0.0f);
+  for (size_t mi = 0; mi < meshes3d.size(); ++mi) {
+    const Mesh3D &m = meshes3d[mi];
+    if (m.cpuPositions.empty() || m.cpuIndices.empty() || !m.visible ||
+        m.isLight || m.isCamera || m.isAudioEmitter || m.isWorldText ||
+        (m.collider.enabled && m.collider.isTrigger))
+      continue;
+    if (ignoreRoot >= 0 && IsMesh3DInSubtree(mi, (size_t)ignoreRoot))
+      continue;
+    const glm::mat4 model = GetMesh3DWorldModel(mi);
+    // World AABB reject first (cheap), then triangles in world space.
+    glm::vec3 lo, hi;
+    if (GetMesh3DWorldBounds(mi, lo, hi)) {
+      float t0 = 0.0f, t1 = best;
+      bool miss = false;
+      for (int a = 0; a < 3 && !miss; ++a) {
+        if (std::abs(rd[a]) < 1e-12f) {
+          miss = origin[a] < lo[a] - 1e-4f || origin[a] > hi[a] + 1e-4f;
+          continue;
+        }
+        float ta = (lo[a] - 1e-4f - origin[a]) / rd[a];
+        float tb = (hi[a] + 1e-4f - origin[a]) / rd[a];
+        if (ta > tb) std::swap(ta, tb);
+        t0 = std::max(t0, ta);
+        t1 = std::min(t1, tb);
+        miss = t0 > t1;
+      }
+      if (miss)
+        continue;
+    }
+    for (size_t i = 0; i + 2 < m.cpuIndices.size(); i += 3) {
+      const uint32_t ia = m.cpuIndices[i], ib = m.cpuIndices[i + 1],
+                     ic = m.cpuIndices[i + 2];
+      if (ia >= m.cpuPositions.size() || ib >= m.cpuPositions.size() ||
+          ic >= m.cpuPositions.size())
+        continue;
+      const glm::vec3 a(model * glm::vec4(m.cpuPositions[ia], 1.0f));
+      const glm::vec3 b(model * glm::vec4(m.cpuPositions[ib], 1.0f));
+      const glm::vec3 c(model * glm::vec4(m.cpuPositions[ic], 1.0f));
+      float t;
+      if (RayTriangleMT(origin, rd, a, b, c, t) && t >= 0.0f && t < best) {
+        best = t;
+        outIndex = (int)mi;
+        glm::vec3 n = glm::cross(b - a, c - a);
+        const float nl = glm::length(n);
+        n = nl > 1e-12f ? n / nl : glm::vec3(0.0f, 1.0f, 0.0f);
+        bestNormal = glm::dot(n, rd) > 0.0f ? -n : n;
+      }
+    }
+  }
+  if (outIndex < 0)
+    return false;
+  outDistance = best;
+  outPoint = origin + rd * best;
+  outNormal = bestNormal;
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -3405,12 +3625,23 @@ bool SceneRenderer::LoadCube(const std::string &name, float size) {
   idx.reserve(36);
   float s = size * 0.5f;
 
+  // Each face maps the whole texture, upright when seen from outside
+  // (v = 0 is the image top). Without UVs a textured cube sampled one texel.
+  const auto faceUv = [s](const glm::vec3 &p, const glm::vec3 &n) {
+    const auto f = [s](float a) { return (a + s) / (2.0f * s); };
+    if (n.z > 0.5f) return glm::vec2(f(p.x), 1.0f - f(p.y));
+    if (n.z < -0.5f) return glm::vec2(1.0f - f(p.x), 1.0f - f(p.y));
+    if (n.x > 0.5f) return glm::vec2(1.0f - f(p.z), 1.0f - f(p.y));
+    if (n.x < -0.5f) return glm::vec2(f(p.z), 1.0f - f(p.y));
+    if (n.y > 0.5f) return glm::vec2(f(p.x), f(p.z));
+    return glm::vec2(f(p.x), 1.0f - f(p.z));
+  };
   auto tri = [&](const glm::vec3 &a, const glm::vec3 &b, const glm::vec3 &c) {
     glm::vec3 n = glm::normalize(glm::cross(b - a, c - a));
     uint32_t base = (uint32_t)verts.size();
-    verts.push_back({a, n});
-    verts.push_back({b, n});
-    verts.push_back({c, n});
+    verts.push_back({a, n, faceUv(a, n)});
+    verts.push_back({b, n, faceUv(b, n)});
+    verts.push_back({c, n, faceUv(c, n)});
     idx.push_back(base);
     idx.push_back(base + 1);
     idx.push_back(base + 2);
@@ -3478,7 +3709,7 @@ bool SceneRenderer::LoadSphere(const std::string &name, float radius,
       float theta = u * 2.0f * 3.14159265358979f;
       glm::vec3 p(r * std::cos(theta), y, r * std::sin(theta));
       glm::vec3 normal = p; // unit-length already
-      verts.push_back({p * radius, normal});
+      verts.push_back({p * radius, normal, glm::vec2(u, v)});
     }
   }
   int stride = segments + 1;
@@ -3520,10 +3751,12 @@ bool SceneRenderer::LoadPlane(const std::string &name, float size) {
   std::vector<uint32_t> idx;
   float s = size * 0.5f;
   glm::vec3 n(0.0f, 1.0f, 0.0f);
-  verts.push_back({{-s, 0.0f, -s}, n});
-  verts.push_back({{s, 0.0f, -s}, n});
-  verts.push_back({{s, 0.0f, s}, n});
-  verts.push_back({{-s, 0.0f, s}, n});
+  // Texture upright when seen from above with -Z at the top. No UVs used to
+  // make a textured plane sample one corner texel (a black poster).
+  verts.push_back({{-s, 0.0f, -s}, n, {0.0f, 0.0f}});
+  verts.push_back({{s, 0.0f, -s}, n, {1.0f, 0.0f}});
+  verts.push_back({{s, 0.0f, s}, n, {1.0f, 1.0f}});
+  verts.push_back({{-s, 0.0f, s}, n, {0.0f, 1.0f}});
   idx = {0, 2, 1, 0, 3, 2};
   Mesh3D mesh;
   mesh.path = "<primitive:plane>";
@@ -3604,6 +3837,8 @@ SceneRenderer::EditorSnapshot SceneRenderer::CaptureEditorSnapshot() const {
     entity.gravityY = mesh.gravityY;
     entity.velocity = mesh.velocity;
     entity.collider = mesh.collider;
+    entity.visible = mesh.visible;
+    entity.tint = mesh.tint;
 
     entity.audio = mesh.audio;
     entity.video = mesh.video;
@@ -3748,6 +3983,8 @@ bool SceneRenderer::RestoreEditorSnapshot(const EditorSnapshot &snapshot) {
     mesh.gravityY = entity.gravityY;
     mesh.velocity = entity.velocity;
     mesh.collider = entity.collider;
+    mesh.visible = entity.visible;
+    mesh.tint = entity.tint;
     mesh.audio = entity.audio;
     mesh.video = entity.video;
     mesh.dialog = entity.dialog;
@@ -4321,8 +4558,12 @@ void SceneRenderer::DrawGizmos(VkCommandBuffer cmd, const glm::mat4 &viewProj) {
     if (!m.collider.enabled || m.isLight || m.isCamera)
       continue;
     colliderLines.clear();
+    const ilmeee::TriangleMeshCollider *tris =
+        m.collider.shape == ilmeee::ColliderShape::Mesh ? GetMeshCollider(mi)
+                                                        : nullptr;
     ilmeee::AppendShapeWireframe(
-        ilmeee::MakeWorldShape(m.collider, GetMesh3DWorldTRS(mi)),
+        tris ? ilmeee::MakeMeshShape(*tris)
+             : ilmeee::MakeWorldShape(m.collider, GetMesh3DWorldTRS(mi)),
         colliderLines);
     const glm::vec3 col = m.collider.isTrigger ? glm::vec3(1.0f, 0.85f, 0.25f)
                                                : glm::vec3(0.35f, 1.0f, 0.45f);

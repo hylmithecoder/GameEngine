@@ -168,6 +168,13 @@ private:
   // Ends a carry where the object is now (leaving focus mode, Play...).
   void DropObjectCarry();
   void SetSceneFocusMode(bool on);
+  // Script cursor mode (API 9) during Play: hidden / locked mouse look.
+  // Esc releases a locked cursor; clicking the Game view locks it again.
+  void ApplyGameCursor();
+  int appliedGameCursor = 0;
+  bool gameCursorEscaped = false;
+  bool gameViewHovered = false;
+  float gameLockDX = 0.0f, gameLockDY = 0.0f;
   static constexpr float MIN_PANEL_WIDTH = 100.0f;
   float explorerSplitPosition = 200.0f;
 

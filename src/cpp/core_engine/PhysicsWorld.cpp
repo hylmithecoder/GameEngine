@@ -20,7 +20,12 @@ bool Finite(const glm::vec3 &v) {
   return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
 }
 
-bool IsRound(const PhysicsShape &s) { return s.shape != ColliderShape::Box; }
+bool IsRound(const PhysicsShape &s) {
+  return s.shape == ColliderShape::Sphere || s.shape == ColliderShape::Capsule;
+}
+bool IsMesh(const PhysicsShape &s) {
+  return s.shape == ColliderShape::Mesh && s.mesh && !s.mesh->Empty();
+}
 
 void Segment(const PhysicsShape &s, glm::vec3 &a, glm::vec3 &b) {
   const glm::vec3 half = s.axes[1] * s.halfSegment;
@@ -180,6 +185,156 @@ bool BoxBox(const PhysicsShape &a, const PhysicsShape &b, Contact &out,
   return found;
 }
 
+// Closest point on triangle abc to p (Ericson, RTCD 5.1.5).
+glm::vec3 ClosestPointTriangle(const glm::vec3 &p, const glm::vec3 &a,
+                               const glm::vec3 &b, const glm::vec3 &c) {
+  const glm::vec3 ab = b - a, ac = c - a, ap = p - a;
+  const float d1 = glm::dot(ab, ap), d2 = glm::dot(ac, ap);
+  if (d1 <= 0.0f && d2 <= 0.0f) return a;
+  const glm::vec3 bp = p - b;
+  const float d3 = glm::dot(ab, bp), d4 = glm::dot(ac, bp);
+  if (d3 >= 0.0f && d4 <= d3) return b;
+  const float vc = d1 * d4 - d3 * d2;
+  if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f)
+    return a + ab * (d1 / (d1 - d3));
+  const glm::vec3 cp = p - c;
+  const float d5 = glm::dot(ab, cp), d6 = glm::dot(ac, cp);
+  if (d6 >= 0.0f && d5 <= d6) return c;
+  const float vb = d5 * d2 - d1 * d6;
+  if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f)
+    return a + ac * (d2 / (d2 - d6));
+  const float va = d3 * d6 - d5 * d4;
+  if (va <= 0.0f && (d4 - d3) >= 0.0f && (d5 - d6) >= 0.0f)
+    return b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6)));
+  const float denom = 1.0f / (va + vb + vc);
+  return a + ab * (vb * denom) + ac * (vc * denom);
+}
+
+// Sphere/capsule against one (two-sided) triangle; normal points from the
+// triangle to the round shape.
+bool TriangleRound(const glm::vec3 &a, const glm::vec3 &b, const glm::vec3 &c,
+                   const PhysicsShape &round, Contact &out, float margin) {
+  glm::vec3 s0, s1;
+  Segment(round, s0, s1);
+  glm::vec3 n = glm::cross(b - a, c - a);
+  const float nLen = glm::length(n);
+  if (nLen < 1e-12f) return false; // degenerate
+  n /= nLen;
+  // Closest pair between the core segment and the triangle.
+  float best = std::numeric_limits<float>::max();
+  glm::vec3 onSeg = s0, onTri = a;
+  const auto consider = [&](const glm::vec3 &ps, const glm::vec3 &pt) {
+    const glm::vec3 d = ps - pt;
+    const float d2 = glm::dot(d, d);
+    if (d2 < best) {
+      best = d2;
+      onSeg = ps;
+      onTri = pt;
+    }
+  };
+  consider(s0, ClosestPointTriangle(s0, a, b, c));
+  if (glm::dot(s1 - s0, s1 - s0) > 1e-12f) {
+    consider(s1, ClosestPointTriangle(s1, a, b, c));
+    const glm::vec3 edges[3][2] = {{a, b}, {b, c}, {c, a}};
+    for (const auto &e : edges) {
+      glm::vec3 ps, pt;
+      ClosestSegmentSegment(s0, s1, e[0], e[1], ps, pt);
+      consider(ps, pt);
+    }
+    // The segment pierces the triangle.
+    const float da = glm::dot(s0 - a, n), db = glm::dot(s1 - a, n);
+    if ((da > 0.0f) != (db > 0.0f) && std::fabs(da - db) > 1e-12f) {
+      const glm::vec3 hit = s0 + (s1 - s0) * (da / (da - db));
+      if (glm::dot(ClosestPointTriangle(hit, a, b, c) - hit,
+                   ClosestPointTriangle(hit, a, b, c) - hit) < 1e-10f)
+        consider(hit, hit);
+    }
+  }
+  const float dist = std::sqrt(best);
+  if (dist > 1e-5f) {
+    const float depth = round.radius - dist;
+    if (depth <= -margin) return false;
+    out.normal = (onSeg - onTri) / dist;
+    out.depth = depth;
+    return true;
+  }
+  // Core inside the surface: push out along the face normal, toward the
+  // side the shape's center is on, far enough to clear both ends.
+  if (glm::dot(round.center - a, n) < 0.0f) n = -n;
+  const float lowest = std::min(glm::dot(s0 - a, n), glm::dot(s1 - a, n));
+  out.normal = n;
+  out.depth = round.radius - lowest;
+  return true;
+}
+
+// Box against one triangle (SAT over 13 axes); normal from triangle to box.
+bool TriangleBox(const glm::vec3 &a, const glm::vec3 &b, const glm::vec3 &c,
+                 const PhysicsShape &box, Contact &out, float margin) {
+  const glm::vec3 v[3] = {a - box.center, b - box.center, c - box.center};
+  const glm::vec3 faceN = glm::cross(b - a, c - a);
+  if (glm::dot(faceN, faceN) < 1e-20f) return false;
+  float bestScore = std::numeric_limits<float>::max();
+  bool found = false;
+  const auto test = [&](glm::vec3 axis, float bias) {
+    const float len = glm::length(axis);
+    if (len < 1e-6f) return true;
+    axis /= len;
+    float r = 0.0f;
+    for (int i = 0; i < 3; ++i)
+      r += box.halfExtents[i] * std::fabs(glm::dot(box.axes[i], axis));
+    const float p0 = glm::dot(v[0], axis), p1 = glm::dot(v[1], axis),
+                p2 = glm::dot(v[2], axis);
+    const float tmin = std::min({p0, p1, p2}), tmax = std::max({p0, p1, p2});
+    if (tmin - r >= margin || -r - tmax >= margin) return false;
+    // Move the box along +axis (past tmax) or -axis (below tmin).
+    const float pushPos = tmax + r, pushNeg = r - tmin;
+    const float depth = std::min(pushPos, pushNeg);
+    const float score = depth + bias;
+    if (score < bestScore) {
+      bestScore = score;
+      out.depth = depth;
+      out.normal = pushPos < pushNeg ? axis : -axis;
+      found = true;
+    }
+    return true;
+  };
+  // Face normal first and preferred on ties: floors stay flat.
+  if (!test(faceN, 0.0f)) return false;
+  for (int i = 0; i < 3; ++i)
+    if (!test(box.axes[i], 1e-3f)) return false;
+  const glm::vec3 edges[3] = {b - a, c - b, a - c};
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j)
+      if (!test(glm::cross(box.axes[i], edges[j]), 2e-3f)) return false;
+  return found;
+}
+
+float Weight(const PhysicsBody &self, const PhysicsBody &other);
+} // namespace
+
+bool CollideMesh(const PhysicsShape &mesh, const PhysicsShape &shape,
+                 Contact &out, float margin,
+                 const std::function<bool(const Contact &)> &accept) {
+  if (!IsMesh(mesh) || IsMesh(shape)) return false;
+  glm::vec3 lo, hi;
+  ShapeBounds(shape, lo, hi);
+  lo -= glm::vec3(margin);
+  hi += glm::vec3(margin);
+  bool found = false;
+  mesh.mesh->Query(lo, hi, [&](const glm::vec3 &a, const glm::vec3 &b,
+                               const glm::vec3 &c) {
+    Contact cc;
+    const bool hit = IsRound(shape) ? TriangleRound(a, b, c, shape, cc, margin)
+                                    : TriangleBox(a, b, c, shape, cc, margin);
+    if (hit && (!found || cc.depth > out.depth) && (!accept || accept(cc))) {
+      out = cc;
+      found = true;
+    }
+  });
+  return found;
+}
+
+namespace {
 float Weight(const PhysicsBody &self, const PhysicsBody &other) {
   switch (self.type) {
   case BodyType::Static:
@@ -221,6 +376,7 @@ void FitColliderToBounds(ColliderComponent &collider, const glm::vec3 &min,
   collider.size = size;
   switch (collider.shape) {
   case ColliderShape::Box:
+  case ColliderShape::Mesh: // center/size: the box used without triangles
     break;
   case ColliderShape::Sphere:
     collider.radius = 0.5f * std::max({size.x, size.y, size.z});
@@ -235,7 +391,10 @@ void FitColliderToBounds(ColliderComponent &collider, const glm::vec3 &min,
 PhysicsShape MakeWorldShape(const ColliderComponent &collider,
                             const glm::mat4 &objectToWorld) {
   PhysicsShape s;
-  s.shape = collider.shape;
+  // A Mesh collider's triangles are attached by the caller (MakeMeshShape);
+  // on its own it is the box fitted around the mesh.
+  s.shape = collider.shape == ColliderShape::Mesh ? ColliderShape::Box
+                                                  : collider.shape;
   glm::vec3 scale(1.0f);
   for (int i = 0; i < 3; ++i) {
     const glm::vec3 column(objectToWorld[i]);
@@ -246,6 +405,7 @@ PhysicsShape MakeWorldShape(const ColliderComponent &collider,
   s.center = glm::vec3(objectToWorld * glm::vec4(collider.center, 1.0f));
   switch (collider.shape) {
   case ColliderShape::Box:
+  case ColliderShape::Mesh:
     s.halfExtents = glm::abs(collider.size) * 0.5f * scale;
     break;
   case ColliderShape::Sphere:
@@ -260,8 +420,124 @@ PhysicsShape MakeWorldShape(const ColliderComponent &collider,
   return s;
 }
 
+PhysicsShape MakeMeshShape(const TriangleMeshCollider &mesh) {
+  PhysicsShape s;
+  s.shape = ColliderShape::Mesh;
+  s.mesh = &mesh;
+  s.center = (mesh.Min() + mesh.Max()) * 0.5f;
+  s.halfExtents = (mesh.Max() - mesh.Min()) * 0.5f;
+  return s;
+}
+
+void TriangleMeshCollider::Build(const std::vector<glm::vec3> &positions,
+                                 const std::vector<uint32_t> &indices,
+                                 const glm::mat4 &objectToWorld) {
+  triangles_.clear();
+  order_.clear();
+  nodes_.clear();
+  builtFor = objectToWorld;
+  source = positions.data();
+  sourceVertices = positions.size();
+  sourceIndices = indices.size();
+  std::vector<glm::vec3> world(positions.size());
+  for (size_t i = 0; i < positions.size(); ++i)
+    world[i] = glm::vec3(objectToWorld * glm::vec4(positions[i], 1.0f));
+  std::vector<glm::vec3> centroids;
+  triangles_.reserve(indices.size());
+  for (size_t i = 0; i + 2 < indices.size(); i += 3) {
+    const uint32_t ia = indices[i], ib = indices[i + 1], ic = indices[i + 2];
+    if (ia >= world.size() || ib >= world.size() || ic >= world.size())
+      continue;
+    const glm::vec3 &a = world[ia], &b = world[ib], &c = world[ic];
+    if (!Finite(a) || !Finite(b) || !Finite(c)) continue;
+    const glm::vec3 n = glm::cross(b - a, c - a);
+    if (glm::dot(n, n) < 1e-20f) continue; // degenerate
+    triangles_.push_back(a);
+    triangles_.push_back(b);
+    triangles_.push_back(c);
+    centroids.push_back((a + b + c) / 3.0f);
+  }
+  const uint32_t count = static_cast<uint32_t>(centroids.size());
+  order_.resize(count);
+  for (uint32_t i = 0; i < count; ++i) order_[i] = i;
+  if (count == 0) {
+    min_ = max_ = glm::vec3(0.0f);
+    return;
+  }
+  nodes_.reserve(2 * (count / 4 + 1));
+  BuildNode(0, count, centroids);
+  min_ = nodes_[0].lo;
+  max_ = nodes_[0].hi;
+}
+
+int32_t TriangleMeshCollider::BuildNode(uint32_t first, uint32_t count,
+                                        const std::vector<glm::vec3> &centroids) {
+  constexpr uint32_t kLeafSize = 8;
+  const int32_t index = static_cast<int32_t>(nodes_.size());
+  nodes_.push_back({});
+  glm::vec3 lo(std::numeric_limits<float>::max()), hi(-lo);
+  glm::vec3 clo = lo, chi = hi;
+  for (uint32_t k = first; k < first + count; ++k) {
+    const uint32_t t = order_[k];
+    for (int v = 0; v < 3; ++v) {
+      lo = glm::min(lo, triangles_[t * 3 + v]);
+      hi = glm::max(hi, triangles_[t * 3 + v]);
+    }
+    clo = glm::min(clo, centroids[t]);
+    chi = glm::max(chi, centroids[t]);
+  }
+  nodes_[index].lo = lo;
+  nodes_[index].hi = hi;
+  const glm::vec3 spread = chi - clo;
+  if (count <= kLeafSize || glm::max(spread.x, glm::max(spread.y, spread.z)) <= 1e-6f) {
+    nodes_[index].first = first;
+    nodes_[index].count = count;
+    return index;
+  }
+  const int axis = spread.x >= spread.y && spread.x >= spread.z ? 0
+                   : spread.y >= spread.z                       ? 1
+                                                                : 2;
+  const uint32_t half = count / 2;
+  std::nth_element(order_.begin() + first, order_.begin() + first + half,
+                   order_.begin() + first + count,
+                   [&](uint32_t x, uint32_t y) {
+                     return centroids[x][axis] < centroids[y][axis];
+                   });
+  const int32_t left = BuildNode(first, half, centroids);
+  const int32_t right = BuildNode(first + half, count - half, centroids);
+  nodes_[index].left = left;
+  nodes_[index].right = right;
+  return index;
+}
+
+void TriangleMeshCollider::Query(
+    const glm::vec3 &lo, const glm::vec3 &hi,
+    const std::function<void(const glm::vec3 &, const glm::vec3 &,
+                             const glm::vec3 &)> &fn) const {
+  if (nodes_.empty()) return;
+  int32_t stack[64];
+  int top = 0;
+  stack[top++] = 0;
+  while (top > 0) {
+    const Node &node = nodes_[stack[--top]];
+    if (glm::any(glm::lessThan(node.hi, lo)) ||
+        glm::any(glm::lessThan(hi, node.lo)))
+      continue;
+    if (node.left < 0) {
+      for (uint32_t k = node.first; k < node.first + node.count; ++k) {
+        const uint32_t t = order_[k];
+        fn(triangles_[t * 3], triangles_[t * 3 + 1], triangles_[t * 3 + 2]);
+      }
+      continue;
+    }
+    if (top + 2 > 64) continue; // depth is ~log2(n/8); never happens
+    stack[top++] = node.left;
+    stack[top++] = node.right;
+  }
+}
+
 void ShapeBounds(const PhysicsShape &shape, glm::vec3 &min, glm::vec3 &max) {
-  if (shape.shape == ColliderShape::Box) {
+  if (!IsRound(shape)) {
     glm::vec3 extent(0.0f);
     for (int i = 0; i < 3; ++i)
       extent += glm::abs(shape.axes[i]) * shape.halfExtents[i];
@@ -277,6 +553,14 @@ void ShapeBounds(const PhysicsShape &shape, glm::vec3 &min, glm::vec3 &max) {
 
 bool Collide(const PhysicsShape &a, const PhysicsShape &b, Contact &out,
              float margin) {
+  const bool meshA = IsMesh(a), meshB = IsMesh(b);
+  if (meshA && meshB) return false; // two meshes never move against each other
+  if (meshA) return CollideMesh(a, b, out, margin);
+  if (meshB) {
+    if (!CollideMesh(b, a, out, margin)) return false;
+    out.normal = -out.normal;
+    return true;
+  }
   if (IsRound(a) && IsRound(b)) return RoundRound(a, b, out, margin);
   if (!IsRound(a) && !IsRound(b)) return BoxBox(a, b, out, margin);
   if (!IsRound(a)) return BoxRound(a, b, out, margin);
@@ -288,7 +572,18 @@ bool Collide(const PhysicsShape &a, const PhysicsShape &b, Contact &out,
 void AppendShapeWireframe(const PhysicsShape &shape,
                           std::vector<glm::vec3> &lines) {
   const glm::vec3 x = shape.axes[0], y = shape.axes[1], z = shape.axes[2];
-  if (shape.shape == ColliderShape::Box) {
+  if (IsMesh(shape)) {
+    constexpr size_t kMaxWireTriangles = 6000;
+    if (shape.mesh->TriangleCount() <= kMaxWireTriangles) {
+      shape.mesh->Query(shape.mesh->Min(), shape.mesh->Max(),
+                        [&](const glm::vec3 &a, const glm::vec3 &b,
+                            const glm::vec3 &c) {
+                          lines.insert(lines.end(), {a, b, b, c, c, a});
+                        });
+      return;
+    }
+  }
+  if (!IsRound(shape)) {
     const glm::vec3 h = shape.halfExtents;
     glm::vec3 corner[8];
     for (int i = 0; i < 8; ++i)

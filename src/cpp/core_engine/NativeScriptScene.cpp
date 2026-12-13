@@ -6,10 +6,13 @@
 #include "../../../include/core_engine/SceneRenderer.hpp"
 #include "../../../include/core_engine/SceneLoader.hpp"
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstring>
+#include <fstream>
 #include <iterator>
 #include <set>
+#include <sstream>
 
 namespace ilmeee {
 namespace {
@@ -64,17 +67,63 @@ std::shared_ptr<const IlmeeeScene> LoadPrefabCached(
   context.prefabs.emplace(key, prefab);
   return prefab;
 }
+// prefs.txt: one "key<TAB>value" per line; \\, \t and \n escaped.
+std::string EscapePref(const std::string &text) {
+  std::string out;
+  for (const char c : text) {
+    if (c == '\\') out += "\\\\";
+    else if (c == '\t') out += "\\t";
+    else if (c == '\n') out += "\\n";
+    else if (c != '\r') out += c;
+  }
+  return out;
+}
+std::string UnescapePref(const std::string &text) {
+  std::string out;
+  for (size_t i = 0; i < text.size(); ++i) {
+    if (text[i] == '\\' && i + 1 < text.size()) {
+      const char n = text[++i];
+      out += n == 't' ? '\t' : n == 'n' ? '\n' : n;
+    } else {
+      out += text[i];
+    }
+  }
+  return out;
+}
+void LoadPrefs(NativeScriptSceneContext &context) {
+  if (context.prefsLoaded)
+    return;
+  context.prefsLoaded = true;
+  context.prefs.clear();
+  if (context.dataDir.empty())
+    return;
+  std::ifstream in(context.dataDir / "prefs.txt", std::ios::binary);
+  std::string line;
+  while (std::getline(in, line)) {
+    const auto tab = line.find('\t');
+    if (tab == std::string::npos)
+      continue;
+    context.prefs[UnescapePref(line.substr(0, tab))] =
+        UnescapePref(line.substr(tab + 1));
+  }
+}
 UiElement *FindUi(void *opaque, uint64_t id) {
   auto *ui = static_cast<NativeScriptSceneContext *>(opaque)->ui;
   return ui ? FindUiElement(*ui, id) : nullptr;
 }
 // IsKeyDown / IsKeyPressed names, as bits so the previous frame fits in a word.
+bool SameName(const char *a, const char *b) { // ASCII case-insensitive
+  for (; *a && *b; ++a, ++b)
+    if (std::tolower((unsigned char)*a) != std::tolower((unsigned char)*b))
+      return false;
+  return *a == *b;
+}
 uint32_t KeyBit(const char *key) {
   static const char *const names[] = {"W", "S", "A", "D", "Space", "E", "Enter"};
   for (uint32_t i = 0; i < std::size(names); ++i)
-    if (std::strcmp(key, names[i]) == 0)
+    if (SameName(key, names[i]))
       return 1u << i;
-  return std::strcmp(key, "Interact") == 0 ? 1u << 5 : 0u;
+  return SameName(key, "Interact") ? 1u << 5 : 0u;
 }
 uint32_t KeyBits(const MovementInput *input) {
   if (!input)
@@ -297,10 +346,19 @@ script::HostApi ScriptSceneHost(NativeScriptSceneContext &context) {
       }
       return e != nullptr;
     }
-    auto *renderer = static_cast<NativeScriptSceneContext *>(ctx)->renderer;
+    auto &context = *static_cast<NativeScriptSceneContext *>(ctx);
+    auto *renderer = context.renderer;
+    const glm::vec3 before = renderer->GetMesh3DPosition((size_t)index);
     renderer->SetMesh3DTransform(index, ToEngine(value->position),
                                  ToEngine(value->rotation),
                                  ToEngine(value->scale));
+    // Moving a Movement Script character (e.g. into a hiding spot) is a
+    // teleport: forget its fall speed / ground height so the controller
+    // does not pull it back.
+    const auto &mesh = renderer->meshes3d[(size_t)index];
+    if (context.movement && mesh.movable && !mesh.movementScript.empty() &&
+        before != ToEngine(value->position))
+      context.movement->Teleport((size_t)index, value->position.y);
     return true;
   };
   host.find = [](void *ctx, const char *name) -> uint64_t {
@@ -325,14 +383,32 @@ script::HostApi ScriptSceneHost(NativeScriptSceneContext &context) {
     const UiElement *e = FindUi(ctx, id);
     return e ? e->id.c_str() : "";
   };
+  // Any keyboard key / mouse button by name (InputKeySlots), plus the
+  // legacy action names that also follow on-screen sticks and buttons
+  // (W/A/S/D, Space, E/Interact, Enter).
   host.keyDown = [](void *ctx, const char *key) {
     const auto *input = static_cast<NativeScriptSceneContext *>(ctx)->input;
-    return key && (KeyBits(input) & KeyBit(key)) != 0;
+    if (!key || !input)
+      return false;
+    if (KeyBits(input) & KeyBit(key))
+      return true;
+    for (const int slot : InputKeySlots(key))
+      if (input->keys.test((size_t)slot))
+        return true;
+    return false;
   };
   host.keyPressed = [](void *ctx, const char *key) {
     const auto *context = static_cast<NativeScriptSceneContext *>(ctx);
-    const uint32_t bit = key ? KeyBit(key) : 0u;
-    return (KeyBits(context->input) & bit) && !(context->previousKeys & bit);
+    if (!key || !context->input)
+      return false;
+    const uint32_t bit = KeyBit(key);
+    if ((KeyBits(context->input) & bit) && !(context->previousKeys & bit))
+      return true;
+    for (const int slot : InputKeySlots(key))
+      if (context->input->keys.test((size_t)slot) &&
+          !context->previousKeySet.test((size_t)slot))
+        return true;
+    return false;
   };
   host.log = [](void *ctx, const char *message) {
     const auto &log = static_cast<NativeScriptSceneContext *>(ctx)->log;
@@ -428,7 +504,7 @@ script::HostApi ScriptSceneHost(NativeScriptSceneContext &context) {
       return true;
     }
     if (prop == Prop::ColliderShape) {
-      if (value < 0 || value > 2 || std::floor(value) != value) return false;
+      if (value < 0 || value > 3 || std::floor(value) != value) return false;
       mesh->collider.shape =
           static_cast<ColliderShape>(static_cast<uint32_t>(value));
       return true;
@@ -467,6 +543,12 @@ script::HostApi ScriptSceneHost(NativeScriptSceneContext &context) {
   };
   host.getBool = [](void *ctx, uint64_t id, Prop prop, bool *out) {
     const auto *context = static_cast<NativeScriptSceneContext *>(ctx);
+    if (prop == Prop::ObjectVisible) {
+      const int index = Find(ctx, id);
+      if (index < 0) return false;
+      *out = context->renderer->meshes3d[index].visible;
+      return true;
+    }
     if (IsUi(prop)) {
       const UiElement *e = FindUi(ctx, id);
       if (!e)
@@ -514,6 +596,13 @@ script::HostApi ScriptSceneHost(NativeScriptSceneContext &context) {
     return field != nullptr;
   };
   host.setBool = [](void *ctx, uint64_t id, Prop prop, bool value) {
+    if (prop == Prop::ObjectVisible) {
+      const int index = Find(ctx, id);
+      if (index < 0) return false;
+      static_cast<NativeScriptSceneContext *>(ctx)
+          ->renderer->meshes3d[index].visible = value;
+      return true;
+    }
     if (prop == Prop::UiVisible) {
       UiElement *e = FindUi(ctx, id);
       if (e)
@@ -533,6 +622,13 @@ script::HostApi ScriptSceneHost(NativeScriptSceneContext &context) {
     return field != nullptr;
   };
   host.getVec3 = [](void *ctx, uint64_t id, Prop prop, script::Vec3 *out) {
+    if (prop == Prop::ObjectTint) {
+      const int index = Find(ctx, id);
+      if (index < 0) return false;
+      *out = ToScript(static_cast<NativeScriptSceneContext *>(ctx)
+                          ->renderer->meshes3d[index].tint);
+      return true;
+    }
     if (IsUi(prop)) {
       const UiElement *e = FindUi(ctx, id);
       if (!e)
@@ -575,6 +671,14 @@ script::HostApi ScriptSceneHost(NativeScriptSceneContext &context) {
   };
   host.setVec3 = [](void *ctx, uint64_t id, Prop prop,
                     const script::Vec3 *value) {
+    if (prop == Prop::ObjectTint) {
+      const int index = Find(ctx, id);
+      if (index < 0 || !Finite(*value)) return false;
+      static_cast<NativeScriptSceneContext *>(ctx)
+          ->renderer->meshes3d[index].tint =
+          glm::clamp(ToEngine(*value), 0.0f, 8.0f);
+      return true;
+    }
     if (IsUi(prop)) {
       UiElement *e = FindUi(ctx, id);
       if (!e || !Finite(*value))
@@ -793,9 +897,152 @@ script::HostApi ScriptSceneHost(NativeScriptSceneContext &context) {
     }
     return true;
   };
+  host.sendMessage = [](void *ctx, uint64_t sender, uint64_t target,
+                        const char *message, const char *argument) -> int {
+    auto &context = *static_cast<NativeScriptSceneContext *>(ctx);
+    if (!context.scripts || !message)
+      return 0;
+    // Nested sends restore the outer message for the rest of its handler.
+    std::string prevText = std::move(context.messageText);
+    std::string prevArg = std::move(context.messageArgument);
+    context.messageText = message;
+    context.messageArgument = argument ? argument : "";
+    const int received = context.scripts->DispatchMessage(target, sender);
+    context.messageText = std::move(prevText);
+    context.messageArgument = std::move(prevArg);
+    return received;
+  };
+  host.messageText = [](void *ctx, int part) -> const char * {
+    const auto &context = *static_cast<NativeScriptSceneContext *>(ctx);
+    return part == 0 ? context.messageText.c_str()
+                     : context.messageArgument.c_str();
+  };
+  host.setCursorMode = [](void *ctx, int mode) {
+    if (mode >= 0 && mode <= 2)
+      static_cast<NativeScriptSceneContext *>(ctx)->cursorMode = mode;
+  };
+  host.cursorMode = [](void *ctx) {
+    return static_cast<NativeScriptSceneContext *>(ctx)->cursorMode;
+  };
+  host.setTimeScale = [](void *ctx, float scale) {
+    if (std::isfinite(scale))
+      static_cast<NativeScriptSceneContext *>(ctx)->timeScale =
+          std::clamp(scale, 0.0f, 10.0f);
+  };
+  host.timeScale = [](void *ctx) {
+    return static_cast<NativeScriptSceneContext *>(ctx)->timeScale;
+  };
+  host.unscaledDeltaTime = [](void *ctx) {
+    return static_cast<NativeScriptSceneContext *>(ctx)->unscaledDeltaTime;
+  };
+  host.quit = [](void *ctx) {
+    auto &context = *static_cast<NativeScriptSceneContext *>(ctx);
+    if (!context.quitRequested)
+      SceneLog(context, "[Scripts] QuitGame() requested.");
+    context.quitRequested = true;
+  };
+  host.raycast = [](void *ctx, const script::Vec3 *origin,
+                    const script::Vec3 *direction, float maxDistance,
+                    uint64_t ignore, script::RaycastHit *hit) {
+    auto &context = *static_cast<NativeScriptSceneContext *>(ctx);
+    if (hit) *hit = {};
+    if (!context.renderer || !origin || !direction || !hit ||
+        !Finite(*origin) || !Finite(*direction) || !std::isfinite(maxDistance))
+      return false;
+    int index = -1;
+    glm::vec3 point, normal;
+    float distance = 0.0f;
+    if (!context.renderer->RaycastMeshes(ToEngine(*origin), ToEngine(*direction),
+                                         maxDistance, ignore ? Find(ctx, ignore) : -1,
+                                         index, point, normal, distance))
+      return false;
+    hit->objectId = context.renderer->meshes3d[(size_t)index].objectId;
+    hit->point = ToScript(point);
+    hit->normal = ToScript(normal);
+    hit->distance = distance;
+    return true;
+  };
+  host.moveAndSlide = [](void *ctx, uint64_t id, const script::Vec3 *delta) {
+    auto &context = *static_cast<NativeScriptSceneContext *>(ctx);
+    const int index = Find(ctx, id);
+    if (index < 0 || !delta || !Finite(*delta) || !context.renderer)
+      return false;
+    if (!context.physics) {
+      // No physics (tests): plain move.
+      auto &r = *context.renderer;
+      r.SetMesh3DTransform((size_t)index,
+                           r.GetMesh3DPosition((size_t)index) + ToEngine(*delta),
+                           r.GetMesh3DRotation((size_t)index),
+                           r.GetMesh3DScale((size_t)index));
+      return false;
+    }
+    return context.physics->MoveAndSlide(*context.renderer, (size_t)index,
+                                         ToEngine(*delta));
+  };
+  host.getPref = [](void *ctx, const char *key) -> const char * {
+    auto &context = *static_cast<NativeScriptSceneContext *>(ctx);
+    if (!key) return nullptr;
+    LoadPrefs(context);
+    const auto it = context.prefs.find(key);
+    return it == context.prefs.end() ? nullptr : it->second.c_str();
+  };
+  host.setPref = [](void *ctx, const char *key, const char *value) {
+    auto &context = *static_cast<NativeScriptSceneContext *>(ctx);
+    if (!key || !*key) return false;
+    LoadPrefs(context);
+    if (value) context.prefs[key] = value;
+    else context.prefs.erase(key);
+    context.prefsDirty = true;
+    return true;
+  };
+  host.savePrefs = [](void *ctx) {
+    return ScriptSceneSavePrefs(*static_cast<NativeScriptSceneContext *>(ctx));
+  };
+  host.dataPath = [](void *ctx) -> const char * {
+    auto &context = *static_cast<NativeScriptSceneContext *>(ctx);
+    if (context.dataDir.empty()) return "";
+    std::error_code ec;
+    std::filesystem::create_directories(context.dataDir, ec);
+    context.dataDirText = context.dataDir.string();
+    return context.dataDirText.c_str();
+  };
   return host;
 }
+bool ScriptSceneSavePrefs(NativeScriptSceneContext &context) {
+  if (!context.prefsDirty)
+    return true;
+  if (context.dataDir.empty())
+    return false;
+  std::error_code ec;
+  std::filesystem::create_directories(context.dataDir, ec);
+  const auto file = context.dataDir / "prefs.txt";
+  const auto tmp = context.dataDir / "prefs.txt.tmp";
+  {
+    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    for (const auto &[key, value] : context.prefs)
+      out << EscapePref(key) << '\t' << EscapePref(value) << '\n';
+    if (!out.flush()) {
+      SceneLog(context, "[ERROR] [Scripts] Could not write " + tmp.string());
+      return false;
+    }
+  }
+  std::filesystem::rename(tmp, file, ec); // atomic: never a half-written file
+  if (ec) {
+    SceneLog(context, "[ERROR] [Scripts] Could not save prefs: " + ec.message());
+    return false;
+  }
+  context.prefsDirty = false;
+  return true;
+}
 void ScriptSceneBeginPlay(NativeScriptSceneContext &context) {
+  context.timeScale = 1.0f;
+  context.unscaledDeltaTime = 0.0f;
+  context.cursorMode = 0;
+  context.quitRequested = false;
+  context.messageText.clear();
+  context.messageArgument.clear();
+  context.prefsLoaded = false; // re-read: the file may have changed
+  context.prefsDirty = false;
   context.pendingDestroy.clear();
   context.prefabs.clear();
   context.failedPrefabs.clear();
@@ -920,6 +1167,7 @@ void ScriptSceneDispatchPhysics(NativeScriptSceneContext &context,
 }
 void ScriptSceneEndFrame(NativeScriptSceneContext &context) {
   context.previousKeys = KeyBits(context.input);
+  context.previousKeySet = context.input ? context.input->keys : std::bitset<256>{};
   ScriptSceneFlushDestroyed(context);
 }
 std::vector<ScriptOwner> ScriptSceneOwners(SceneRenderer &renderer, GameUI *ui) {

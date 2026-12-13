@@ -74,7 +74,12 @@ std::string ProjectMediaPath(const std::string &project,
     return source;
   std::error_code ec;
   const fs::path root = fs::weakly_canonical(project, ec);
-  const fs::path file = fs::weakly_canonical(source, ec);
+  // A relative path means "inside the project", never the process CWD (which
+  // is the app bundle's Resources dir on macOS).
+  fs::path input(source);
+  if (input.is_relative())
+    input = fs::path(project) / input;
+  const fs::path file = fs::weakly_canonical(input, ec);
   if (ec)
     return source;
   const fs::path rel = file.lexically_relative(root);
@@ -1304,6 +1309,32 @@ void MainWindow::RenderInspectorWindow() {
         Separator();
       }
 
+      {
+        // Scene v1.22: hide the mesh (it still collides) / tint its colours.
+        auto &m = sceneRenderer->meshes3d[(size_t)meshIdx];
+        if (Checkbox("Visible", &m.visible))
+          RecordEditorHistory();
+        if (!m.isLight && !m.isCamera) {
+          float tint[3] = {m.tint.x, m.tint.y, m.tint.z};
+          if (ColorEdit3("Tint", tint, ImGuiColorEditFlags_Float |
+                                           ImGuiColorEditFlags_HDR))
+            m.tint = glm::clamp(glm::vec3(tint[0], tint[1], tint[2]), 0.0f, 8.0f);
+          if (IsItemDeactivatedAfterEdit())
+            RecordEditorHistory();
+          // Built-in collision: one checkbox, shape picked automatically
+          // (Mesh = the model's own polygons). Applies to child parts too.
+          bool collide = sceneRenderer->HasCollision((size_t)meshIdx, true);
+          if (Checkbox("Collision", &collide)) {
+            if (sceneRenderer->SetCollisionEnabled((size_t)meshIdx, collide, true) > 0)
+              RecordEditorHistory();
+          }
+          if (IsItemHovered())
+            SetTooltip("Solid: players, NPCs (MoveAndSlide) and physics bodies\n"
+                       "cannot pass through it. Models use their own polygons\n"
+                       "(Mesh collider); also applied to child parts.\n"
+                       "Fine-tune in the Collider section.");
+        }
+      }
       static bool s_gridVisible = true;
       s_gridVisible = sceneRenderer->IsGrid3DVisible();
       if (Checkbox("Show 3D Grid", &s_gridVisible)) {
@@ -1639,6 +1670,20 @@ void MainWindow::RenderInspectorWindow() {
         record |= IsItemDeactivatedAfterEdit();
         DragFloat("Height", &c.height, 0.01f, 0.0f, 10000.0f, "%.3f",
                   ImGuiSliderFlags_AlwaysClamp);
+        record |= IsItemDeactivatedAfterEdit();
+        break;
+      case ilmeee::ColliderShape::Mesh:
+        if (const auto *tris = sceneRenderer->GetMeshCollider((size_t)meshIdx))
+          TextDisabled("Uses the model's %zu triangles.", tris->TriangleCount());
+        else
+          TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f),
+                      "No geometry: acts as the box below.");
+        if (mesh.hasPhysics && !mesh.isKinematic)
+          TextDisabled("Dynamic body: collides as its bounding box.");
+        else if (mesh.movable && !mesh.movementScript.empty())
+          TextDisabled("Character: collides as its bounding box.");
+        DragFloat3("Box Size", &c.size.x, 0.01f, 0.0f, 10000.0f, "%.3f",
+                   ImGuiSliderFlags_AlwaysClamp);
         record |= IsItemDeactivatedAfterEdit();
         break;
       }
@@ -3084,8 +3129,13 @@ void MainWindow::RenderSceneWindow() {
               ImGuiWindowFlags_NoScrollbar)) {
       const bool inputFocused = IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)
                                 && !GetIO().WantTextInput;
-      if (builder.IsPlaying() && inputFocused)
+      if (builder.IsPlaying() && (inputFocused || appliedGameCursor == 2)) {
         gameMovementInput = ilmeee::ReadKeyboardMouseInput();
+        if (appliedGameCursor == 2) { // locked: every move looks around
+          gameMovementInput.lookDelta = {gameLockDX, gameLockDY};
+          gameLockDX = gameLockDY = 0.0f;
+        }
+      }
       // On-screen sticks mirror WASD/arrows; a held stick overrides below.
       ilmeee::EchoKeyboardOnJoysticks(*sceneRenderer, gameMovementInput);
       if (!sceneRenderer->HasPlayerCamera()) {
@@ -3105,6 +3155,7 @@ void MainWindow::RenderSceneWindow() {
           }
           // Flip V like the main viewport (framebuffer is top-left origin).
           Image((ImTextureID)d, ImVec2(w, h), ImVec2(0, 1), ImVec2(1, 0));
+          gameViewHovered = IsItemHovered();
           const ImVec2 imagePos = GetItemRectMin();
           const std::filesystem::path projectRoot(projectHandler.projectPath);
           const auto texture = [&](const std::string &asset) -> ImTextureID {

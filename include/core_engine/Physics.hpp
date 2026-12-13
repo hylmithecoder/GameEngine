@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <functional>
 #include <glm/glm.hpp>
+#include <memory>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -33,8 +34,12 @@ namespace ilmeee {
 
 class MovementSystem;
 
-enum class ColliderShape : uint32_t { Box = 0, Sphere = 1, Capsule = 2 };
-inline constexpr const char *kColliderShapeNames = "Box\0Sphere\0Capsule\0";
+// Mesh = the object's own triangles (walls, buildings, terrain, props of
+// any shape). Exact only for objects that never move by physics (Static /
+// Kinematic); a Character or Dynamic body with a Mesh collider uses the
+// box (center/size, fitted to the mesh bounds) instead.
+enum class ColliderShape : uint32_t { Box = 0, Sphere = 1, Capsule = 2, Mesh = 3 };
+inline constexpr const char *kColliderShapeNames = "Box\0Sphere\0Capsule\0Mesh\0";
 
 // Saved form of the Physics Body fields that SceneRenderer::Mesh3D keeps
 // loose (hasPhysics, useGravity, ...) — scene format v1.18.
@@ -68,7 +73,7 @@ struct ColliderComponent {
     const auto fix = [](float &v, float def, float lo, float hi) {
       v = std::isfinite(v) ? std::clamp(v, lo, hi) : def;
     };
-    if (static_cast<uint32_t>(shape) > 2) shape = ColliderShape::Box;
+    if (static_cast<uint32_t>(shape) > 3) shape = ColliderShape::Box;
     for (int k = 0; k < 3; ++k) {
       fix(center[k], fallback.center[k], -100000.0f, 100000.0f);
       size[k] = std::fabs(size[k]);
@@ -86,6 +91,43 @@ struct ColliderComponent {
 void FitColliderToBounds(ColliderComponent &collider, const glm::vec3 &min,
                          const glm::vec3 &max);
 
+// World-space triangles of a Mesh collider with a small AABB tree. Built
+// once per transform (static walls are built once) and shared read-only.
+class TriangleMeshCollider {
+public:
+  // `positions`/`indices` in object space, placed by `objectToWorld`.
+  void Build(const std::vector<glm::vec3> &positions,
+             const std::vector<uint32_t> &indices,
+             const glm::mat4 &objectToWorld);
+  bool Empty() const { return triangles_.empty(); }
+  size_t TriangleCount() const { return triangles_.size() / 3; }
+  const glm::vec3 &Min() const { return min_; }
+  const glm::vec3 &Max() const { return max_; }
+  // Calls fn(a, b, c) for every triangle whose bounds touch [lo, hi].
+  void Query(const glm::vec3 &lo, const glm::vec3 &hi,
+             const std::function<void(const glm::vec3 &, const glm::vec3 &,
+                                      const glm::vec3 &)> &fn) const;
+
+  // Cache key: what the triangles were built from.
+  glm::mat4 builtFor{0.0f};
+  const void *source = nullptr;
+  size_t sourceVertices = 0;
+  size_t sourceIndices = 0;
+
+private:
+  struct Node {
+    glm::vec3 lo, hi;
+    uint32_t first = 0, count = 0; // leaf: triangle range in order_
+    int32_t left = -1, right = -1;
+  };
+  int32_t BuildNode(uint32_t first, uint32_t count,
+                    const std::vector<glm::vec3> &centroids);
+  std::vector<glm::vec3> triangles_; // 3 per triangle, world space
+  std::vector<uint32_t> order_;
+  std::vector<Node> nodes_;
+  glm::vec3 min_{0.0f}, max_{0.0f};
+};
+
 // A collider placed in the world. Spheres and capsules are a segment
 // (center ± axes[1] * halfSegment) swept by `radius`.
 struct PhysicsShape {
@@ -95,7 +137,13 @@ struct PhysicsShape {
   glm::vec3 halfExtents{0.5f};   // Box
   float radius = 0.5f;           // Sphere, Capsule
   float halfSegment = 0.0f;      // Capsule
+  // Mesh: triangles (center/axes/halfExtents hold their world AABB). Null
+  // for a Mesh shape without geometry, which then acts as that box.
+  const TriangleMeshCollider *mesh = nullptr;
 };
+
+// World shape of a Mesh collider: its triangle AABB as a box + triangles.
+PhysicsShape MakeMeshShape(const TriangleMeshCollider &mesh);
 
 PhysicsShape MakeWorldShape(const ColliderComponent &collider,
                             const glm::mat4 &objectToWorld);
@@ -110,6 +158,12 @@ struct Contact {
 };
 bool Collide(const PhysicsShape &a, const PhysicsShape &b, Contact &out,
              float margin = 0.0f);
+
+// Deepest contact between a Mesh shape and a box/sphere/capsule among the
+// triangle contacts `accept` allows (all when empty). Normal mesh -> shape.
+bool CollideMesh(const PhysicsShape &mesh, const PhysicsShape &shape,
+                 Contact &out, float margin = 0.0f,
+                 const std::function<bool(const Contact &)> &accept = {});
 
 // Line-list wireframe of a shape (pairs of points), for the editor gizmo.
 void AppendShapeWireframe(const PhysicsShape &shape,
@@ -189,6 +243,14 @@ public:
                   const glm::vec3 &impulse);
   bool AddForce(SceneRenderer &renderer, size_t index, const glm::vec3 &force);
   bool IsGrounded(size_t index) const;
+  // Moves object `index` by `worldDelta` like a character controller: it
+  // is stopped by (and slides along) every solid collider, in small steps
+  // so fast movers cannot tunnel through thin walls. Uses the object's own
+  // collider, or a capsule fitted to its mesh when it has none. Works for
+  // any object (scripted NPCs too), in or out of a physics step. Returns
+  // true when something blocked part of the move.
+  bool MoveAndSlide(SceneRenderer &renderer, size_t index,
+                    const glm::vec3 &worldDelta);
   // Objects were destroyed during Play: follow the renumbered mesh indices.
   void RemapMeshes(const std::vector<int> &remap);
 

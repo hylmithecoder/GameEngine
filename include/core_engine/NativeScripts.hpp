@@ -112,6 +112,9 @@ public:
   void DispatchPhysicsEvents(
       const std::vector<std::pair<uint64_t, uint64_t>> &triggers,
       const std::vector<std::pair<uint64_t, uint64_t>> &collisions);
+  // OnMessage on the scripts of `target` (0 = all); text comes from the
+  // HostApi messageText callback. Returns the number of receivers.
+  int DispatchMessage(uint64_t target, uint64_t sender);
   void Update(float deltaTime);
   void Stop();
   std::function<void(const std::string &)> log;

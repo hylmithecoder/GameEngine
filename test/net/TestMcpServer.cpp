@@ -103,8 +103,9 @@ int main() {
   assert(list->statusCode == 200);
   const auto tools = json::parse(list->body)["result"]["tools"];
   assert(discovery["result"]["capabilities"].contains("resources"));
-  assert(tools.size() == 47);
-  for (const char *name : {"list_assets", "set_surface_texture",
+  assert(tools.size() == 49);
+  for (const char *name : {"get_compile_status", "get_editor_log",
+                           "list_assets", "set_surface_texture",
                            "download_asset", "delete_object", "set_object_properties",
                            "list_prefabs", "create_prefab", "instantiate_prefab",
                            "get_scene_environment", "set_scene_environment",

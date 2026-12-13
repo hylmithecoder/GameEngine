@@ -71,6 +71,9 @@
 //   -- v1.21 after NPR, bloom: uint32 flags (1 enabled, 2 sceneView),
 //      float32 threshold, softKnee, intensity, radius, vec3 tint,
 //      uint32 iterations --
+//   -- v1.22 after bloom, sparse per-entity render overrides: uint32 count,
+//      per override: uint32 entityIndex, uint32 flags (1 hidden),
+//      vec3 tint. Entities not listed are visible with tint (1,1,1). --
 //
 // Why a custom binary container instead of JSON: scenes will get big
 // (lots of meshes, transforms, hierarchy, per-instance overrides), and
@@ -107,7 +110,7 @@ namespace ilmeee {
 // Newest minor version this code reads and writes. A newer file is refused:
 // its extra per-entity fields would be misread as the next entity (garbage
 // counts → huge allocations), e.g. an old Android player with a new scene.
-constexpr uint16_t kSceneFormatMinor = 21; // v1.21: bloom settings
+constexpr uint16_t kSceneFormatMinor = 22; // v1.22: visible + tint
 
 enum class PrimitiveKind : uint8_t {
   ExternalObj = 0,
@@ -190,6 +193,9 @@ struct SceneEntity {
   RigidBodyComponent rigidBody;    // v1.18
   ColliderComponent collider;      // v1.18
   WorldTextComponent worldText; // v1.13, used only by WorldText entities
+  // v1.22: mesh rendering toggle + material colour multiplier.
+  bool visible = true;
+  glm::vec3 tint{1.0f};
 
   // v1.5 screen-space UI. Canvas uses uiWidth/uiHeight as reference size;
   // child elements use them as their displayed size.
@@ -514,6 +520,19 @@ inline bool WriteSceneContainer(std::ostream &f, const IlmeeeScene &scene,
   detail::WriteF32(f, bloom.radius);
   detail::WriteVec3(f, bloom.tint);
   detail::WriteU32(f, (uint32_t)bloom.iterations);
+
+  // Version 1.22: sparse visible/tint overrides
+  std::vector<uint32_t> overrides;
+  for (uint32_t i = 0; i < (uint32_t)scene.entities.size(); ++i)
+    if (!scene.entities[i].visible ||
+        scene.entities[i].tint != glm::vec3(1.0f))
+      overrides.push_back(i);
+  detail::WriteU32(f, (uint32_t)overrides.size());
+  for (const uint32_t i : overrides) {
+    detail::WriteU32(f, i);
+    detail::WriteU32(f, scene.entities[i].visible ? 0u : 1u);
+    detail::WriteVec3(f, scene.entities[i].tint);
+  }
   return f.good();
 }
 
@@ -844,6 +863,25 @@ inline bool ReadSceneContainer(std::istream &f, IlmeeeScene &out,
     bloom.UnpackFlags(flags);
     bloom.iterations = (int)std::min<uint32_t>(iterations, 64);
     bloom.Clamp();
+  }
+  if (minor >= 22) {
+    uint32_t count = 0;
+    if (!detail::ReadU32(f, count) || count > out.entities.size())
+      return false;
+    for (uint32_t k = 0; k < count; ++k) {
+      uint32_t index = 0, flags = 0;
+      glm::vec3 tint(1.0f);
+      if (!detail::ReadU32(f, index) || !detail::ReadU32(f, flags) ||
+          !detail::ReadVec3(f, tint))
+        return false;
+      if (index >= out.entities.size())
+        continue;
+      SceneEntity &e = out.entities[index];
+      e.visible = (flags & 1u) == 0;
+      for (int c = 0; c < 3; ++c)
+        e.tint[c] = std::isfinite(tint[c]) ? std::clamp(tint[c], 0.0f, 8.0f)
+                                           : 1.0f;
+    }
   }
 
   // A link that points outside the file, at itself, or into a loop would

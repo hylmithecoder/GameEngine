@@ -156,6 +156,12 @@ public:
   bool SetVisible(bool value) const { return SetBool(Prop::UiVisible, value); }
   bool Show() const { return SetVisible(true); }
   bool Hide() const { return SetVisible(false); }
+  // x, y in reference pixels from the element's anchor (z unused).
+  Vec3 GetPosition() const { return GetVec3(Prop::UiPosition); }
+  bool SetPosition(Vec3 position) const {
+    return SetVec3(Prop::UiPosition, position);
+  }
+  bool SetPosition(float x, float y) const { return SetPosition({x, y, 0}); }
   // x = width, y = height (reference pixels, >= 1).
   Vec3 GetSize() const { return GetVec3(Prop::UiSize); }
   bool SetSize(Vec3 size) const { return SetVec3(Prop::UiSize, size); }
@@ -314,7 +320,9 @@ public:
 // An object with a Collider component (Box, Sphere, Capsule, or trigger zone).
 class ColliderGameObject : public GameObject {
 public:
-  enum class Shape { Box = 0, Sphere = 1, Capsule = 2 };
+  // Mesh (API 10): the object's own triangles; exact for objects that
+  // don't move by physics.
+  enum class Shape { Box = 0, Sphere = 1, Capsule = 2, Mesh = 3 };
   ColliderGameObject() = default;
   explicit ColliderGameObject(const GameObject &object) : GameObject(object) {}
   bool IsValid() const {
@@ -380,4 +388,5 @@ using ColliderGameObject = ilmeee::script::ColliderGameObject;
 template <class T> using ObjectRef = ilmeee::script::ObjectRef<T>;
 template <class T> using AssetRef = ilmeee::script::AssetRef<T>;
 using PrefabRef = ilmeee::script::PrefabRef;
+using RaycastHit = ilmeee::script::RaycastHit;
 #endif

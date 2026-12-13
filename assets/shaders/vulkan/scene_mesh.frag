@@ -27,7 +27,43 @@ layout(set = 1, binding = 0) uniform Scene {
     vec4 nprShadow;      // rgb = shadow colour, w = rim width
     vec4 nprRim;         // rgb = rim colour, w = rim strength
     vec4 nprOutline;
+    // Every light after the first one (see MeshSceneUniforms).
+    vec4 extraLightCount;
+    vec4 extraPosRange[16]; // xyz position (directional: toward light), w range (0 = directional)
+    vec4 extraColor[16];    // rgb colour, w intensity
+    vec4 extraDirCone[16];  // xyz forward, w cos outer half-angle (-2 = no cone)
 } scene;
+
+// Diffuse light from the extra lights at this point, as (N.L * falloff *
+// colour * intensity) summed. Same falloff rules as the key light.
+vec3 ExtraLights(vec3 N, vec3 P) {
+    vec3 sum = vec3(0.0);
+    int count = int(scene.extraLightCount.x + 0.5);
+    for (int i = 0; i < 16; ++i) {
+        if (i >= count) break;
+        vec4 pr = scene.extraPosRange[i];
+        vec3 L;
+        float atten = 1.0;
+        if (pr.w <= 0.0) {
+            L = normalize(pr.xyz);
+        } else {
+            vec3 toLight = pr.xyz - P;
+            float dist = length(toLight);
+            L = toLight / max(dist, 1e-4);
+            atten = clamp(1.0 - dist / pr.w, 0.0, 1.0);
+            atten *= atten; // softer, more lamp-like pool of light
+        }
+        vec4 dc = scene.extraDirCone[i];
+        if (dc.w > -1.5) {
+            float cosAngle = dot(-L, normalize(dc.xyz));
+            float cosInner = mix(1.0, dc.w, 0.4);
+            atten *= smoothstep(dc.w, cosInner, cosAngle);
+        }
+        sum += scene.extraColor[i].rgb * scene.extraColor[i].w *
+               max(dot(N, L), 0.0) * atten;
+    }
+    return sum;
+}
 
 // Quantize 0..1 light into `bands` flat steps with softened edges.
 float ToonStep(float x, float bands, float softness) {
@@ -127,6 +163,11 @@ void main() {
         key = max(dot(N, L), 0.0) * attenuation * spotEffect;
         float lit = ToonStep(key, scene.npr.x, scene.npr.y);
         vec3 shade = mix(scene.nprShadow.rgb, lightCol * max(lightInt, 0.0), lit);
+        // Extra lights get the same banding, added on top of the key light.
+        vec3 extra = ExtraLights(N, vPosWorld);
+        float extraLum = max(max(extra.r, extra.g), extra.b);
+        if (extraLum > 0.0)
+            shade += extra / extraLum * ToonStep(extraLum, scene.npr.x, scene.npr.y);
         vec3 col = baseColor * shade;
 
         vec3 H = normalize(L + V);
@@ -168,7 +209,8 @@ void main() {
              + lightCol * key * lightInt
              + fillColor * fill * 0.25 * attenuation * (type > 0 ? spotEffect : 1.0)
              + backColor * back * 0.15 * attenuation * (type > 0 ? spotEffect : 1.0)
-             + hemi;
+             + hemi
+             + ExtraLights(N, vPosWorld);
 
     // Fresnel rim silhouette accent
     float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.0);

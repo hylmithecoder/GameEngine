@@ -44,7 +44,9 @@ static constexpr int kAnimationBytes = 4 + 2 + 4 + 4 + 2 + kSpringBytes + kPhysi
 // v1.21 bloom after NPR: flags, threshold, softKnee, intensity, radius,
 // tint, iterations. Downgrade tests strip NPR + bloom together.
 static constexpr int kBloomBytes = 4 + 4 * 4 + 12 + 4;
-static constexpr int kNprBytes = 4 + 4 + 4 + 12 + 12 + 4 * 4 + 12 + 4 + kBloomBytes;
+static constexpr int kRenderOverrideBytes = 4; // v1.22, no overrides
+static constexpr int kNprBytes =
+    4 + 4 + 4 + 12 + 12 + 4 * 4 + 12 + 4 + kBloomBytes + kRenderOverrideBytes;
 
 static SceneEntity Entity(const char *name, int parent) {
   SceneEntity e;
@@ -696,12 +698,24 @@ int main() {
 
     auto bytes = ReadAll(file);
     bytes[6] = 20; // v1.20: no bloom block
-    bytes.resize(bytes.size() - kBloomBytes);
+    bytes.resize(bytes.size() - kBloomBytes - kRenderOverrideBytes);
     WriteAll(file, bytes);
     IlmeeeScene legacy;
     legacy.bloom.enabled = true; // must be reset by the loader
     CHECK(LoadScene(file.string(), legacy));
     CHECK(!legacy.bloom.enabled && legacy.bloom.iterations == 6);
+
+    // v1.22: hidden objects and tints round-trip, sparse.
+    {
+      IlmeeeScene r = DefaultScene();
+      r.entities[0].visible = false;
+      r.entities[0].tint = glm::vec3(1.0f, 0.2f, 0.2f);
+      CHECK(SaveScene(file.string(), r));
+      IlmeeeScene back;
+      CHECK(LoadScene(file.string(), back));
+      CHECK(!back.entities[0].visible &&
+            back.entities[0].tint == glm::vec3(1.0f, 0.2f, 0.2f));
+    }
 
     BloomSettings preset;
     CHECK(ApplyBloomPreset(preset, "neon_night") && preset.enabled &&

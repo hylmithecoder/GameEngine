@@ -11,8 +11,20 @@ menjalankannya saat Play. Header SDK:
 | `core_engine/script/ScriptableObject.hpp` | `ScriptableObject`, `ILMEEE_SCRIPTABLE_OBJECT` (ikut ter-include lewat `Component.hpp`) |
 | `core_engine/script/SceneObjects.hpp` | `AudioGameObject`, `VideoPlayerGameObject`, `LightGameObject`, `CameraGameObject`, `UiGameObject`, `UiTextGameObject`, `UiImageGameObject`, `UiButtonGameObject`, `TextGameObject`, `DialogGameObject`, `PhysicsGameObject`, `ColliderGameObject` |
 
-Versi API: `ilmeee::script::kApiVersion = 8`. Script yang di-compile untuk
+Versi API: `ilmeee::script::kApiVersion = 10`. Script yang di-compile untuk
 versi lain ditolak, cukup tekan **Recompile**.
+
+API 10 (14-12-2026): `GameObject::MoveAndSlide(delta)` (gerak NPC/musuh yang
+tidak bisa menembus collider), bentuk collider `Mesh` (pakai polygon model
+asli), dan centang **Collision** satu-klik di Inspector. `SetPosition` pada
+karakter Movement Script kini berlaku sebagai teleport. Lihat
+[Collision bawaan](#collision-bawaan-api-10).
+
+API 9 (13-12-2026): pesan antar-script (`SendMessage`/`Broadcast`/`OnMessage`),
+kursor (`SetCursorMode`), waktu (`SetTimeScale`/`PauseGame`/`QuitGame`),
+`Raycast`/`LineCast`, PlayerPrefs (`Get/SetPref`, `DataPath`),
+`GameObject::SetVisible`/`SetTint`, dan `UiGameObject::SetPosition`. Lihat
+[Fitur game (API 9)](#fitur-game-api-9). Player Android perlu di-rebuild.
 
 API 8 (22-11-2026): `Instantiate`/`Destroy`/`OnDestroy` dan `PrefabRef`
 (lihat [Prefab](#prefab)); `AssetRef<T>::operator->` tidak pernah lagi
@@ -100,8 +112,8 @@ void spherecontroller::Update(float deltaTime) {
 | `Log(msg)` | Console > Output, awalan `[Script]` |
 | `LogWarning(msg)` | Sama, dengan `[WARNING]` |
 | `LogError(msg)` | Dengan `[ERROR]`, dan membuka Console di editor |
-| `IsKeyDown(key)` | Selama tombol ditahan. `"W"`, `"A"`, `"S"`, `"D"`, `"Space"`, `"E"`, `"Enter"`, `"Interact"` |
-| `IsKeyPressed(key)` | Hanya di frame pertama tombol ditekan (menu, dialog, interaksi) |
+| `IsKeyDown(key)` | Selama tombol ditahan. **Semua tombol keyboard** (tidak peka huruf besar/kecil): `"A"`..`"Z"`, `"0"`..`"9"`, `"F1"`..`"F12"`, `"Space"`, `"Enter"`, `"Escape"`/`"Esc"`, `"Tab"`, `"Backspace"`, `"Shift"`/`"LeftShift"`/`"RightShift"`, `"Ctrl"`, `"Alt"`, `"Up"`/`"Down"`/`"Left"`/`"Right"`, `"Keypad0"`.., `"Minus"`, `"Equal"`, dst. Tombol mouse: `"Mouse0"` (kiri), `"Mouse1"` (kanan), `"Mouse2"` (tengah). `"Interact"` = E atau tombol UI Interact; W/A/S/D/Space juga mengikuti joystick layar |
+| `IsKeyPressed(key)` | Hanya di frame pertama tombol ditekan (menu, dialog, interaksi). Menerima `std::string` juga, mis. field Inspector `toggleKey` |
 | `Instantiate(prefab, pos, parent)` | Spawn salinan prefab, kembalikan root-nya (`GameObject`). Lihat [Prefab](#prefab) |
 | `Destroy(obj)` | Hapus object + anak-anaknya di akhir frame (aman dipanggil di `Update`, juga untuk `gameObject` sendiri) |
 
@@ -401,7 +413,8 @@ Berlaku juga untuk semua object bertipe di bawah.
 | `Id()`, `Name()` | Identitas dan nama di Hierarchy |
 | `GetTransform()` / `SetTransform(Transform)` | `position`, `rotation` (euler, derajat), `scale` |
 | `GetPosition()` / `SetPosition(Vec3)` | Posisi saja |
-| `Translate(Vec3)` | Geser relatif dari posisi sekarang |
+| `Translate(Vec3)` | Geser relatif dari posisi sekarang (menembus apa saja) |
+| `MoveAndSlide(Vec3 delta)` | API 10: geser tapi **berhenti di collider solid** dan meluncur di sepanjang dinding; `true` bila tertahan. Untuk NPC/musuh |
 | `Find(name)` | Cari object lain berdasarkan nama |
 | `Is(ObjectKind)` | `Light`, `Camera`, `Audio`, `Video`, `Ui` (elemen Canvas), atau `Dialog`? |
 | `As<T>()` | Pandangan bertipe, misalnya `As<AudioGameObject>()` |
@@ -410,6 +423,183 @@ Transform bersifat **local**, yaitu relatif ke parent. Untuk object di root,
 nilainya sama dengan world.
 
 `Vec3` mendukung `+`, `-`, dan `* float`.
+
+API 9, berlaku untuk semua scene object (bukan elemen Canvas):
+
+| Fungsi | Keterangan |
+|---|---|
+| `IsVisible()` / `SetVisible(bool)` | Sembunyikan mesh; tetap punya collider dan tetap di-update |
+| `GetTint()` / `SetTint(Vec3)` | Pengali warna material, `{1,1,1}` = warna asli, maks. 8 |
+
+## Fitur game (API 9)
+
+Semua fungsi di bawah adalah method `Component` (dipanggil dari dalam script).
+
+**Pesan antar-script** — tidak perlu lagi satu `GameManager` raksasa:
+
+```cpp
+// Enemy.cpp
+void Enemy::Update(float) {
+  if (SeesPlayer()) SendMessage(manager.Get(), "PlayerSpotted", Name());
+}
+// GameManager.cpp
+void GameManager::OnMessage(const std::string &msg, const std::string &arg,
+                            ilmeee::script::GameObject sender) {
+  if (msg == "PlayerSpotted") alarm = true;
+}
+```
+
+| Fungsi | Keterangan |
+|---|---|
+| `SendMessage(target, message, argument = "")` | Memanggil `OnMessage` di semua script object `target` **saat itu juga**; mengembalikan jumlah penerima |
+| `Broadcast(message, argument = "")` | Sama, ke semua object ber-script (event bus) |
+| `virtual OnMessage(message, argument, sender)` | Override untuk menerima |
+
+**Kursor mouse**: `SetCursorMode(CursorMode::Locked)` untuk mouse-look
+first-person (setiap gerakan mouse memutar kamera tanpa klik kanan),
+`CursorMode::Hidden`, atau `CursorMode::Visible` (default, mis. saat membuka
+menu yang perlu diklik). Di editor, **Esc** melepas kursor dan klik tab Game
+mengunci lagi. Kembali ke Visible saat Stop.
+
+**Waktu**: `SetTimeScale(float)` (0..10), `GetTimeScale()`, `PauseGame()` (=
+time scale 0), `ResumeGame()`, `IsGamePaused()`. Saat 0, movement, physics,
+animasi dan timer coroutine berhenti, tetapi `Update(dt)` tetap dipanggil
+dengan `dt = 0`; pakai `UnscaledDeltaTime()` untuk menu/animasi UI.
+`QuitGame()` menutup game hasil build (di editor: menghentikan Play).
+
+**Raycast**: `Raycast(origin, direction, maxDistance, hit)` mengenai mesh
+terlihat terdekat (melewati trigger, lampu/kamera, objek tersembunyi, dan
+object ini sendiri beserta child-nya kecuali `ignoreSelf = false`).
+`LineCast(from, to, hit)` untuk line-of-sight. `RaycastHit` berisi
+`objectId`, `point`, `normal`, `distance`.
+
+```cpp
+ilmeee::script::RaycastHit hit;
+const bool blocked = LineCast(eye, player.Get().GetPosition(), hit) &&
+                     hit.objectId != player.Get().Id();
+```
+
+**PlayerPrefs**: `SetPref(key, value)`, `GetPref(key, fallback)`,
+`HasPref`, `DeletePref`, `SetPrefFloat`/`GetPrefFloat`, `SavePrefs()`.
+Otomatis disimpan saat game berhenti/Stop. `DataPath()` = folder tulis per
+game (folder app-data SDL: Linux `~/.local/share/Ilmeee/<game>/`, macOS
+`~/Library/Application Support/Ilmeee/<game>/`, Windows `%APPDATA%`, Android
+penyimpanan internal app). Editor Play dan game hasil build memakai folder
+yang sama (nama = nama folder project).
+
+## Collision bawaan (API 10)
+
+Setiap object 3D punya centang **Collision** di Inspector (di bawah
+Visible/Tint). Centang = object jadi solid, tanpa perlu memilih komponen:
+
+| Object | Bentuk otomatis |
+|---|---|
+| Model / polygon (glTF, FBX, PMX, mesh lain) | **Mesh**: segitiga model itu sendiri (dinding, rumah, pos ronda, pagar, tanah tidak rata) |
+| Cube, sprite, object dengan Physics Body | **Box** sebesar mesh |
+| Karakter dengan Movement Script | **Capsule** |
+
+Model yang terdiri dari beberapa bagian (child) ikut dicentang semua.
+Garis hijau di Scene view = collider; bentuk/ukuran bisa diubah di bagian
+**Collider**. Collider **Mesh** akurat untuk object yang tidak digerakkan
+physics (Static / Kinematic); jika object itu Dynamic atau Character, ia
+memakai box di sekeliling mesh.
+
+Yang tertahan oleh collider solid: player (Movement Script), Physics Body,
+dan object yang digerakkan script dengan `MoveAndSlide`. `SetPosition` /
+`Translate` tetap menembus (dipakai untuk teleport).
+
+`MoveAndSlide(delta)` memakai collider object itu sendiri, atau capsule
+seukuran mesh bila tidak punya. Gerakan dipecah menjadi langkah kecil
+sehingga musuh yang cepat tidak bisa "loncat" menembus dinding tipis. Bila
+`delta.y == 0` tinggi object dipertahankan (lantai/atap tidak mendorong).
+
+### Contoh: sembunyi di pos ronda
+
+Scene: model `Pos` dengan **Collision** dicentang (dinding jadi solid),
+object `HideSpot` (cube kecil di dalam pos, Visible mati) dan `HideZone`
+(cube di depan pintu dengan Collider **Is Trigger**).
+
+```cpp
+// PosRonda.hpp — dipasang di HideZone
+#pragma once
+#include <core_engine/core/Component.hpp>
+
+class PosRonda : public Component {
+public:
+    GameObjectRef player, hideSpot;
+    bool inZone = false, hiding = false;
+    Vec3 outside;
+
+    void DescribeProperties(ScriptProperties &p) override {
+        p.Field("Player", player);
+        p.Field("Hide Spot", hideSpot);
+    }
+    void OnTriggerEnter(GameObject other) override {
+        if (other.Id() == player.Get().Id()) inZone = true;
+    }
+    void OnTriggerExit(GameObject other) override {
+        if (other.Id() == player.Get().Id()) inZone = false;
+    }
+    void Update(float) override {
+        if (!IsKeyPressed("e")) return;
+        if (!hiding && inZone) {
+            outside = player.Get().GetPosition();
+            player.Get().SetPosition(hideSpot.Get().GetPosition()); // teleport masuk
+            hiding = true;
+        } else if (hiding) {
+            player.Get().SetPosition(outside); // keluar lagi
+            hiding = false;
+        } else {
+            return;
+        }
+        Broadcast("PlayerHiding", hiding ? "1" : "0");
+    }
+};
+```
+
+```cpp
+// Pocong.hpp — mengejar player, tapi tidak bisa menembus dinding pos
+#pragma once
+#include <cmath>
+#include <core_engine/core/Component.hpp>
+
+class Pocong : public Component {
+public:
+    GameObjectRef player;
+    float speed = 2.0f;
+    bool playerHiding = false;
+
+    void DescribeProperties(ScriptProperties &p) override {
+        p.Field("Player", player);
+        p.Field("Speed", speed);
+    }
+    void OnMessage(const std::string &msg, const std::string &arg,
+                   GameObject) override {
+        if (msg == "PlayerHiding") playerHiding = arg == "1";
+    }
+    void Update(float dt) override {
+        const Vec3 me = gameObject.GetPosition();
+        const Vec3 target = player.Get().GetPosition();
+        Vec3 d = target - me;
+        d.y = 0; // gerak datar: tinggi tetap
+        const float dist = std::sqrt(d.x * d.x + d.z * d.z);
+        if (dist > 0.01f)
+            gameObject.MoveAndSlide(d * (speed * dt / dist)); // tertahan dinding
+
+        // Jumpscare hanya bila player tidak sembunyi, dekat, dan terlihat.
+        RaycastHit hit;
+        const Vec3 eye{0, 1.5f, 0};
+        const bool seen = !LineCast(me + eye, target + eye, hit) ||
+                          hit.objectId == player.Get().Id();
+        if (!playerHiding && dist < 1.2f && seen) Broadcast("Jumpscare");
+    }
+};
+```
+
+Saat player sembunyi, Pocong tetap mendekat tetapi tertahan dinding pos
+(meluncur di sepanjang dinding) dan tidak memicu jumpscare. Kalau ingin
+Pocong berhenti/berkeliaran saat player sembunyi, cek `playerHiding` sebelum
+`MoveAndSlide`.
 
 ## Object bertipe
 
@@ -487,7 +677,7 @@ bagian **UI**), atau `gameObject.Find("Text 1").As<UiGameObject>()`.
 | `Get/SetImage(path)` | Gambar elemen Image atau sprite Button, path relatif project |
 | `Get/SetAction(action)` | Action Button |
 | `IsVisible()` / `SetVisible(bool)`, `Show()`, `Hide()` | Elemen tersembunyi tidak digambar dan tidak bisa diklik |
-| `GetPosition()` / `SetPosition(Vec3)` / `Translate(Vec3)` | `x`, `y` dalam pixel referensi dari anchor (`z` diabaikan) |
+| `GetPosition()` / `SetPosition(Vec3)` / `SetPosition(x, y)` / `Translate(Vec3)` | `x`, `y` dalam pixel referensi dari anchor (`z` diabaikan) |
 | `Get/SetSize(Vec3)` | `x` = lebar, `y` = tinggi |
 | `Get/SetFontSize(float)` | 1..512 |
 | `Get/SetColor(Vec3)`, `Get/SetAlpha(float)` | Warna teks / tint Image / knob joystick |
@@ -588,13 +778,13 @@ Object yang punya komponen **Physics Body** (atau karakter dengan **Movement Scr
 
 ### ColliderGameObject
 
-Object yang punya komponen **Collider** (Box, Sphere, Capsule, atau Trigger).
+Object yang punya komponen **Collider** (Box, Sphere, Capsule, Mesh, atau Trigger).
 
 | Fungsi | Keterangan |
 |---|---|
 | `IsEnabled()` / `SetEnabled(bool)` | Aktif/nonaktifkan Collider |
 | `IsTrigger()` / `SetTrigger(bool)` | Sensor overlap (`true`) atau penghalang solid (`false`) |
-| `GetShape()` / `SetShape(ColliderGameObject::Shape)` | `Box`, `Sphere`, `Capsule` |
+| `GetShape()` / `SetShape(ColliderGameObject::Shape)` | `Box`, `Sphere`, `Capsule`, `Mesh` (API 10, polygon model) |
 | `Get/SetCenter(Vec3)` | Offset pusat collider di ruang lokal |
 | `Get/SetSize(Vec3)` | Ukuran penuh Box |
 | `Get/SetRadius(float)` | Jari-jari Sphere / Capsule |
@@ -793,10 +983,14 @@ property yang dikirim yang berubah); `remove_component` melepasnya. Tipe:
                 "camera": 1, "cameraStyle": "third_person"}}
 {"index": 3, "type": "collider",
  "properties": {"shape": "box", "isTrigger": true, "bounciness": 0.5}}
+{"index": 7, "type": "collider", "properties": {"shape": "mesh"}}
 {"index": 3, "type": "script",
  "properties": {"source": "assets/scripts/Door.cpp",
                 "values": {"openAngle": 90, "target": 5}}}
 ```
+
+Cara cepat: `set_object_properties {"index": 7, "collision": true}` = centang
+**Collision** (bentuk otomatis, child ikut).
 
 Field GameObject menerima index scene object, nama elemen UI, atau `null`.
 Untuk `remove_component` tipe `script`, kirim `"script": "Door"` (nama class
@@ -814,7 +1008,27 @@ memasang script C++ tanpa perlu membuka IDE eksternal:
 | `create_script` | `name`; opsional `header`, `source`, `attachTo`, `overwrite` | Membuat `.hpp`/`.cpp` (dari template bawaan atau kode custom), compile sinkron, dan opsional langsung attach ke objek `attachTo` |
 | `edit_script` | `name`; minimal salah satu `header` atau `source` | Memperbarui `.hpp`/`.cpp`, compile ulang sinkron, dan mengembalikan `ok`, `ready`, `diagnostics`, serta `fields` terbaru |
 
+Compile bisa makan puluhan detik (cache dingin). Server MCP menunggu sampai
+240 detik untuk `create_script`/`edit_script`/`add_component`/`build_game`;
+kalau tetap lewat, balasannya **bukan** HTTP 503 lagi melainkan pesan bahwa
+tool masih berjalan (tidak dibatalkan). Cek hasilnya dengan
+`get_compile_status {"name": "Door"}` (`compiling`, `ready`, `diagnostics`).
+
 Semua nama script divalidasi (`[a-zA-Z][a-zA-Z0-9_]*`, bukan keyword/SDK, maks. 256 KiB per file, menolak symlink). Bila compile gagal, `ok: false` dan `diagnostics` berisi output error compiler sehingga agent MCP bisa langsung memperbaiki kode lewat `edit_script`.
+
+### Testing saat Play lewat MCP
+
+- `get_editor_log {"scriptOnly": true}` — output `Log()` script dan error saat
+  Play di editor (`get_game_log` hanya untuk game hasil Build > Run / device).
+- `set_transform` saat Play = teleport debug: movement controller dan physics
+  melupakan kecepatan/tinggi lantai lama sehingga object tidak "ditarik balik".
+  Tidak masuk Undo; posisi kembali saat Stop.
+- `set_object_properties {"index": 5, "visible": false}` berlaku untuk semua
+  object (dulu hanya `text_3d`); `"tint": [1, 0.3, 0.3]` mewarnai material
+  tanpa membuat tekstur palette.
+- `create_object {"kind": "model", "path": "...", "normalize": false}` menjaga
+  ukuran asli model (default: dinormalisasi ke ~1.5 unit). Path relatif selalu
+  relatif ke folder project.
 
 ### World Spectator & Vision lewat MCP
 

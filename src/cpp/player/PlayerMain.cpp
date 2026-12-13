@@ -132,10 +132,12 @@ bool ReadManifest(const fs::path &file, GameManifest &out, std::string &error) {
   return true;
 }
 
-// The folder with game.json: next to the binary, or one up (bin/<Game>).
+// The folder with game.json: next to the binary, one up (bin/<Game>), or
+// in a macOS bundle's Contents/Resources/game (binary in Contents/MacOS).
 fs::path FindGameRoot() {
   fs::path exe = ilmeee::ExecutableDir();
-  for (const fs::path &candidate : {exe, exe.parent_path()}) {
+  for (const fs::path &candidate :
+       {exe, exe.parent_path(), exe.parent_path() / "Resources" / "game"}) {
     std::error_code ec;
     if (fs::exists(candidate / "game.json", ec))
       return candidate;
@@ -235,6 +237,12 @@ protected:
           if (binding.enabled && !native_.Ready(binding.source))
             throw std::runtime_error("Native script module missing: " + binding.source + "; rebuild this game.");
       native_.SetAssetRoot(root_); // AssetRef paths are game-relative
+      // PlayerPrefs / DataPath(): SDL's per-app folder (Android: internal
+      // storage; desktop: the OS app-data dir), shared with editor Play.
+      if (char *pref = SDL_GetPrefPath("Ilmeee", manifest_.name.c_str())) {
+        nativeContext_.dataDir = pref;
+        SDL_free(pref);
+      }
       ilmeee::ScriptSceneBeginPlay(nativeContext_);
       native_.Start(ilmeee::ScriptSceneHost(nativeContext_), ilmeee::ScriptSceneOwners(*renderer_, &gameUi_));
     } catch (const std::exception &e) {
@@ -258,6 +266,8 @@ protected:
   }
 
   void OnEvent(const SDL_Event &event) override {
+    if (event.type == SDL_EVENT_MOUSE_MOTION && appliedCursor_ == 2)
+      lockedLook_ += glm::vec2(event.motion.xrel, event.motion.yrel);
     // Multi-touch: DrawGameUI hands fingers to joysticks/buttons; the rest
     // swipe the camera like right-drag does with a mouse.
     const ImVec2 display = GetIO().DisplaySize;
@@ -389,29 +399,40 @@ protected:
       bool fs = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
       SDL_SetWindowFullscreen(window, !fs);
     }
+    // Script time scale (API 9): 0 pauses the world, scripts keep running.
+    const float gameDt = std::max(0.0f, deltaTime) *
+                         std::max(0.0f, nativeContext_.timeScale);
+    nativeContext_.unscaledDeltaTime = std::max(0.0f, deltaTime);
     // Input gathered while drawing the previous frame (keyboard + sticks).
     if (renderer_ && !paused_ && error_.empty()) {
       const auto movementStart = FrameStats::Clock::now();
-      movement_.Update(*renderer_,
-                       dialog_.FreezesPlayer()
-                           ? ilmeee::FrozenMovementInput(input_)
-                           : input_,
-                       deltaTime);
+      if (gameDt > 0.0f)
+        movement_.Update(*renderer_,
+                         dialog_.FreezesPlayer()
+                             ? ilmeee::FrozenMovementInput(input_)
+                             : input_,
+                         gameDt);
       AddTiming(&FrameStats::movementMs, movementStart);
       const auto physicsStart = FrameStats::Clock::now();
-      physics_.Update(*renderer_, std::max(0.0f, deltaTime), &movement_);
+      if (gameDt > 0.0f)
+        physics_.Update(*renderer_, gameDt, &movement_);
       AddTiming(&FrameStats::physicsMs, physicsStart);
       dialog_.Update(*renderer_, gameUi_, input_, deltaTime);
     }
     if (!paused_ && error_.empty()) {
       const auto scriptsStart = FrameStats::Clock::now();
       ilmeee::ScriptSceneDispatchPhysics(nativeContext_, native_);
-      native_.Update(deltaTime);
+      native_.Update(gameDt);
       ilmeee::ScriptSceneEndFrame(nativeContext_);
       AddTiming(&FrameStats::scriptsMs, scriptsStart);
       const auto animationStart = FrameStats::Clock::now();
-      if (renderer_) renderer_->UpdateAnimations(std::max(0.0f, deltaTime));
+      if (renderer_ && gameDt > 0.0f) renderer_->UpdateAnimations(gameDt);
       AddTiming(&FrameStats::animationMs, animationStart);
+    }
+    ApplyCursor();
+    if (nativeContext_.quitRequested) {
+      ilmeee::ScriptSceneSavePrefs(nativeContext_);
+      isRunning = false; // QuitGame()
     }
     // A game is always playing; sounds and videos start on the first frame.
     const auto mediaStart = FrameStats::Clock::now();
@@ -463,6 +484,9 @@ protected:
         };
         input_ = paused_ ? ilmeee::MovementInput{}
                          : ilmeee::ReadKeyboardMouseInput();
+        if (!paused_ && appliedCursor_ == 2) // locked: every move looks
+          input_.lookDelta = lockedLook_;
+        lockedLook_ = glm::vec2(0.0f);
         if (!paused_) input_.lookDelta += touchLook_;
         touchLook_ = glm::vec2(0.0f);
         // Same flow as the editor's Game tab: sticks mirror the keyboard,
@@ -517,12 +541,32 @@ protected:
 
   void OnCleanup() override {
     native_.Stop();
+    ilmeee::ScriptSceneSavePrefs(nativeContext_);
     if (renderer_)
       media_.Shutdown(*renderer_);
     renderer_.reset();
   }
 
 private:
+  // Script cursor mode (API 9). Desktop only; phones have no cursor.
+  int appliedCursor_ = 0;
+  glm::vec2 lockedLook_{0.0f};
+  void ApplyCursor() {
+    const int want = paused_ ? 0 : nativeContext_.cursorMode;
+    if (want == appliedCursor_)
+      return;
+    if (appliedCursor_ == 2)
+      SDL_SetWindowRelativeMouseMode(window, false);
+    if (appliedCursor_ == 1)
+      SDL_ShowCursor();
+    if (want == 1)
+      SDL_HideCursor();
+    if (want == 2)
+      SDL_SetWindowRelativeMouseMode(window, true);
+    if (want != 2)
+      lockedLook_ = glm::vec2(0.0f);
+    appliedCursor_ = want;
+  }
   bool WriteScreenshot() {
     std::vector<uint8_t> rgba;
     int w = 0, h = 0;

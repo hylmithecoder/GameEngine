@@ -26,6 +26,10 @@ void Builder::Play() {
     snap.gravityY = mesh.gravityY;
     snap.velocity = mesh.velocity;
     snap.collider = mesh.collider;
+    snap.visible = mesh.visible;
+    snap.tint = mesh.tint;
+    snap.lightColor = mesh.lightColor;
+    snap.lightIntensity = mesh.lightIntensity;
     snapshot_.push_back(snap);
   }
 
@@ -75,6 +79,10 @@ void Builder::Stop() {
       mesh.gravityY = snap.gravityY;
       mesh.velocity = snap.velocity;
       mesh.collider = snap.collider;
+      mesh.visible = snap.visible;
+      mesh.tint = snap.tint;
+      mesh.lightColor = snap.lightColor;
+      mesh.lightIntensity = snap.lightIntensity;
     }
   }
   snapshot_.clear();

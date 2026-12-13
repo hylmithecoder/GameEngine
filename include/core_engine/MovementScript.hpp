@@ -1,5 +1,6 @@
 #pragma once
 
+#include <bitset>
 #include <cstdint>
 #include <glm/glm.hpp>
 #include <string>
@@ -28,7 +29,20 @@ struct MovementInput {
   std::unordered_map<std::string, glm::vec2> axes;
   // objectIds of UI elements clicked/tapped this frame, filled by DrawGameUI.
   std::vector<uint64_t> uiPressed;
+  // Every keyboard key and mouse button held this frame, by InputKeySlots()
+  // slot (script IsKeyDown("F"), "LeftShift", "Mouse0", ...).
+  std::bitset<256> keys;
 };
+
+// Slots of a key name for MovementInput::keys, case-insensitive: every
+// keyboard key by its name ("A".."Z", "0".."9", "F1".."F12", "Space",
+// "Escape"/"Esc", "Tab", "Enter"/"Return", "Backspace", "LeftShift",
+// "Shift" (either), "Ctrl", "Alt", "Up"/"UpArrow", "Keypad5", "Minus", ...)
+// plus "Mouse0"/"MouseLeft", "Mouse1"/"MouseRight", "Mouse2"/"MouseMiddle".
+// Empty when the name is unknown. Needs an ImGui context.
+const std::vector<int> &InputKeySlots(const std::string &name);
+// Every known key name, for docs / error messages.
+std::vector<std::string> InputKeyNames();
 
 // How the camera referenced by a movable object follows it.
 enum class CameraStyle : int {
@@ -111,6 +125,9 @@ public:
   void SetGroundSupport(size_t index, bool supported, float localY);
   // Objects were destroyed during Play: follow the renumbered mesh indices.
   void RemapMeshes(const std::vector<int> &remap);
+  // The object was moved from outside (MCP set_transform, debug teleport):
+  // drop its velocity and take the new height as its floor.
+  void Teleport(size_t index, float localY);
 
 private:
   struct State {

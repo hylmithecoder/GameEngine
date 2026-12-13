@@ -225,7 +225,7 @@ constexpr const char *kComponentTypes[] = {
     "movement", "physics", "collider", "audio_source", "video_player",
     "dialog",   "animation", "spring_bones", "script"};
 
-constexpr const char *kColliderShapes[] = {"box", "sphere", "capsule"};
+constexpr const char *kColliderShapes[] = {"box", "sphere", "capsule", "mesh"};
 
 constexpr const char *kCameraStyles[] = {"none", "third_person", "first_person",
                                          "side_scroller", "top_down"};
@@ -792,6 +792,44 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
       return Error("samples must be 0..600");
     return deviceMonitor.ToJson(ImGui::GetTime(), samples);
   }
+  if (name == "get_editor_log") {
+    // Console > Output of the editor: script Log(), compile output and
+    // engine messages, including everything printed during Play in the
+    // editor (get_game_log only sees a game started via Build > Run).
+    size_t lines = 200;
+    if (args.contains("lines") &&
+        (!Index(args, "lines", 2001, lines) || lines == 0))
+      return Error("lines must be 1..2000");
+    std::string contains;
+    bool errorsOnly = false, scriptOnly = false;
+    if (!Optional(args, "contains", contains) ||
+        !Optional(args, "errorsOnly", errorsOnly) ||
+        !Optional(args, "scriptOnly", scriptOnly))
+      return Error("Invalid argument type");
+    std::vector<std::string> snapshot;
+    {
+      std::lock_guard<std::mutex> lock(messagesMutex);
+      snapshot = messages;
+    }
+    json out = json::array();
+    for (auto it = snapshot.rbegin(); it != snapshot.rend() && out.size() < lines;
+         ++it) {
+      const std::string &line = *it;
+      if (!contains.empty() && line.find(contains) == std::string::npos)
+        continue;
+      if (scriptOnly && line.find("[Script") == std::string::npos)
+        continue;
+      if (errorsOnly && line.find("[ERROR]") == std::string::npos &&
+          line.find("error:") == std::string::npos &&
+          line.find("[WARNING]") == std::string::npos)
+        continue;
+      out.push_back(line);
+    }
+    std::reverse(out.begin(), out.end());
+    return {{"playing", !builder.IsStopped()},
+            {"totalBuffered", snapshot.size()},
+            {"lines", std::move(out)}};
+  }
   if (name == "get_game_log") {
     size_t lines = 200;
     if (args.contains("lines") &&
@@ -1269,6 +1307,8 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
                 {"name", sceneRenderer->GetMesh3DName(i)},
                 {"kind", kind},
                 {"parent", sceneRenderer->GetMesh3DParent(i)},
+                {"visible", sceneRenderer->meshes3d[i].visible},
+                {"tint", Array(sceneRenderer->meshes3d[i].tint)},
                 {"position", Array(sceneRenderer->GetMesh3DPosition(i))},
                 {"rotation", Array(sceneRenderer->GetMesh3DRotation(i))},
                 {"scale", Array(sceneRenderer->GetMesh3DScale(i))},
@@ -1411,6 +1451,33 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
               {"isZig", tc.isZig},
               {"bundledZig", tc.bundledZig},
               {"error", tc.error}}}};
+  }
+  if (name == "get_compile_status") {
+    if (projectHandler.projectPath.empty())
+      return Error("No project is open");
+    nativeScripts.Configure(
+        ilmeee::DefaultScriptCompileOptions(projectHandler.projectPath));
+    json scripts = json::array();
+    std::string rawName, className;
+    if (!Optional(args, "name", rawName))
+      return Error("name must be a string");
+    if (!rawName.empty()) {
+      if (const std::string err = NormalizeScriptName(rawName, className);
+          !err.empty())
+        return Error(err);
+      json info = scriptInfoJson("assets/scripts/" + className + ".cpp");
+      info.erase("fields");
+      scripts.push_back(std::move(info));
+    } else {
+      for (const auto &source :
+           ilmeee::DiscoverNativeScripts(projectHandler.projectPath)) {
+        json info = scriptInfoJson(source);
+        info.erase("fields");
+        scripts.push_back(std::move(info));
+      }
+    }
+    return {{"compiling", nativeScripts.IsCompiling()},
+            {"scripts", std::move(scripts)}};
   }
   if (name == "get_script") {
     if (projectHandler.projectPath.empty())
@@ -1573,6 +1640,28 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
     if (!CaptureSpectatorFrame(job, err))
       return Error(err);
     return FinishSpectatorCapture(job);
+  }
+  if (name == "set_transform" && SceneStructureLocked()) {
+    // Play mode: debug teleport. Builder restores transforms on Stop, so no
+    // history entry; the movement controller and physics are told to
+    // forget their momentum so they don't snap the object back.
+    size_t i;
+    if (!Index(args, "index", count, i))
+      return Error("Invalid object index");
+    glm::vec3 position = sceneRenderer->GetMesh3DPosition(i);
+    glm::vec3 rotation = sceneRenderer->GetMesh3DRotation(i);
+    glm::vec3 scale = sceneRenderer->GetMesh3DScale(i);
+    if (!Vec3(args, "position", position) ||
+        !Vec3(args, "rotation", rotation) || !Vec3(args, "scale", scale))
+      return Error("Invalid transform vector");
+    if (scale.x <= 0 || scale.y <= 0 || scale.z <= 0)
+      return Error("Scale values must be positive");
+    sceneRenderer->SetMesh3DTransform(i, position, rotation, scale);
+    movementSystem.Teleport(i, position.y);
+    physicsSystem.SetVelocity(*sceneRenderer, i, glm::vec3(0.0f));
+    json out = object(i);
+    out["teleported"] = true;
+    return out;
   }
   if (SceneStructureLocked())
     return Error("Stop play mode before editing the scene");
@@ -1997,6 +2086,19 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
       if (!ok || sceneRenderer->GetMesh3DCount() <= count)
         return Error("Failed to load model: " + rawPath);
       const size_t createdIdx = sceneRenderer->GetMesh3DCount() - 1;
+      // Models are auto-fitted to ~1.5 units. normalize=false keeps the
+      // file's real size by folding the inverse fit scale into `scale` (the
+      // fit is recomputed on every load, the scale is what gets saved).
+      bool normalize = true;
+      if (!Optional(args, "normalize", normalize))
+        return Error("normalize must be a boolean");
+      float fitScale = 1.0f;
+      {
+        const glm::mat4 &fit = sceneRenderer->meshes3d[createdIdx].autoFit;
+        fitScale = glm::length(glm::vec3(fit[0]));
+      }
+      if (!normalize && std::isfinite(fitScale) && fitScale > 1e-8f)
+        scale /= fitScale;
       sceneRenderer->SetMesh3DTransform(createdIdx, position, rotation, scale);
       if (parent >= 0)
         sceneRenderer->SetMesh3DParent(createdIdx, parent, false);
@@ -2007,7 +2109,10 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
         ensureUniqueName(sceneRenderer->GetMesh3DName(createdIdx));
       selectedUiElement = -1;
       RecordEditorHistory();
-      return object(createdIdx);
+      json out = object(createdIdx);
+      out["normalized"] = normalize;
+      out["autoFitScale"] = fitScale;
+      return out;
     }
 
     int kindIndex = -1;
@@ -2342,10 +2447,33 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
             args, {"index", "name", "parent", "keepWorld", "lightType", "color",
                    "intensity", "range", "spotAngle", "gamma", "projection",
                    "fov", "orthoSize", "near", "far", "text", "textSize",
-                   "textColor", "alignment", "visible"});
+                   "textColor", "alignment", "visible", "tint", "collision"});
         !bad.empty())
       return Error("Unknown argument '" + bad + "'");
     bool changed = false;
+    auto &target = sceneRenderer->meshes3d[i];
+    // visible: text_3d keeps its own flag (as before); every other object
+    // uses the mesh-level one (hidden meshes still collide and update).
+    if (args.contains("visible") && !target.isWorldText) {
+      if (!Optional(args, "visible", target.visible))
+        return Error("visible must be a boolean");
+      changed = true;
+    }
+    if (args.contains("collision")) {
+      bool collide = false;
+      if (!Optional(args, "collision", collide))
+        return Error("collision must be a boolean");
+      if (sceneRenderer->SetCollisionEnabled(i, collide, true) > 0)
+        changed = true;
+    }
+    if (args.contains("tint")) {
+      glm::vec3 tint = target.tint;
+      if (!Vec3(args, "tint", tint) || !std::isfinite(tint.x) ||
+          !std::isfinite(tint.y) || !std::isfinite(tint.z))
+        return Error("tint must be [r, g, b] (1 = unchanged, up to 8)");
+      target.tint = glm::clamp(tint, 0.0f, 8.0f);
+      changed = true;
+    }
     if (args.contains("name")) {
       std::string newName;
       if (!Optional(args, "name", newName) || newName.empty())
@@ -2438,7 +2566,7 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
 
     if (args.contains("text") || args.contains("textSize") ||
         args.contains("textColor") || args.contains("alignment") ||
-        args.contains("visible")) {
+        (args.contains("visible") && target.isWorldText)) {
       if (!sceneRenderer->meshes3d[i].isWorldText)
         return Error("3D text properties require a text_3d object");
       auto &wt = sceneRenderer->meshes3d[i].worldText;
@@ -3091,7 +3219,7 @@ ilmeee::net::json MainWindow::HandleMcpComponentTool(const std::string &name,
       return Error("Invalid collider property type");
     const auto shapeIt = std::find(std::begin(kColliderShapes), std::end(kColliderShapes), shape);
     if (shapeIt == std::end(kColliderShapes))
-      return Error("shape must be box, sphere or capsule");
+      return Error("shape must be box, sphere, capsule or mesh");
     if (glm::any(glm::lessThan(c.size, glm::vec3(0.0f))) || c.radius < 0 || c.height < 0 ||
         c.friction < 0 || c.friction > 1 || c.bounciness < 0 || c.bounciness > 1)
       return Error("size/radius/height must be >= 0, friction and bounciness 0..1");
@@ -3383,7 +3511,14 @@ bool MainWindow::PrepareSpectatorJob(const ilmeee::net::json &args,
     error = "yaw and pitch must be numbers";
     return false;
   }
-  if (job.yaw < -360.0f || job.yaw > 360.0f || job.pitch < -89.0f ||
+  // The editor camera's yaw accumulates past +-360 while orbiting and its
+  // pitch can sit on the clamp edge; only reject values the caller passed.
+  if (!args.contains("yaw"))
+    job.yaw = std::remainder(job.yaw, 360.0f);
+  if (!args.contains("pitch"))
+    job.pitch = std::clamp(job.pitch, -89.0f, 89.0f);
+  if (!std::isfinite(job.yaw) || !std::isfinite(job.pitch) ||
+      job.yaw < -360.0f || job.yaw > 360.0f || job.pitch < -89.0f ||
       job.pitch > 89.0f) {
     error = "yaw must be -360..360 and pitch -89..89";
     return false;

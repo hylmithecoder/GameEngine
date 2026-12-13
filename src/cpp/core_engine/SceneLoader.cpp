@@ -95,6 +95,8 @@ void ApplySceneEntityState(SceneRenderer &renderer, size_t idx,
   mesh.drag = e.rigidBody.drag;
   mesh.gravityY = e.rigidBody.gravityY;
   mesh.collider = e.collider;
+  mesh.visible = e.visible;
+  mesh.tint = e.tint;
   // Loaders already got these; repeated so an in-place update (realtime
   // collab) changes them without recreating the object.
   if (mesh.isLight) {
@@ -253,6 +255,8 @@ SceneEntity CaptureSceneEntity(const SceneRenderer &renderer, size_t i,
   e.rigidBody.drag = mesh.drag;
   e.rigidBody.gravityY = mesh.gravityY;
   e.collider = mesh.collider;
+  e.visible = mesh.visible;
+  e.tint = mesh.tint;
   e.worldText = mesh.worldText;
 
   if (mesh.isWorldText) {

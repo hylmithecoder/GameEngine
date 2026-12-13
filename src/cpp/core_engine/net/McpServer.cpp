@@ -117,7 +117,10 @@ json ToolList() {
          "kind=\"audio_source\" or \"screen\", path optionally assigns the "
          "initial audio/video clip (local, external, or http(s):// stream URL). For "
          "kind=\"sprite\", path is the image file; 100 pixels = 1 unit, and in a 2D "
-         "project z is the layer (higher = in front)."},
+         "project z is the layer (higher = in front). Models are auto-fitted so "
+         "their largest side is ~1.5 units (centered); pass normalize=false to "
+         "keep the file's real size (1 file unit = 1 world unit). Relative paths "
+         "are always resolved against the project folder."},
         {"inputSchema",
          ObjectSchema(
              {{"kind",
@@ -136,6 +139,10 @@ json ToolList() {
               {"position", vec3},
               {"rotation", vec3},
               {"scale", vec3},
+              {"normalize",
+               {{"type", "boolean"},
+                {"description",
+                 "kind=\"model\" only: auto-fit to ~1.5 units (default true)."}}},
               {"parent", {{"type", "integer"}, {"minimum", 0}}}},
              {"kind"})}},
        {{"name", "list_assets"},
@@ -334,10 +341,31 @@ json ToolList() {
                          {"maximum", 600},
                          {"description",
                           "History samples to return (default 20)"}}}})}},
+       {{"name", "get_editor_log"},
+        {"description",
+         "Editor Console > Output, newest last: script Log() calls and "
+         "errors during Play in the editor, compiler output, engine "
+         "messages. Use this while testing with set_play_mode."},
+        {"inputSchema",
+         ObjectSchema({{"lines",
+                        {{"type", "integer"},
+                         {"minimum", 1},
+                         {"maximum", 2000},
+                         {"description", "Lines to return (default 200)"}}},
+                       {"contains",
+                        {{"type", "string"},
+                         {"description", "Only lines containing this text"}}},
+                       {"scriptOnly",
+                        {{"type", "boolean"},
+                         {"description", "Only lines from scripts ([Script] / [Scripts])"}}},
+                       {"errorsOnly",
+                        {{"type", "boolean"},
+                         {"description", "Only [ERROR]/[WARNING]/compiler error lines"}}}})}},
        {{"name", "get_game_log"},
         {"description",
-         "Recent output of the running game (Android: its whole logcat, "
-         "Info and above, plus crash reports), newest last."},
+         "Recent output of a game started with Build > Run or on a device "
+         "(Android: its whole logcat, Info and above, plus crash reports), "
+         "newest last. For Play inside the editor use get_editor_log."},
         {"inputSchema",
          ObjectSchema({{"lines",
                         {{"type", "integer"},
@@ -389,7 +417,7 @@ json ToolList() {
   add("add_component", "Attach a component to a scene object in the stopped editor, or update it if already attached (only given properties change); records Undo, save_scene persists. properties per type: "
       "movement {movable, script (movement script name, default \"WASD XZ\"), speed, camera (camera object index, -1 = Game view), cameraStyle (none|third_person|first_person|side_scroller|top_down), distance, height, moveJoystick, lookJoystick (UI joystick names)}; "
       "physics {useGravity, isKinematic, mass, drag, gravityY} (auto-adds a fitted collider if none); "
-      "collider {shape (box|sphere|capsule), center [x,y,z], size [x,y,z] (box), radius, height (capsule), isTrigger, friction 0..1, bounciness 0..1, fit (true = size to the mesh; new colliders fit by default)} - collider alone = static, + physics = dynamic/kinematic, + movement = character; "
+      "collider {shape (box|sphere|capsule|mesh; mesh = the model's own polygons, exact for static/kinematic objects), center [x,y,z], size [x,y,z] (box), radius, height (capsule), isTrigger, friction 0..1, bounciness 0..1, fit (true = size to the mesh; new colliders fit by default)} - collider alone = static, + physics = dynamic/kinematic, + movement = character; "
       "audio_source {clip (project-relative, external path, or http(s):// stream URL), volume, loop, playOnStart, spatial, minDistance, maxDistance}; "
       "video_player {clip (project-relative, external path, or http(s):// stream URL; internet URLs are streamed directly and not transcoded on Android), loop, playOnStart, volume, unlit, surface}; "
       "script {source (.cpp path or class name, required; create/edit with create_script/edit_script), enabled, values {field: value}; GameObject fields take an object index, a UI element name or null}; "
@@ -403,6 +431,8 @@ json ToolList() {
                            {"description", "C++ script class name (e.g. \"Door\") or project-relative path under assets/scripts/"}};
   add("list_scripts", "List C++ native scripts in assets/scripts/ with compile status (ready), compiler diagnostics, exposed Inspector fields (name, type, default value) and which scene objects attach each script.",
       ObjectSchema());
+  add("get_compile_status", "Compile result of one C++ script (or all when name is omitted): ready, diagnostics, whether a compile is still running. Use after create_script/edit_script answered 'still running'.",
+      ObjectSchema({{"name", scriptName}}));
   add("get_script", "Read the .hpp and .cpp source of a project C++ script in assets/scripts/, plus its compile status, diagnostics and exposed Inspector fields.",
       ObjectSchema({{"name", scriptName}}, {"name"}));
   add("get_scripting_api", "Dynamically inspect the engine's C++ Scripting SDK API directly from the live SDK headers (never hardcoded). Returns API version, discovered headers, classes/structs with public methods and fields, enums, macros, short-name aliases, Inspector field types, and registered movement scripts. Use summaryOnly=true for a compact index, symbol/header/query to filter, or includeSource=true for raw .hpp code. Also exposed as MCP resources under ilmeee://scripting-api/.",
@@ -472,7 +502,7 @@ json ToolList() {
                    {"path"}));
   add("delete_object", "Delete a 3D scene object and its child hierarchy in the stopped editor; records Undo. Refuses to delete the last camera in the scene.",
       ObjectSchema({{"index", index}}, {"index"}));
-  add("set_object_properties", "Rename or reparent a 3D scene object, or edit type-specific properties for Light (lightType, color, intensity, range, spotAngle, gamma), Camera (projection, fov, orthoSize, near, far), and 3D Text (text, textSize, textColor, alignment, visible) in the stopped editor; records Undo.",
+  add("set_object_properties", "Rename or reparent a 3D scene object, or edit type-specific properties for Light (lightType, color, intensity, range, spotAngle, gamma), Camera (projection, fov, orthoSize, near, far), and 3D Text (text, textSize, textColor, alignment). Any object: visible (hide/show the mesh; it still collides) and tint ([r,g,b] material colour multiplier, 1 = unchanged). Stopped editor; records Undo.",
       ObjectSchema({{"index", index},
                     {"name", {{"type", "string"}, {"minLength", 1}}},
                     {"parent", {{"type", "integer"}, {"minimum", -1}, {"description", "New parent object index, or -1 to unparent to root"}}},
@@ -492,7 +522,9 @@ json ToolList() {
                     {"textSize", {{"type", "number"}, {"minimum", 0.05}, {"maximum", 50}}},
                     {"textColor", {{"type", "array"}, {"items", {{"type", "number"}}}, {"minItems", 3}, {"maxItems", 4}}},
                     {"alignment", {{"type", "string"}, {"enum", {"left", "center", "right"}}}},
-                    {"visible", {{"type", "boolean"}}}}, {"index"}));
+                    {"visible", {{"type", "boolean"}, {"description", "Show/hide the object (any kind)"}}},
+                    {"tint", {{"type", "array"}, {"items", {{"type", "number"}, {"minimum", 0}, {"maximum", 8}}}, {"minItems", 3}, {"maxItems", 3}, {"description", "Material colour multiplier, [1,1,1] = unchanged"}}},
+                    {"collision", {{"type", "boolean"}, {"description", "One-click solid collision for this object and its child parts (player, NPCs using MoveAndSlide and physics bodies stop at it). Shape is automatic: Mesh (own polygons) for models, Box for cubes/physics bodies, Capsule for Movement Script characters. Fine-tune with add_component type collider."}}}}, {"index"}));
   add("get_scene_environment", "Get the scene background color, directional sun light (direction, color, intensity, visible), 3D grid visibility, and Toon/NPR cel-shading settings.",
       ObjectSchema());
   add("set_scene_environment", "Configure the scene background color, directional sun light, 3D grid visibility, Toon/NPR cel-shading preset or parameters, and Bloom (glow around bright pixels; Game view/built game, plus Scene view when bloom.sceneView) in the stopped editor; records Undo. Call save_scene to keep it.",
@@ -855,14 +887,37 @@ bool McpServer::Start(int port, std::string token, std::string &error,
             return Response(503);
           queue_.push_back(pending);
         }
-        const int waitSec = (name == "download_asset") ? 120
-                          : (name == "spectate_world" || name == "preview_animation") ? 60
-                          : 8;
+        // Script tools compile on the editor thread (clang, tens of seconds on
+        // a cold cache): wait for the real result instead of a fake 503.
+        const bool compiles = name == "create_script" ||
+                              name == "edit_script" ||
+                              name == "add_component" ||
+                              name == "build_game";
+        const int waitSec =
+            compiles ? 240
+            : (name == "download_asset") ? 120
+            : (name == "spectate_world" || name == "preview_animation" ||
+               name == "set_ui_element" || name == "create_ui_element" ||
+               name == "create_object" || name == "set_surface_texture")
+                ? 60
+                : 20;
         if (future.wait_for(std::chrono::seconds(waitSec)) !=
             std::future_status::ready) {
-          pending->cancelled = true;
-          return Response(
-              503, RpcError(id, -32000, "Editor did not respond").dump());
+          // Do NOT cancel: the editor may already be running it. Answer with
+          // a tool result (HTTP 200) so clients don't read it as a transport
+          // failure and retry a call that will still succeed.
+          const std::string msg =
+              "'" + name + "' is still running in the editor after " +
+              std::to_string(waitSec) +
+              "s; it was not cancelled. " +
+              (compiles ? "Poll get_compile_status (or list_scripts) for the "
+                          "compile result."
+                        : "Check the scene state before retrying.");
+          json pendingResult = {
+              {"content", json::array({{{"type", "text"}, {"text", msg}}})},
+              {"isError", true}};
+          return Response(200,
+                          RpcResult(id, std::move(pendingResult), modern).dump());
         }
         json value = future.get();
         const bool failed = value.contains("error");

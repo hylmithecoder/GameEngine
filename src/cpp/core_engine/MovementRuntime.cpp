@@ -1,9 +1,12 @@
 #include "../../../include/core_engine/MovementScript.hpp"
 #include "../../../include/core_engine/MeshRemap.hpp"
 #include "../../../include/core_engine/SceneRenderer.hpp"
+#include <SDL3/SDL.h>
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <imgui.h>
+#include <map>
 
 namespace ilmeee {
 namespace {
@@ -87,9 +90,83 @@ glm::vec2 AxisOr(const MovementInput &input, const std::string &id,
 }
 } // namespace
 
+namespace {
+// Mouse buttons live after the ImGui named keys.
+constexpr int kKeyCount = ImGuiKey_NamedKey_COUNT;
+constexpr int kMouseSlot = kKeyCount; // +0 left, +1 right, +2 middle
+static_assert(kKeyCount + 3 <= 256, "MovementInput::keys too small");
+
+std::string Lower(std::string s) {
+  for (char &c : s)
+    c = (char)std::tolower((unsigned char)c);
+  return s;
+}
+const std::map<std::string, std::vector<int>> &KeyTable() {
+  static std::map<std::string, std::vector<int>> table;
+  if (!table.empty() || !ImGui::GetCurrentContext())
+    return table;
+  const auto slot = [](ImGuiKey k) { return (int)k - (int)ImGuiKey_NamedKey_BEGIN; };
+  for (int k = ImGuiKey_NamedKey_BEGIN; k < ImGuiKey_NamedKey_END; ++k) {
+    const ImGuiKey key = (ImGuiKey)k;
+    if (key >= ImGuiKey_GamepadStart) // keyboard only; mouse via SDL below
+      continue;
+    const char *name = ImGui::GetKeyName(key);
+    if (name && *name && std::string(name) != "<unknown>")
+      table[Lower(name)].push_back(slot(key));
+  }
+  const auto alias = [&](const char *name, std::initializer_list<ImGuiKey> keys) {
+    auto &v = table[name];
+    for (ImGuiKey k : keys) v.push_back(slot(k));
+  };
+  alias("esc", {ImGuiKey_Escape});
+  alias("return", {ImGuiKey_Enter, ImGuiKey_KeypadEnter});
+  alias("up", {ImGuiKey_UpArrow});
+  alias("down", {ImGuiKey_DownArrow});
+  alias("left", {ImGuiKey_LeftArrow});
+  alias("right", {ImGuiKey_RightArrow});
+  alias("shift", {ImGuiKey_LeftShift, ImGuiKey_RightShift});
+  alias("ctrl", {ImGuiKey_LeftCtrl, ImGuiKey_RightCtrl});
+  alias("control", {ImGuiKey_LeftCtrl, ImGuiKey_RightCtrl});
+  alias("alt", {ImGuiKey_LeftAlt, ImGuiKey_RightAlt});
+  alias("super", {ImGuiKey_LeftSuper, ImGuiKey_RightSuper});
+  alias("cmd", {ImGuiKey_LeftSuper, ImGuiKey_RightSuper});
+  alias("del", {ImGuiKey_Delete});
+  alias("pgup", {ImGuiKey_PageUp});
+  alias("pgdn", {ImGuiKey_PageDown});
+  // "Enter" also means the keypad one, like the legacy Submit key.
+  table["enter"].push_back(slot(ImGuiKey_KeypadEnter));
+  table["mouse0"] = table["mouseleft"] = table["lmb"] = {kMouseSlot};
+  table["mouse1"] = table["mouseright"] = table["rmb"] = {kMouseSlot + 1};
+  table["mouse2"] = table["mousemiddle"] = table["mmb"] = {kMouseSlot + 2};
+  return table;
+}
+} // namespace
+
+const std::vector<int> &InputKeySlots(const std::string &name) {
+  static const std::vector<int> none;
+  const auto &table = KeyTable();
+  const auto it = table.find(Lower(name));
+  return it == table.end() ? none : it->second;
+}
+
+std::vector<std::string> InputKeyNames() {
+  std::vector<std::string> out;
+  for (const auto &[name, slots] : KeyTable())
+    out.push_back(name);
+  return out;
+}
+
 MovementInput ReadKeyboardMouseInput() {
   using namespace ImGui;
   MovementInput input;
+  for (int k = ImGuiKey_NamedKey_BEGIN; k < ImGuiKey_NamedKey_END; ++k)
+    if (k < ImGuiKey_GamepadStart && IsKeyDown((ImGuiKey)k))
+      input.keys.set((size_t)(k - ImGuiKey_NamedKey_BEGIN));
+  // SDL, not ImGui: ImGui ignores the mouse while the cursor is locked.
+  const SDL_MouseButtonFlags buttons = SDL_GetMouseState(nullptr, nullptr);
+  if (buttons & SDL_BUTTON_LMASK) input.keys.set(kMouseSlot);
+  if (buttons & SDL_BUTTON_RMASK) input.keys.set(kMouseSlot + 1);
+  if (buttons & SDL_BUTTON_MMASK) input.keys.set(kMouseSlot + 2);
   input.forward = IsKeyDown(ImGuiKey_W);
   input.backward = IsKeyDown(ImGuiKey_S);
   input.left = IsKeyDown(ImGuiKey_A);
@@ -125,6 +202,15 @@ void EchoKeyboardOnJoysticks(const SceneRenderer &renderer,
 
 void MovementSystem::RemapMeshes(const std::vector<int> &remap) {
   RemapMeshKeys(states_, remap);
+}
+
+void MovementSystem::Teleport(size_t index, float localY) {
+  const auto it = states_.find(index);
+  if (it == states_.end() || !std::isfinite(localY))
+    return; // not initialized yet: the first Step reads the new position
+  it->second.velocity = glm::vec3(0.0f);
+  it->second.groundY = localY;
+  it->second.supported = false;
 }
 
 void MovementSystem::Reset() {

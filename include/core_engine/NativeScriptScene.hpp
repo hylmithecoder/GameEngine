@@ -3,6 +3,7 @@
 #include "MovementScript.hpp"
 #include "NativeScripts.hpp"
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <unordered_map>
 #include <unordered_set>
@@ -21,6 +22,7 @@ struct NativeScriptSceneContext {
   DialogSystem *dialog = nullptr;  // DialogGameObject commands
   PhysicsSystem *physics = nullptr; // PhysicsGameObject + trigger/collision events
   uint32_t previousKeys = 0;       // for IsKeyPressed; see ScriptSceneEndFrame
+  std::bitset<256> previousKeySet; // same, for every keyboard key / mouse button
 
   // --- Instantiate / Destroy (API 8) ---
   NativeScripts *scripts = nullptr;    // runs the scripts of spawned copies
@@ -40,6 +42,20 @@ struct NativeScriptSceneContext {
   std::vector<uint64_t> playOrder;               // objectIds at Play start
   IlmeeeScene playSnapshot;                      // recordForRestore only
   size_t spawnedCount = 0;                       // Instantiate calls that worked
+
+  // --- API 9 (reset by ScriptSceneBeginPlay unless noted) ---
+  // Hosts multiply the frame's dt by timeScale for movement, physics,
+  // animation and scripts, and store the raw dt in unscaledDeltaTime.
+  float timeScale = 1.0f;
+  float unscaledDeltaTime = 0.0f;
+  int cursorMode = 0;          // script::CursorMode; hosts apply it each frame
+  bool quitRequested = false;  // hosts stop Play / close the game
+  std::string messageText, messageArgument; // the message being delivered
+  // Writable per-game folder (set by the host before Play; kept).
+  std::filesystem::path dataDir;
+  std::string dataDirText;
+  std::map<std::string, std::string> prefs; // loaded lazily from dataDir
+  bool prefsLoaded = false, prefsDirty = false;
 };
 script::HostApi ScriptSceneHost(NativeScriptSceneContext &context);
 // Call when Play starts, before NativeScripts::Start: clears the runtime
@@ -58,5 +74,8 @@ void ScriptSceneFlushDestroyed(NativeScriptSceneContext &context);
 // spawned during Play, brings back destroyed scene objects, and restores
 // the original object order. Returns true if the scene structure changed.
 bool ScriptSceneRestore(NativeScriptSceneContext &context);
+// Writes changed PlayerPrefs to dataDir/prefs.txt (hosts call it on Stop /
+// exit; scripts via SavePrefs). True when nothing needed saving or it worked.
+bool ScriptSceneSavePrefs(NativeScriptSceneContext &context);
 std::vector<ScriptOwner> ScriptSceneOwners(SceneRenderer &renderer, GameUI *ui = nullptr);
 } // namespace ilmeee

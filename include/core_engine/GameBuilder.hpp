@@ -13,10 +13,15 @@ namespace ilmeee {
 
 // Desktop targets build with the IlmeeePlayer of the OS the editor runs on
 // (a Linux editor cannot make a Windows game and vice versa).
-enum class BuildTarget { Linux, Android, Windows };
+enum class BuildTarget { Linux, Android, Windows, MacOS };
 
 #ifdef _WIN32
 inline constexpr BuildTarget kDesktopTarget = BuildTarget::Windows;
+#elif defined(__APPLE__)
+// <Game>.app: player in Contents/MacOS, the editor bundle's dylibs (SDL3,
+// FFmpeg, Vulkan loader, MoltenVK) in Contents/Frameworks, the MoltenVK ICD
+// in Contents/Resources/vulkan/icd.d and the game in Contents/Resources/game.
+inline constexpr BuildTarget kDesktopTarget = BuildTarget::MacOS;
 #else
 inline constexpr BuildTarget kDesktopTarget = BuildTarget::Linux;
 #endif
@@ -25,6 +30,7 @@ inline const char *BuildTargetName(BuildTarget t) {
   switch (t) {
   case BuildTarget::Android: return "Android";
   case BuildTarget::Windows: return "Windows";
+  case BuildTarget::MacOS: return "macOS";
   default: return "Linux";
   }
 }
@@ -33,6 +39,7 @@ inline const char *BuildTargetFolder(BuildTarget t) {
   switch (t) {
   case BuildTarget::Android: return "android";
   case BuildTarget::Windows: return "windows";
+  case BuildTarget::MacOS: return "macos";
   default: return "linux";
   }
 }

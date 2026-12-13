@@ -285,6 +285,86 @@ int main() {
     CHECK(!lines.empty() && lines.size() % 2 == 0);
   }
 
+  // 13. Mesh collider: a floor quad (y = 0) plus a thin wall quad at x = 2,
+  //     like a guard post's floor and wall in one model.
+  {
+    const std::vector<glm::vec3> pos = {
+        {-10, 0, -10}, {10, 0, -10}, {10, 0, 10}, {-10, 0, 10}, // floor
+        {2, 0, -5},    {2, 0, 5},    {2, 3, 5},   {2, 3, -5}};  // wall
+    const std::vector<uint32_t> idx = {0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7};
+    TriangleMeshCollider tris;
+    tris.Build(pos, idx, glm::mat4(1.0f));
+    CHECK(tris.TriangleCount() == 4);
+    CHECK(Near(tris.Min().x, -10) && Near(tris.Max().y, 3));
+    const PhysicsShape mesh = MakeMeshShape(tris);
+    CHECK(mesh.shape == ColliderShape::Mesh && mesh.mesh == &tris);
+
+    Contact c;
+    // Sphere sunk 0.1 into the floor: pushed up.
+    CHECK(Collide(mesh, Sphere({0, 0.4f, 0}, 0.5f), c));
+    CHECK(Near(c.normal.y, 1) && Near(c.depth, 0.1f));
+    // Reversed order flips the normal.
+    CHECK(Collide(Sphere({0, 0.4f, 0}, 0.5f), mesh, c) && Near(c.normal.y, -1));
+    // Capsule standing on the floor and pressing into the wall from -x.
+    const PhysicsShape walker = Capsule({1.7f, 1.0f, 0}, 0.4f, 0.5f);
+    CHECK(Collide(mesh, walker, c));
+    // Only sideways contacts (what MoveAndSlide uses on level moves).
+    CHECK(CollideMesh(mesh, walker, c, 0.0f, [](const Contact &k) {
+      return std::fabs(k.normal.y) < 0.7f;
+    }));
+    CHECK(Near(c.normal.x, -1) && Near(c.depth, 0.1f));
+    // Box against the wall from the other side: pushed to +x.
+    CHECK(Collide(mesh, Box({2.4f, 1.5f, 0}, {0.5f, 0.5f, 0.5f}), c));
+    CHECK(Near(c.normal.x, 1) && Near(c.depth, 0.1f));
+    // Far away: nothing.
+    CHECK(!Collide(mesh, Sphere({0, 5, 0}, 0.5f), c));
+    // Two meshes never collide with each other.
+    CHECK(!Collide(mesh, mesh, c));
+
+    // A dynamic box falls onto the mesh floor and rests there.
+    PhysicsWorld world;
+    world.bodies = {Body(1, BodyType::Static, mesh),
+                    Body(2, BodyType::Dynamic, Box({-3, 2, 0}, {0.5f, 0.5f, 0.5f}))};
+    Run(world, 2.0f);
+    CHECK(Near(world.bodies[1].shape.center.y, 0.5f, 0.03f));
+    CHECK(world.bodies[1].grounded);
+
+    // A character walking into the wall stops in front of it.
+    PhysicsWorld walk;
+    walk.bodies = {Body(1, BodyType::Static, mesh),
+                   Body(2, BodyType::Character, Capsule({0, 0.9f, 0}, 0.4f, 0.5f))};
+    for (int i = 0; i < 120; ++i) {
+      walk.bodies[1].shape.center.x += 0.05f; // 3 m/s
+      walk.Step(1.0f / 60.0f);
+    }
+    CHECK(walk.bodies[1].shape.center.x < 2.0f - 0.35f);
+    CHECK(walk.bodies[1].shape.center.x > 1.0f);
+
+    // Wireframe: three edges per triangle.
+    std::vector<glm::vec3> lines;
+    AppendShapeWireframe(mesh, lines);
+    CHECK(lines.size() == 4 * 6);
+
+    // Transformed build (scaled x2, moved up 1).
+    TriangleMeshCollider moved;
+    moved.Build(pos, idx,
+                glm::scale(glm::translate(glm::mat4(1.0f), {0, 1, 0}), glm::vec3(2.0f)));
+    CHECK(Near(moved.Max().y, 7) && Near(moved.Min().x, -20));
+    // Degenerate triangles and bad indices are dropped.
+    TriangleMeshCollider bad;
+    bad.Build(pos, {0, 0, 1, 0, 1, 99}, glm::mat4(1.0f));
+    CHECK(bad.Empty());
+
+    // Mesh shape keeps the fitted box (used without geometry) and clamps.
+    ColliderComponent cc;
+    cc.shape = ColliderShape::Mesh;
+    FitColliderToBounds(cc, {-1, 0, -2}, {1, 4, 2});
+    CHECK(Near(cc.size.x, 2) && Near(cc.size.y, 4) && Near(cc.center.y, 2));
+    CHECK(MakeWorldShape(cc, glm::mat4(1.0f)).shape == ColliderShape::Box);
+    cc.Clamp();
+    CHECK(cc.shape == ColliderShape::Mesh);
+  }
+
   std::printf("TestPhysics: %d/%d checks passed\n", g_checks - g_failures,
               g_checks);
   return g_failures == 0 ? 0 : 1;

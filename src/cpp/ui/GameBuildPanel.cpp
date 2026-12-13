@@ -56,6 +56,7 @@ fs::path DefaultLauncher(const std::string &project,
   return DefaultBuildDir(project, target) /
          (target == ilmeee::BuildTarget::Android   ? safe + ".apk"
           : target == ilmeee::BuildTarget::Windows ? safe + ".exe"
+          : target == ilmeee::BuildTarget::MacOS   ? safe + ".app"
                                                    : safe);
 }
 
@@ -251,6 +252,8 @@ void MainWindow::LaunchBuiltGame() {
   const bool android = lastGameTarget == ilmeee::BuildTarget::Android;
 #ifdef _WIN32
   deviceMonitor.Reset(android ? "Android" : "Windows");
+#elif defined(__APPLE__)
+  deviceMonitor.Reset(android ? "Android" : "macOS");
 #else
   deviceMonitor.Reset(android ? "Android" : "Linux");
 #endif
@@ -262,6 +265,11 @@ void MainWindow::LaunchBuiltGame() {
     o.args = {"-c", kAndroidRunScript, "ilmeee-android-run",
               lastGameLauncher.string(), lastGameApplicationId,
               ilmeee::kAndroidActivity};
+  } else if (lastGameLauncher.extension() == ".app") {
+    // Run the bundle's binary directly so its output reaches the log.
+    o.program = (lastGameLauncher / "Contents" / "MacOS" /
+                 lastGameLauncher.stem())
+                    .string();
   } else {
     o.program = lastGameLauncher.string();
   }
@@ -439,8 +447,9 @@ void MainWindow::RenderBuildTab() {
     gameBuildTarget = target == 1 ? ilmeee::BuildTarget::Android
                                   : ilmeee::kDesktopTarget;
   EndDisabled();
-  if (gameBuildTarget == ilmeee::BuildTarget::Windows) {
-    // Windows builds are always self-contained (DLLs copied next to the exe).
+  if (gameBuildTarget == ilmeee::BuildTarget::Windows ||
+      gameBuildTarget == ilmeee::BuildTarget::MacOS) {
+    // Always self-contained (DLLs next to the exe / dylibs in the .app).
   } else if (gameBuildTarget == ilmeee::BuildTarget::Linux) {
     SameLine();
     Checkbox("Portable", &gameBuildPortable);
