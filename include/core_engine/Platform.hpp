@@ -19,4 +19,6 @@
 #undef far
 #undef DELETE
 #undef CreateWindow
+#undef DispatchMessage
+#undef SendMessage
 #endif

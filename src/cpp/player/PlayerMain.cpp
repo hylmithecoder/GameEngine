@@ -671,7 +671,7 @@ int main(int argc, char *argv[]) {
   // directory, and the build puts them under <game>/assets/.
   fs::current_path(root, ec);
   if (ec) {
-    std::fprintf(stderr, "Cannot enter %s: %s\n", root.c_str(),
+    std::fprintf(stderr, "Cannot enter %s: %s\n", root.string().c_str(),
                  ec.message().c_str());
     return 2;
   }
