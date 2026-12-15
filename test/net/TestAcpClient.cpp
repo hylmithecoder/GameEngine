@@ -349,6 +349,13 @@ int main() {
     const auto codex = ResolveAcpProviderLaunch(AcpProvider::Codex);
     assert(!codex.argv.empty());
 
+    const auto opencode = ResolveAcpProviderLaunch(AcpProvider::OpenCode);
+    assert(opencode.argv.size() >= 2);
+    assert(opencode.argv.back() == "acp");
+    assert(std::string(AcpProviderId(AcpProvider::OpenCode)) == "opencode");
+    assert(std::string(AcpProviderDisplayName(AcpProvider::OpenCode)) == "OpenCode");
+    assert(AcpProviderFromId("opencode") == AcpProvider::OpenCode);
+
     AcpProviderConfig custom;
     custom.customCommand = "/opt/custom-agent --acp \"with space\"";
     custom.extraEnv = {{"MY_KEY", "123"}};

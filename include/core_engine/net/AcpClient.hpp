@@ -23,9 +23,10 @@ enum class AcpProvider {
   ClaudeCode = 0,
   Antigravity = 1,
   Codex = 2,
+  OpenCode = 3,
 };
 
-constexpr int kAcpProviderCount = 3;
+constexpr int kAcpProviderCount = 4;
 
 const char *AcpProviderId(AcpProvider provider);
 const char *AcpProviderDisplayName(AcpProvider provider);
@@ -46,8 +47,8 @@ struct AcpLaunchSpec {
   std::string description;
 };
 
-// Resolve argv + env for one of the 3 supported providers (Claude Code,
-// Antigravity, Codex), respecting any user override in `config`.
+// Resolve argv + env for one of the 4 supported providers (Claude Code,
+// Antigravity, Codex, OpenCode), respecting any user override in `config`.
 AcpLaunchSpec ResolveAcpProviderLaunch(AcpProvider provider,
                                        const AcpProviderConfig &config = {});
 

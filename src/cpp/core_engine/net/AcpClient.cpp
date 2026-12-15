@@ -213,6 +213,8 @@ const char *AcpProviderId(AcpProvider provider) {
     return "antigravity";
   case AcpProvider::Codex:
     return "codex";
+  case AcpProvider::OpenCode:
+    return "opencode";
   }
   return "claude-code";
 }
@@ -225,6 +227,8 @@ const char *AcpProviderDisplayName(AcpProvider provider) {
     return "Antigravity";
   case AcpProvider::Codex:
     return "Codex";
+  case AcpProvider::OpenCode:
+    return "OpenCode";
   }
   return "Claude Code";
 }
@@ -236,6 +240,8 @@ std::optional<AcpProvider> AcpProviderFromId(const std::string &id) {
     return AcpProvider::Antigravity;
   if (id == "codex")
     return AcpProvider::Codex;
+  if (id == "opencode")
+    return AcpProvider::OpenCode;
   return std::nullopt;
 }
 
@@ -332,6 +338,15 @@ AcpLaunchSpec ResolveAcpProviderLaunch(AcpProvider provider,
     } else {
       spec.argv = {"npx", "-y", "@agentclientprotocol/codex-acp"};
       spec.description = "npx -y @agentclientprotocol/codex-acp";
+    }
+    break;
+  case AcpProvider::OpenCode:
+    if (BinaryExistsOnPath("opencode")) {
+      spec.argv = {"opencode", "acp"};
+      spec.description = "opencode acp (PATH)";
+    } else {
+      spec.argv = {"npx", "-y", "opencode-ai", "acp"};
+      spec.description = "npx -y opencode-ai acp";
     }
     break;
   }

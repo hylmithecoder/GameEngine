@@ -1,7 +1,7 @@
 // Dockable AI Agent (ACP) panel: Windows > AI Agent (ACP).
 //
 // Connects IlmeeeEditor as an ACP v1 client (via vendored dunkbing/acpp) to
-// Claude Code, Antigravity, or Codex, automatically attaching the engine's
+// Claude Code, Antigravity, Codex, or OpenCode, automatically attaching the engine's
 // local loopback MCP server so the agent can inspect and edit the live scene,
 // scripts, animations, UI, physics, and viewport vision directly.
 #include "../../../include/core_engine/UserDataDir.hpp"
@@ -1407,6 +1407,7 @@ void MainWindow::RenderAcpWindow() {
       ilmeee::net::AcpProviderDisplayName(
           ilmeee::net::AcpProvider::Antigravity),
       ilmeee::net::AcpProviderDisplayName(ilmeee::net::AcpProvider::Codex),
+      ilmeee::net::AcpProviderDisplayName(ilmeee::net::AcpProvider::OpenCode),
   };
 
   SetNextItemWidth(124.0f);
@@ -1914,7 +1915,7 @@ void MainWindow::RenderAcpWindow() {
   if (displayMessages.empty()) {
     TextColored(
         kColMuted,
-        "Pilih provider (Claude Code / Antigravity / Codex) lalu klik "
+        "Pilih provider (Claude Code / Antigravity / Codex / OpenCode) lalu klik "
         "Connect.\n56 Ilmeee Engine MCP tools, live context (compile/log/"
         "components), dan file sandbox project aktif otomatis terhubung.");
   }
