@@ -1,0 +1,4 @@
+Upstream: https://github.com/dunkbing/acpp
+Commit: 57309a07d24e3376b6d589c8372d02060b1278e7
+Date: 2026-12-02 16:10:28 +0700
+License: MIT

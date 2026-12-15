@@ -3,6 +3,7 @@
 #include <cctype>
 #include <chrono>
 #include <exception>
+#include <ixwebsocket/IXGetFreePort.h>
 #include <ixwebsocket/IXHttpServer.h>
 #include <ixwebsocket/IXNetSystem.h>
 #ifdef _WIN32
@@ -643,6 +644,36 @@ json ToolList() {
            {"gifPath", {{"type", "string"}, {"minLength", 1}, {"description", "Optional project-relative .gif output path (defaults under .ilmeee/previews/)"}}},
            {"visionFormat", {{"type", "string"}, {"enum", {"sheet", "gif", "both"}},
                              {"description", "MCP image attachment: \"sheet\" (default timestamped contact-sheet PNG, compatible with all vision clients; GIF still written to gifPath), \"gif\", or \"both\""}}}}));
+  add("get_selection",
+      "Get the currently selected 3D scene object (index, name, type, transform) and/or Game UI Canvas element in the editor viewport and Hierarchy.",
+      ObjectSchema());
+  add("select_object",
+      "Select a 3D scene object in the Hierarchy and Inspector by index or exact name, or pass clear=true to clear selection. Optionally focus the editor Scene camera on it.",
+      ObjectSchema({{"index", index},
+                    {"name", {{"type", "string"}, {"minLength", 1}}},
+                    {"clear", {{"type", "boolean"}}},
+                    {"focusCamera", {{"type", "boolean"}, {"description", "Frame the editor Scene camera on the selected object (default false)"}}}}));
+  add("duplicate_object",
+      "Duplicate a 3D scene object (including its child subtree, components, and scripts) in the stopped editor with fresh object IDs and unique names; records Undo. Optionally place the duplicate at a given position or offset from the original.",
+      ObjectSchema({{"index", index},
+                    {"name", {{"type", "string"}, {"minLength", 1}, {"description", "Optional name for the duplicated root object"}}},
+                    {"position", vec3},
+                    {"offset", vec3},
+                    {"parent", {{"type", "integer"}, {"minimum", -1}, {"description", "Parent object index, or -1 for root (defaults to original's parent)"}}}},
+                   {"index"}));
+  add("undo",
+      "Undo the last editor scene edit using the editor session history (stopped editor only).",
+      ObjectSchema());
+  add("redo",
+      "Redo the last undone editor scene edit using the editor session history (stopped editor only).",
+      ObjectSchema());
+  add("list_scenes",
+      "List .ilmeeescene files in the open project (scenes/ and project tree) and report which scene is currently loaded.",
+      ObjectSchema());
+  add("load_scene",
+      "Load a .ilmeeescene file from the open project into the stopped editor (replaces current scene state and resets undo session). Call save_scene first if you want to keep unsaved edits.",
+      ObjectSchema({{"path", {{"type", "string"}, {"minLength", 1}, {"description", "Project-relative path (e.g. scenes/main.ilmeeescene) or scene name under scenes/"}}}},
+                   {"path"}));
   return tools;
 }
 
@@ -958,12 +989,28 @@ bool McpServer::Start(int port, std::string token, std::string &error,
     stopping_ = true;
     return false;
   }
+  port_ = port;
   server_->start();
   return true;
 }
 
+bool McpServer::StartEphemeral(std::string token, std::string &error) {
+  ix::initNetSystem();
+  for (int attempt = 0; attempt < 8; ++attempt) {
+    const int port = ix::getFreePort();
+    if (port <= 0) {
+      error = "Could not find a free local TCP port";
+      return false;
+    }
+    if (Start(port, token, error))
+      return true;
+  }
+  return false;
+}
+
 void McpServer::Stop() {
   stopping_ = true;
+  port_ = 0;
   std::deque<std::shared_ptr<Pending>> pending;
   std::deque<std::weak_ptr<Pending>> inflight;
   {

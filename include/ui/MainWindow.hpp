@@ -3,6 +3,7 @@
 #include "../core_engine/GameBuilder.hpp"
 #include "../core_engine/net/MessageBus.hpp"
 #include "../core_engine/DeviceMonitor.hpp"
+#include "../core_engine/net/AcpClient.hpp"
 #include "../core_engine/net/McpServer.hpp"
 #include "../core_engine/net/CollabClient.hpp"
 #include "../core_engine/net/CollabFileSync.hpp"
@@ -505,6 +506,31 @@ public:
   size_t CollabUnreadChat() const;
   void LoadCollabVoiceSettings(const ilmeee::net::json &j);
   void SaveCollabVoiceSettings(ilmeee::net::json &j) const;
+
+  // ---- AI Agent (ACP, AcpPanel.cpp): Windows > AI Agent (ACP) --------------
+  std::unique_ptr<ilmeee::net::McpServer> acpOwnedMcpServer;
+  std::unique_ptr<ilmeee::net::AcpClient> acpClient;
+  bool showAcpAgent = false;
+  bool acpSettingsLoaded = false;
+  int acpProviderIndex = 0;
+  bool acpAttachMcp = true;
+  bool acpIncludeContext = true;
+  bool acpAutoApproveSafe = false;
+  char acpCustomCommands[ilmeee::net::kAcpProviderCount][256] = {};
+  char acpPromptInput[4096] = {};
+  size_t acpLastDigest = 0;
+  bool acpStickToBottom = true;
+  bool acpScrollToBottomNext = false;
+  std::string acpConnectedProjectRoot;
+  ImFont *editorBoldFont = nullptr;
+  void LoadAcpSettings();
+  void SaveAcpSettings() const;
+  ilmeee::net::AcpMcpEndpoint EnsureMcpEndpointForAcp();
+  std::string BuildAcpEditorContext() const;
+  void StartAcpAgent();
+  void StopAcpAgent();
+  void UpdateAcp();
+  void RenderAcpWindow();
   std::thread gameBuildThread;
   std::atomic<bool> gameBuildRunning{false};
   std::atomic<bool> gameBuildFinished{false};

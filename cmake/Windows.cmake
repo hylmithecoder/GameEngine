@@ -116,12 +116,27 @@ add_subdirectory(vendor/ixwebsocket EXCLUDE_FROM_ALL)
 unset(BUILD_SHARED_LIBS)
 target_compile_options(ixwebsocket PRIVATE -w)
 
+# Vendored Agent Client Protocol (dunkbing/acpp) — links against our vendored
+# nlohmann/json.hpp so no external package is required.
+if(NOT TARGET nlohmann_json::nlohmann_json)
+    add_library(nlohmann_json_vendored INTERFACE)
+    target_include_directories(nlohmann_json_vendored INTERFACE ${CMAKE_SOURCE_DIR}/vendor)
+    add_library(nlohmann_json::nlohmann_json ALIAS nlohmann_json_vendored)
+endif()
+set(ACP_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(ACP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(BUILD_SHARED_LIBS OFF)
+add_subdirectory(vendor/acpp EXCLUDE_FROM_ALL)
+unset(BUILD_SHARED_LIBS)
+target_compile_options(acp PRIVATE -w)
+
 add_library(ilmeee_net STATIC
     src/cpp/core_engine/net/Message.cpp
     src/cpp/core_engine/net/MessageBus.cpp
     src/cpp/core_engine/net/LoopbackTransport.cpp
     src/cpp/core_engine/net/WsTransport.cpp
     src/cpp/core_engine/net/McpServer.cpp
+    src/cpp/core_engine/net/AcpClient.cpp
     src/cpp/core_engine/net/CollabClient.cpp
     src/cpp/core_engine/net/ProjectSync.cpp
     src/cpp/core_engine/net/CollabFileSync.cpp
@@ -130,7 +145,7 @@ add_library(ilmeee_net STATIC
 )
 target_include_directories(ilmeee_net PUBLIC ${CMAKE_SOURCE_DIR}/include)
 # iphlpapi: GetAdaptersAddresses (LAN discovery: interface netmasks).
-target_link_libraries(ilmeee_net PRIVATE ixwebsocket PUBLIC ws2_32 iphlpapi)
+target_link_libraries(ilmeee_net PRIVATE ixwebsocket acp::acp PUBLIC ws2_32 iphlpapi)
 if(ILMEEE_HAVE_TLS)
     target_compile_definitions(ilmeee_net PRIVATE ILMEEE_NET_HAVE_TLS=1)
 endif()
@@ -138,7 +153,7 @@ endif()
 # ---- stage 1: portable tests (run in CI) ------------------------------------
 
 set(ILMEEE_WINDOWS_TESTS
-    TestNetProtocol TestWsTransport TestCollabClient TestProjectSync TestLanDiscovery TestMcpServer
+    TestNetProtocol TestWsTransport TestCollabClient TestProjectSync TestLanDiscovery TestMcpServer TestAcpClient
     TestVoiceChat
     TestSceneFormat TestGltf TestTransformMath TestPhysics TestMovementScripts TestProcess)
 
@@ -162,6 +177,8 @@ add_executable(TestLanDiscovery test/net/TestLanDiscovery.cpp)
 target_link_libraries(TestLanDiscovery PRIVATE ilmeee_net)
 add_executable(TestMcpServer test/net/TestMcpServer.cpp)
 target_link_libraries(TestMcpServer PRIVATE ilmeee_net ixwebsocket)
+add_executable(TestAcpClient test/net/TestAcpClient.cpp)
+target_link_libraries(TestAcpClient PRIVATE ilmeee_net acp::acp)
 add_executable(TestSceneFormat test/TestSceneFormat.cpp)
 target_link_libraries(TestSceneFormat PRIVATE glm::glm)
 add_executable(TestGltf test/TestGltf.cpp)
@@ -296,6 +313,7 @@ set(ILMEEE_EDITOR_SOURCES
     src/cpp/ui/McpTools.cpp
     src/cpp/ui/CollabPanel.cpp
     src/cpp/ui/CollabChatPanel.cpp
+    src/cpp/ui/AcpPanel.cpp
     src/cpp/ui/LightingPanel.cpp
     src/cpp/ApplicationManager.cpp
     src/cpp/ui/SecondaryWindow.cpp

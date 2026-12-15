@@ -2009,15 +2009,18 @@ void MainWindow::RenderSceneToolbarView(ImVec2 parentPos, ImVec2 parentSize) {
         "assets/icons/svg/ui_rotate.svg",
         "assets/icons/svg/ui_scale.svg",
     };
+    const ImVec4 btnIdle = GetStyleColorVec4(ImGuiCol_Button);
+    const ImVec4 iconIdle = GetStyleColorVec4(ImGuiCol_Text);
+    const ImVec4 accentBg = ImVec4(0.227f, 0.447f, 0.690f, 0.95f);
+    const ImVec4 iconActive = ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
+
     const int cur = (int)sceneRenderer->GetEditMode();
     for (int k = 0; k < 4; ++k) {
       if (k > 0)
         SameLine(0, 2);
       const bool on = (cur == k);
-      ImVec4 bg = on ? ImVec4(0.22f, 0.50f, 0.95f, 0.95f)
-                     : ImVec4(0.16f, 0.18f, 0.22f, 0.70f);
-      ImVec4 tint = on ? ImVec4(1.0f, 1.0f, 1.0f, 1.0f)
-                       : ImVec4(0.78f, 0.82f, 0.88f, 1.0f);
+      ImVec4 bg = on ? accentBg : btnIdle;
+      ImVec4 tint = on ? iconActive : iconIdle;
       char btnId[24];
       std::snprintf(btnId, sizeof(btnId), "##VpTool%d", k);
       if (svgIcons.DrawIconButton(btnId, kToolIcons[k], 15, bg, tint)) {
@@ -2037,14 +2040,15 @@ void MainWindow::RenderSceneToolbarView(ImVec2 parentPos, ImVec2 parentSize) {
     // Grid visibility toggle
     bool gridVis = sceneRenderer->IsGrid3DVisible();
     if (gridVis) {
-      PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.42f, 0.76f, 0.85f));
+      PushStyleColor(ImGuiCol_Button, accentBg);
+      PushStyleColor(ImGuiCol_Text, iconActive);
     }
     if (Button(ICON_UI_GRID "##ToggleGrid")) {
       sceneRenderer->SetGrid3DVisible(!gridVis);
       RecordEditorHistory();
     }
     if (gridVis)
-      PopStyleColor();
+      PopStyleColor(2);
     if (IsItemHovered())
       SetTooltip("Toggle Grid (%s)", gridVis ? "Visible" : "Hidden");
 
@@ -2052,14 +2056,15 @@ void MainWindow::RenderSceneToolbarView(ImVec2 parentPos, ImVec2 parentSize) {
     SameLine(0, 3);
     bool snapOn = sceneRenderer->IsSnapToGrid();
     if (snapOn) {
-      PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.42f, 0.76f, 0.85f));
+      PushStyleColor(ImGuiCol_Button, accentBg);
+      PushStyleColor(ImGuiCol_Text, iconActive);
     }
     if (Button(ICON_UI_SNAP "##ToggleSnap")) {
       sceneRenderer->SetSnapToGrid(!snapOn);
       RecordEditorHistory();
     }
     if (snapOn)
-      PopStyleColor();
+      PopStyleColor(2);
     if (IsItemHovered())
       SetTooltip("Snap to Grid (%s)\nMoves in 0.25 steps; hold Ctrl for the "
                  "opposite",
@@ -2069,10 +2074,11 @@ void MainWindow::RenderSceneToolbarView(ImVec2 parentPos, ImVec2 parentSize) {
     SameLine(0, 4);
     auto &cam = sceneRenderer->camera3d;
     const auto segment = [&](const char *label, bool on, const char *tip) {
-      PushStyleColor(ImGuiCol_Button, on ? ImVec4(0.22f, 0.50f, 0.95f, 0.95f)
-                                         : ImVec4(0.16f, 0.18f, 0.22f, 0.70f));
+      PushStyleColor(ImGuiCol_Button, on ? accentBg : btnIdle);
+      if (on)
+        PushStyleColor(ImGuiCol_Text, iconActive);
       const bool clicked = Button(label, ImVec2(32, 0));
-      PopStyleColor();
+      PopStyleColor(on ? 2 : 1);
       if (IsItemHovered())
         SetTooltip("%s", tip);
       return clicked && !on;
@@ -3738,6 +3744,7 @@ void MainWindow::RenderMenuBar() {
       MenuItem(ICON_UI_DEVICE " Device Monitor", nullptr, &showDeviceMonitor);
       MenuItem("Realtime Collab", nullptr, &showCollab);
       MenuItem("Collab Chat & Voice", nullptr, &showCollabChat);
+      MenuItem("AI Agent (ACP)", nullptr, &showAcpAgent);
       panelManager.RenderWindowMenuItems();
       Separator();
       if (MenuItem("Reset Default Layout")) {
@@ -3935,11 +3942,19 @@ void MainWindow::RenderPlayMenu() {
       ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoDocking |
       ImGuiWindowFlags_NoNavFocus;
 
+  const ImVec4 toolbarBg = GetStyleColorVec4(ImGuiCol_MenuBarBg);
+  const ImVec4 btnIdle = GetStyleColorVec4(ImGuiCol_Button);
+  const ImVec4 iconIdle = GetStyleColorVec4(ImGuiCol_Text);
+  const ImVec4 iconDim = GetStyleColorVec4(ImGuiCol_TextDisabled);
+  const ImVec4 accentBg = ImVec4(0.227f, 0.447f, 0.690f, 0.95f);
+  const ImVec4 accentHover = ImVec4(0.275f, 0.515f, 0.770f, 1.00f);
+  const ImVec4 iconActive = ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
+
   PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8, 4));
   PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4, 0));
   PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
   PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
-  PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.105f, 0.114f, 0.133f, 1.0f));
+  PushStyleColor(ImGuiCol_WindowBg, toolbarBg);
 
   if (Begin("PlayControlsToolbar", nullptr, toolbar_flags)) {
     const int iconSize = 15;
@@ -3959,10 +3974,8 @@ void MainWindow::RenderPlayMenu() {
         if (k > 0)
           SameLine(0, 2.0f);
         bool active = (curMode == k);
-        ImVec4 bg = active ? ImVec4(0.22f, 0.50f, 0.95f, 0.95f)
-                           : ImVec4(0.17f, 0.19f, 0.22f, 1.0f);
-        ImVec4 tint = active ? ImVec4(1.0f, 1.0f, 1.0f, 1.0f)
-                             : ImVec4(0.78f, 0.82f, 0.88f, 1.0f);
+        ImVec4 bg = active ? accentBg : btnIdle;
+        ImVec4 tint = active ? iconActive : iconIdle;
         char tid[24];
         std::snprintf(tid, sizeof(tid), "##MainTool%d", k);
         if (svgIcons.DrawIconButton(tid, kToolIcons[k], iconSize, bg, tint)) {
@@ -3974,8 +3987,7 @@ void MainWindow::RenderPlayMenu() {
 
       SameLine(0, 8.0f);
       if (svgIcons.DrawIconButton("##MainSave", "assets/icons/svg/ui_save.svg",
-                                  iconSize, ImVec4(0.17f, 0.19f, 0.22f, 1.0f),
-                                  ImVec4(0.82f, 0.86f, 0.92f, 1.0f))) {
+                                  iconSize, btnIdle, iconIdle)) {
         Save3DScene();
       }
       if (IsItemHovered())
@@ -3985,9 +3997,7 @@ void MainWindow::RenderPlayMenu() {
       bool gVis = sceneRenderer->IsGrid3DVisible();
       if (svgIcons.DrawIconButton(
               "##MainGrid", "assets/icons/svg/ui_grid.svg", iconSize,
-              gVis ? ImVec4(0.18f, 0.38f, 0.68f, 0.90f)
-                   : ImVec4(0.17f, 0.19f, 0.22f, 1.0f),
-              ImVec4(0.90f, 0.92f, 0.96f, 1.0f))) {
+              gVis ? accentBg : btnIdle, gVis ? iconActive : iconIdle)) {
         sceneRenderer->SetGrid3DVisible(!gVis);
         RecordEditorHistory();
       }
@@ -3998,9 +4008,7 @@ void MainWindow::RenderPlayMenu() {
       bool sOn = sceneRenderer->IsSnapToGrid();
       if (svgIcons.DrawIconButton(
               "##MainSnap", "assets/icons/svg/ui_snap.svg", iconSize,
-              sOn ? ImVec4(0.18f, 0.38f, 0.68f, 0.90f)
-                  : ImVec4(0.17f, 0.19f, 0.22f, 1.0f),
-              ImVec4(0.90f, 0.92f, 0.96f, 1.0f))) {
+              sOn ? accentBg : btnIdle, sOn ? iconActive : iconIdle)) {
         sceneRenderer->SetSnapToGrid(!sOn);
         RecordEditorHistory();
       }
@@ -4020,10 +4028,8 @@ void MainWindow::RenderPlayMenu() {
     bool isPlaying = builder.IsPlaying();
     bool isPaused = builder.IsPaused();
 
-    ImVec4 playBg = isPlaying ? ImVec4(0.16f, 0.46f, 0.24f, 1.0f)
-                              : ImVec4(0.18f, 0.20f, 0.24f, 1.0f);
-    ImVec4 playTint = isPlaying ? ImVec4(0.45f, 1.0f, 0.58f, 1.0f)
-                                : ImVec4(0.82f, 0.92f, 0.84f, 1.0f);
+    ImVec4 playBg = isPlaying ? ImVec4(0.18f, 0.48f, 0.27f, 0.96f) : btnIdle;
+    ImVec4 playTint = isPlaying ? ImVec4(0.65f, 1.0f, 0.72f, 1.0f) : iconIdle;
 
     BeginDisabled(builder.IsStopped() && nativeScripts.IsCompiling());
     if (svgIcons.DrawIconButton("##Play", "assets/icons/svg/play.svg", iconSize,
@@ -4046,10 +4052,8 @@ void MainWindow::RenderPlayMenu() {
                                              : "Play (Ctrl+P)");
 
     SameLine(0, spacing);
-    ImVec4 pauseBg = isPaused ? ImVec4(0.50f, 0.38f, 0.12f, 1.0f)
-                              : ImVec4(0.18f, 0.20f, 0.24f, 1.0f);
-    ImVec4 pauseTint = isPaused ? ImVec4(1.0f, 0.88f, 0.32f, 1.0f)
-                                : ImVec4(0.86f, 0.88f, 0.90f, 1.0f);
+    ImVec4 pauseBg = isPaused ? ImVec4(0.54f, 0.40f, 0.14f, 0.96f) : btnIdle;
+    ImVec4 pauseTint = isPaused ? ImVec4(1.0f, 0.90f, 0.40f, 1.0f) : iconIdle;
 
     if (svgIcons.DrawIconButton("##Pause", "assets/icons/svg/pause.svg",
                                 iconSize, pauseBg, pauseTint)) {
@@ -4063,9 +4067,8 @@ void MainWindow::RenderPlayMenu() {
 
     SameLine(0, spacing);
     bool isStopped = builder.IsStopped();
-    ImVec4 stopBg = ImVec4(0.18f, 0.20f, 0.24f, 1.0f);
-    ImVec4 stopTint = isStopped ? ImVec4(0.48f, 0.52f, 0.58f, 1.0f)
-                                : ImVec4(0.98f, 0.42f, 0.42f, 1.0f);
+    ImVec4 stopBg = btnIdle;
+    ImVec4 stopTint = isStopped ? iconDim : ImVec4(0.92f, 0.34f, 0.34f, 1.0f);
 
     if (svgIcons.DrawIconButton("##Stop", "assets/icons/svg/stop.svg", iconSize,
                                 stopBg, stopTint)) {
@@ -4104,13 +4107,14 @@ void MainWindow::RenderPlayMenu() {
     SameLine(0, 4.0f);
     const bool building = gameBuildRunning.load();
     BeginDisabled(building || projectHandler.projectPath.empty());
-    PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.38f, 0.68f, 0.92f));
-    PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.24f, 0.48f, 0.84f, 0.98f));
+    PushStyleColor(ImGuiCol_Button, accentBg);
+    PushStyleColor(ImGuiCol_ButtonHovered, accentHover);
+    PushStyleColor(ImGuiCol_Text, iconActive);
     if (Button(building ? ICON_UI_BUILD " Building..."
                         : ICON_UI_BUILD " Build & Run")) {
       StartGameBuild(true);
     }
-    PopStyleColor(2);
+    PopStyleColor(3);
     EndDisabled();
     if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
       SetTooltip(projectHandler.projectPath.empty()

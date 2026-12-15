@@ -103,7 +103,7 @@ int main() {
   assert(list->statusCode == 200);
   const auto tools = json::parse(list->body)["result"]["tools"];
   assert(discovery["result"]["capabilities"].contains("resources"));
-  assert(tools.size() == 49);
+  assert(tools.size() == 56);
   for (const char *name : {"get_compile_status", "get_editor_log",
                            "list_assets", "set_surface_texture",
                            "download_asset", "delete_object", "set_object_properties",
@@ -116,7 +116,10 @@ int main() {
                            "create_script", "edit_script",
                            "get_skeleton", "get_animation", "create_animation",
                            "edit_animation", "generate_animation", "sample_animation",
-                           "spectate_world", "preview_animation"}) {
+                           "spectate_world", "preview_animation",
+                           "get_selection", "select_object",
+                           "duplicate_object", "undo", "redo",
+                           "list_scenes", "load_scene"}) {
     bool found = false;
     for (const auto &tool : tools) if (tool["name"] == name) {
       found = true;
@@ -289,6 +292,25 @@ int main() {
   asyncEditor.join();
   asyncServer.Stop();
   if (worker.joinable()) worker.join();
+
+  // Ephemeral port startup & getters (used by ACP auto-attached MCP server).
+  {
+    McpServer eph([](const std::string &, const json &) {
+      return json{{"ok", true}};
+    });
+    assert(!eph.IsRunning());
+    assert(eph.StartEphemeral("ephemeral-secret", error));
+    assert(eph.IsRunning());
+    assert(eph.Port() > 0);
+    assert(eph.Token() == "ephemeral-secret");
+    assert(eph.Url() ==
+           "http://127.0.0.1:" + std::to_string(eph.Port()) + "/mcp");
+    auto ephDiscover =
+        Post(eph.Port(), Modern(13, "server/discover"), "ephemeral-secret", true);
+    assert(ephDiscover->statusCode == 200);
+    eph.Stop();
+    assert(!eph.IsRunning());
+  }
 
   std::cout << "MCP HTTP protocol checks passed\n";
 }

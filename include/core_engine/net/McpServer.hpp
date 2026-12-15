@@ -40,8 +40,19 @@ public:
   // tunnel forwards with; empty keeps the server reachable from loopback only.
   bool Start(int port, std::string token, std::string &error,
              std::string publicHost = {});
+  // Pick a free local loopback port and start listening (used by the Editor's
+  // ACP client when --mcp was not passed on the command line).
+  bool StartEphemeral(std::string token, std::string &error);
   void Stop();
   void Poll();
+
+  bool IsRunning() const { return !stopping_.load() && port_ > 0; }
+  int Port() const { return port_; }
+  const std::string &Token() const { return token_; }
+  std::string Url() const {
+    return port_ > 0 ? ("http://127.0.0.1:" + std::to_string(port_) + "/mcp")
+                     : std::string{};
+  }
 
 private:
   struct Pending {
@@ -61,6 +72,7 @@ private:
   ResourceListHandler resourceListHandler_;
   ResourceReadHandler resourceReadHandler_;
   std::unique_ptr<ix::HttpServer> server_;
+  int port_ = 0;
   std::string token_;
   std::string publicHost_;
   std::atomic<bool> stopping_{true};

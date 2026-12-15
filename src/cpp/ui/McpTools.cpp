@@ -1587,6 +1587,111 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
   };
   if (name == "get_scene_environment")
     return envJson();
+  if (name == "get_selection") {
+    const int selIdx = SelectedMeshIndex();
+    json out = {
+        {"hasObjectSelection", selIdx >= 0 && (size_t)selIdx < count},
+        {"selectedObject",
+         (selIdx >= 0 && (size_t)selIdx < count) ? object((size_t)selIdx)
+                                                 : json(nullptr)},
+        {"selectedSurface", selectedSurface},
+        {"hasUiSelection", false},
+        {"selectedUiElement", nullptr}};
+    LoadGameUiForProject();
+    if (selectedUiElement >= 0 &&
+        (size_t)selectedUiElement < gameUi.elements.size()) {
+      const auto &el = gameUi.elements[(size_t)selectedUiElement];
+      out["hasUiSelection"] = true;
+      out["selectedUiElement"] = {{"index", selectedUiElement},
+                                  {"name", el.id},
+                                  {"text", el.text},
+                                  {"visible", el.visible}};
+    }
+    return out;
+  }
+  if (name == "select_object") {
+    bool clear = false;
+    if (!Optional(args, "clear", clear))
+      return Error("clear must be a boolean");
+    if (clear) {
+      objectName[0] = '\0';
+      selectedSurface = -1;
+      selectedUiElement = -1;
+      return {{"cleared", true}, {"selectedObject", nullptr}};
+    }
+    size_t idx = count;
+    if (args.contains("index")) {
+      if (!Index(args, "index", count, idx))
+        return Error("Invalid object index");
+    } else if (args.contains("name")) {
+      std::string wanted;
+      if (!Optional(args, "name", wanted) || wanted.empty())
+        return Error("name must be a non-empty string");
+      for (size_t i = 0; i < count; ++i) {
+        if (sceneRenderer->GetMesh3DName(i) == wanted) {
+          idx = i;
+          break;
+        }
+      }
+      if (idx >= count)
+        return Error("No scene object named '" + wanted + "'");
+    } else {
+      return Error("Provide index, name, or clear=true");
+    }
+    SelectMesh(idx, -1);
+    bool focusCamera = false;
+    if (!Optional(args, "focusCamera", focusCamera))
+      return Error("focusCamera must be a boolean");
+    if (focusCamera && !sceneRenderer->camera3d.ortho) {
+      glm::vec3 targetPos = sceneRenderer->GetMesh3DWorldPosition(idx);
+      const glm::vec3 camPos = targetPos + glm::vec3(0.0f, 1.5f, 4.0f);
+      const glm::vec3 dir = glm::normalize(targetPos - camPos);
+      const float yaw = glm::degrees(std::atan2(dir.z, dir.x));
+      const float pitch =
+          glm::degrees(std::asin(std::clamp(dir.y, -0.99f, 0.99f)));
+      sceneRenderer->camera3d.Set3DPose(camPos, yaw, pitch);
+    }
+    return {{"selected", true},
+            {"focusedCamera", focusCamera},
+            {"object", object(idx)}};
+  }
+  if (name == "list_scenes") {
+    if (projectHandler.projectPath.empty())
+      return Error("No project is open");
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path root = fs::weakly_canonical(projectHandler.projectPath, ec);
+    json scenes = json::array();
+    if (!ec && fs::exists(root, ec)) {
+      for (auto it = fs::recursive_directory_iterator(
+               root, fs::directory_options::skip_permission_denied, ec);
+           !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        const fs::path p = it->path();
+        if (it->is_directory(ec)) {
+          const std::string dirName = p.filename().string();
+          if (dirName == "build" || dirName == ".git" || dirName == ".ilmeee")
+            it.disable_recursion_pending();
+          continue;
+        }
+        if (p.extension() == ".ilmeeescene") {
+          const fs::path rel = fs::relative(p, root, ec);
+          if (!ec) {
+            scenes.push_back({{"path", rel.generic_string()},
+                              {"name", p.stem().string()}});
+          }
+        }
+      }
+    }
+    std::string currentRel;
+    if (!projectHandler.currentScenePath.empty()) {
+      const fs::path cur =
+          fs::relative(fs::path(projectHandler.currentScenePath), root, ec);
+      currentRel = ec ? projectHandler.currentScenePath : cur.generic_string();
+    }
+    return {{"currentScene", currentRel},
+            {"currentSceneName", projectHandler.currentSceneName},
+            {"scenes", std::move(scenes)}};
+  }
   if (name == "set_play_mode") {
     std::string state;
     if (!Optional(args, "state", state) || state.empty())
@@ -2858,6 +2963,166 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
             {"portable", gameBuildPortable},
             {"includeUnusedAssets", gameBuildIncludeUnused},
             {"androidMaxVideoHeight", gameBuildAndroidVideoHeight}};
+  }
+  if (name == "duplicate_object") {
+    size_t i;
+    if (!Index(args, "index", count, i))
+      return Error("Invalid object index");
+    const std::string project = projectHandler.projectPath;
+    ilmeee::IlmeeeScene subtree =
+        ilmeee::CapturePrefab(*sceneRenderer, i, project);
+    if (!ilmeee::ValidPrefab(subtree))
+      return Error("Could not capture object for duplication");
+
+    std::string customName;
+    if (!Optional(args, "name", customName))
+      return Error("name must be a string");
+    if (!customName.empty())
+      subtree.entities[0].name = customName;
+
+    std::unordered_set<std::string> taken;
+    for (size_t m = 0; m < sceneRenderer->GetMesh3DCount(); ++m)
+      taken.insert(sceneRenderer->GetMesh3DName(m));
+    for (auto &e : subtree.entities) {
+      const std::string base = e.name.empty() ? std::string("Object") : e.name;
+      std::string unique = base;
+      for (int n = 1; taken.contains(unique); ++n)
+        unique = base + " " + std::to_string(n);
+      taken.insert(unique);
+      e.name = unique;
+    }
+
+    int parent = sceneRenderer->GetMesh3DParent(i);
+    if (args.contains("parent")) {
+      int64_t pVal = -1;
+      if (!args["parent"].is_number_integer())
+        return Error("parent must be -1 or a valid object index");
+      pVal = args["parent"].get<int64_t>();
+      if (pVal < -1 || (pVal >= 0 && (size_t)pVal >= count))
+        return Error("parent must be -1 or a valid object index");
+      parent = static_cast<int>(pVal);
+    }
+
+    glm::vec3 pos = sceneRenderer->GetMesh3DPosition(i);
+    bool overridePos = false;
+    if (args.contains("position")) {
+      if (!Vec3(args, "position", pos))
+        return Error("position must be [x, y, z]");
+      overridePos = true;
+    } else if (args.contains("offset")) {
+      glm::vec3 off(0.0f);
+      if (!Vec3(args, "offset", off))
+        return Error("offset must be [x, y, z]");
+      pos += off;
+      overridePos = true;
+    }
+
+    ilmeee::PrefabSpawnOptions opts;
+    opts.parent = parent;
+    if (overridePos) {
+      opts.overridePosition = true;
+      opts.position = pos;
+    }
+    sceneRenderer->SetAnimationProjectRoot(project);
+    const auto spawned =
+        ilmeee::InstantiatePrefab(*sceneRenderer, subtree, project, opts);
+    if (!spawned.ok())
+      return Error("Failed to instantiate duplicated object");
+    for (const size_t mesh : spawned.meshes)
+      sceneRenderer->SetMesh3DDebugSource(mesh, __FILE__, __LINE__);
+    const size_t newRoot = spawned.meshes[0];
+    SelectMesh(newRoot, -1);
+    RecordEditorHistory();
+    return {{"duplicated", true},
+            {"sourceIndex", i},
+            {"index", newRoot},
+            {"name", sceneRenderer->GetMesh3DName(newRoot)},
+            {"objectsSpawned", spawned.meshes.size()},
+            {"object", object(newRoot)},
+            {"saved", false}};
+  }
+  if (name == "undo") {
+    const bool canBefore = editorSessionHistory.CanUndo();
+    if (!canBefore) {
+      return {{"undone", false},
+              {"canUndo", false},
+              {"canRedo", editorSessionHistory.CanRedo()},
+              {"objectCount", sceneRenderer->GetMesh3DCount()}};
+    }
+    UndoEditor();
+    return {{"undone", true},
+            {"canUndo", editorSessionHistory.CanUndo()},
+            {"canRedo", editorSessionHistory.CanRedo()},
+            {"historyCursor", editorSessionHistory.Cursor()},
+            {"historySize", editorSessionHistory.Size()},
+            {"objectCount", sceneRenderer->GetMesh3DCount()}};
+  }
+  if (name == "redo") {
+    const bool canBefore = editorSessionHistory.CanRedo();
+    if (!canBefore) {
+      return {{"redone", false},
+              {"canUndo", editorSessionHistory.CanUndo()},
+              {"canRedo", false},
+              {"objectCount", sceneRenderer->GetMesh3DCount()}};
+    }
+    RedoEditor();
+    return {{"redone", true},
+            {"canUndo", editorSessionHistory.CanUndo()},
+            {"canRedo", editorSessionHistory.CanRedo()},
+            {"historyCursor", editorSessionHistory.Cursor()},
+            {"historySize", editorSessionHistory.Size()},
+            {"objectCount", sceneRenderer->GetMesh3DCount()}};
+  }
+  if (name == "load_scene") {
+    if (projectHandler.projectPath.empty())
+      return Error("No project is open");
+    std::string reqPath;
+    if (!Optional(args, "path", reqPath) || reqPath.empty())
+      return Error("path is required");
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path root = fs::weakly_canonical(projectHandler.projectPath, ec);
+    if (ec || root.empty())
+      return Error("Invalid project root");
+    fs::path candidate(reqPath);
+    if (candidate.is_relative()) {
+      if (candidate.extension().empty())
+        candidate.replace_extension(".ilmeeescene");
+      if (!fs::exists(root / candidate, ec) &&
+          fs::exists(root / "scenes" / candidate, ec)) {
+        candidate = root / "scenes" / candidate;
+      } else {
+        candidate = root / candidate;
+      }
+    }
+    const fs::path resolved = fs::weakly_canonical(candidate, ec);
+    if (ec || resolved.empty() || !fs::is_regular_file(resolved, ec))
+      return Error("Scene file not found: " + reqPath);
+    auto rIt = root.begin();
+    auto tIt = resolved.begin();
+    for (; rIt != root.end(); ++rIt, ++tIt) {
+      if (tIt == resolved.end() || *rIt != *tIt)
+        return Error("Scene path must stay inside the active project");
+    }
+    ilmeee::IlmeeeScene loaded;
+    if (!ilmeee::LoadScene(resolved.string(), loaded))
+      return Error("Could not parse scene file: " + resolved.string());
+    sceneRenderer->ClearMeshes3D();
+    const ilmeee::SceneLoadReport report =
+        ilmeee::InstantiateScene(*sceneRenderer, loaded,
+                                 projectHandler.projectPath);
+    projectHandler.currentScenePath = resolved.string();
+    projectHandler.currentSceneName = resolved.stem().string();
+    objectName[0] = '\0';
+    selectedSurface = -1;
+    selectedUiElement = -1;
+    StartEditorSession();
+    const fs::path rel = fs::relative(resolved, root, ec);
+    return {{"loaded", true},
+            {"path", ec ? resolved.string() : rel.generic_string()},
+            {"name", projectHandler.currentSceneName},
+            {"objectCount", sceneRenderer->GetMesh3DCount()},
+            {"failedObjects", report.failed}};
   }
   if (name == "save_scene") {
     if (projectHandler.projectPath.empty())

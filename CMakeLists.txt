@@ -235,12 +235,27 @@ unset(BUILD_SHARED_LIBS)
 # Unmodified upstream code; its warnings (mostly zlib-off stubs) are not ours.
 target_compile_options(ixwebsocket PRIVATE -w)
 
+# Vendored Agent Client Protocol (dunkbing/acpp) — links against our vendored
+# nlohmann/json.hpp so no external package is required.
+if(NOT TARGET nlohmann_json::nlohmann_json)
+    add_library(nlohmann_json_vendored INTERFACE)
+    target_include_directories(nlohmann_json_vendored INTERFACE ${CMAKE_SOURCE_DIR}/vendor)
+    add_library(nlohmann_json::nlohmann_json ALIAS nlohmann_json_vendored)
+endif()
+set(ACP_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(ACP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(BUILD_SHARED_LIBS OFF)
+add_subdirectory(vendor/acpp EXCLUDE_FROM_ALL)
+unset(BUILD_SHARED_LIBS)
+target_compile_options(acp PRIVATE -w)
+
 add_library(ilmeee_net STATIC
     src/cpp/core_engine/net/Message.cpp
     src/cpp/core_engine/net/MessageBus.cpp
     src/cpp/core_engine/net/LoopbackTransport.cpp
     src/cpp/core_engine/net/WsTransport.cpp
     src/cpp/core_engine/net/McpServer.cpp
+    src/cpp/core_engine/net/AcpClient.cpp
     src/cpp/core_engine/net/CollabClient.cpp
     src/cpp/core_engine/net/ProjectSync.cpp
     src/cpp/core_engine/net/CollabFileSync.cpp
@@ -248,7 +263,7 @@ add_library(ilmeee_net STATIC
     src/cpp/core_engine/Process.cpp
 )
 target_include_directories(ilmeee_net PUBLIC ${CMAKE_SOURCE_DIR}/include)
-target_link_libraries(ilmeee_net PRIVATE ixwebsocket)
+target_link_libraries(ilmeee_net PRIVATE ixwebsocket acp::acp)
 # Hashes whole projects (GBs) for online workspaces: keep it fast in Debug too.
 set_source_files_properties(src/cpp/core_engine/net/ProjectSync.cpp PROPERTIES COMPILE_OPTIONS "-O2")
 # Software rasterizer + GIF quantizer run per-frame/per-tile loops even in Debug builds.
@@ -292,6 +307,9 @@ target_link_libraries(TestProcess PRIVATE ilmeee_net)
 
 add_executable(TestMcpServer test/net/TestMcpServer.cpp)
 target_link_libraries(TestMcpServer PRIVATE ilmeee_net ixwebsocket)
+
+add_executable(TestAcpClient test/net/TestAcpClient.cpp)
+target_link_libraries(TestAcpClient PRIVATE ilmeee_net acp::acp)
 
 add_executable(TestTransformMath test/TestTransformMath.cpp)
 target_link_libraries(TestTransformMath PRIVATE glm::glm)

@@ -131,13 +131,24 @@ void MainWindow::OnInit() {
   io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
   io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
 
+  static const ImWchar kLatinExtendedRanges[] = {
+      0x0020, 0x00FF, // Basic Latin + Latin Supplement (×, ±, ·)
+      0x0100, 0x024F, // Latin Extended-A/B
+      0x2000, 0x206F, // General Punctuation (–, —, ‘, ’, “, ”, •, …)
+      0x2190, 0x21FF, // Arrows (←, ↑, →, ↓)
+      0x2200, 0x22FF, // Mathematical Operators (≈, ≠, ≤, ≥, ∞)
+      0x2500, 0x27BF, // Geometric Shapes, Misc Symbols & Dingbats (✓, ★, ☆)
+      0,
+  };
+
   ImFontConfig fontCfg;
   fontCfg.MergeMode = false;
   std::string latinFontPath =
       SvgIconManager::ResolveSvgFilePath("assets/fonts/MiSansLatin-Regular.ttf");
   ImFont *mainFont = nullptr;
   if (std::filesystem::exists(latinFontPath)) {
-    mainFont = io.Fonts->AddFontFromFileTTF(latinFontPath.c_str(), 15.0f, &fontCfg);
+    mainFont = io.Fonts->AddFontFromFileTTF(latinFontPath.c_str(), 15.0f,
+                                            &fontCfg, kLatinExtendedRanges);
   }
   if (!mainFont) {
     mainFont = io.Fonts->AddFontDefault();
@@ -151,6 +162,17 @@ void MainWindow::OnInit() {
         cjkFontPath.c_str(), 13.0f, &fontCfg,
         io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
   }
+  std::string boldFontPath =
+      SvgIconManager::ResolveSvgFilePath("assets/fonts/MiSansLatin-Bold.ttf");
+  if (std::filesystem::exists(boldFontPath)) {
+    ImFontConfig boldCfg;
+    boldCfg.MergeMode = false;
+    editorBoldFont = io.Fonts->AddFontFromFileTTF(
+        boldFontPath.c_str(), 15.0f, &boldCfg, kLatinExtendedRanges);
+  }
+  io.FontDefault = mainFont;
+  // Must run AFTER all fonts are added: BakeFontIcons builds the final font
+  // atlas and rasterizes the 32 UI SVG glyphs directly into its pixel buffer.
   SvgIconManager::BakeFontIcons(io.Fonts, mainFont, 15.0f);
 
   Ilmeee::EditorTheme::Apply(darkTheme ? Ilmeee::EditorTheme::Variant::Dark
@@ -339,6 +361,7 @@ void MainWindow::OnUpdate(float deltaTime) {
   // The watcher thread only flags changes; the tree is rebuilt here.
   projectHandler.HandleFileChanges();
   UpdateCollab(deltaTime);
+  UpdateAcp();
   PollGameBuild();
   // Each play session starts with fresh rig angles and jump state; Builder
   // restores the transforms (camera included) on Stop.
@@ -520,6 +543,8 @@ void MainWindow::OnRender(VkCommandBuffer cmd) {
     RenderCollabWindow();
   if (showCollabChat)
     RenderCollabChatWindow();
+  if (showAcpAgent)
+    RenderAcpWindow();
   RenderCollabMergeDialog(); // modal; shown even when the panel is closed
 
   // Modular panels (e.g. VideoPlayerPanel). Each panel renders into
@@ -536,6 +561,7 @@ void MainWindow::OnRender(VkCommandBuffer cmd) {
 }
 
 void MainWindow::OnCleanup() {
+  StopAcpAgent();
   CancelMcpAsyncJobs();
   animationEditor.reset(); // preview owns Vulkan resources; release before device shutdown
   ::Log("MainWindow::OnCleanup");
