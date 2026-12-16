@@ -11,8 +11,11 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <tuple>
+#include <unordered_set>
 
 #ifndef _WIN32
+#include <pwd.h>
 #include <unistd.h>
 #endif
 
@@ -25,6 +28,44 @@ namespace {
 constexpr size_t kMaxStderrLines = 400;
 constexpr size_t kMaxMessages = 200;
 
+#ifdef _WIN32
+constexpr char kPathListSep = ';';
+#else
+constexpr char kPathListSep = ':';
+#endif
+
+std::string GetEnvString(const char *name) {
+  const char *val = std::getenv(name);
+  return (val && *val) ? std::string(val) : std::string{};
+}
+
+std::string TrimWhitespace(std::string s) {
+  size_t a = 0;
+  while (a < s.size() && std::isspace(static_cast<unsigned char>(s[a])))
+    ++a;
+  size_t b = s.size();
+  while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1])))
+    --b;
+  return s.substr(a, b - a);
+}
+
+bool HasPathSeparator(const std::string &s) {
+  return s.find('/') != std::string::npos || s.find('\\') != std::string::npos;
+}
+
+bool IsPathEnvKey(const std::string &key) {
+#ifdef _WIN32
+  if (key.size() != 4)
+    return false;
+  return std::toupper(static_cast<unsigned char>(key[0])) == 'P' &&
+         std::toupper(static_cast<unsigned char>(key[1])) == 'A' &&
+         std::toupper(static_cast<unsigned char>(key[2])) == 'T' &&
+         std::toupper(static_cast<unsigned char>(key[3])) == 'H';
+#else
+  return key == "PATH";
+#endif
+}
+
 bool IsExecutableFile(const fs::path &p) {
   std::error_code ec;
   if (!fs::is_regular_file(p, ec))
@@ -36,42 +77,578 @@ bool IsExecutableFile(const fs::path &p) {
 #endif
 }
 
-bool BinaryExistsOnPath(const std::string &name) {
-  if (name.empty())
-    return false;
-  if (name.find('/') != std::string::npos ||
-      name.find('\\') != std::string::npos) {
-    return IsExecutableFile(fs::path(name));
-  }
-  const char *pathEnv = std::getenv("PATH");
-  if (!pathEnv || !*pathEnv)
-    return false;
+std::string NormalizeDirKey(const fs::path &dir) {
+  std::string s = dir.lexically_normal().string();
+  while (s.size() > 1 && (s.back() == '/' || s.back() == '\\'))
+    s.pop_back();
 #ifdef _WIN32
-  constexpr char kSep = ';';
-  const std::vector<std::string> exts = {"", ".exe", ".cmd", ".bat"};
-#else
-  constexpr char kSep = ':';
-  const std::vector<std::string> exts = {""};
+  std::transform(s.begin(), s.end(), s.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 #endif
-  std::string pathStr(pathEnv);
+  return s;
+}
+
+void AppendUniqueDir(std::vector<std::string> &dirs,
+                     std::unordered_set<std::string> &seen,
+                     const fs::path &dir, bool requireExisting = true) {
+  if (dir.empty())
+    return;
+  if (requireExisting) {
+    std::error_code ec;
+    if (!fs::is_directory(dir, ec))
+      return;
+  }
+  const std::string key = NormalizeDirKey(dir);
+  if (key.empty() || !seen.insert(key).second)
+    return;
+  dirs.push_back(dir.lexically_normal().string());
+}
+
+void AppendPathEntries(std::vector<std::string> &dirs,
+                       std::unordered_set<std::string> &seen,
+                       const std::string &pathStr, bool requireExisting) {
+  if (pathStr.empty())
+    return;
   size_t start = 0;
   while (start <= pathStr.size()) {
-    size_t end = pathStr.find(kSep, start);
+    size_t end = pathStr.find(kPathListSep, start);
     if (end == std::string::npos)
       end = pathStr.size();
-    const std::string dir = pathStr.substr(start, end - start);
-    if (!dir.empty()) {
-      for (const auto &ext : exts) {
-        fs::path candidate = fs::path(dir) / (name + ext);
-        if (IsExecutableFile(candidate))
-          return true;
-      }
-    }
+    const std::string entry = pathStr.substr(start, end - start);
+    if (!entry.empty())
+      AppendUniqueDir(dirs, seen, fs::path(entry), requireExisting);
     if (end == pathStr.size())
       break;
     start = end + 1;
   }
-  return false;
+}
+
+std::optional<std::tuple<int, int, int>>
+ParseSemverTuple(const std::string &raw) {
+  size_t i = 0;
+  if (i < raw.size() && (raw[i] == 'v' || raw[i] == 'V'))
+    ++i;
+  if (i >= raw.size() || !std::isdigit(static_cast<unsigned char>(raw[i])))
+    return std::nullopt;
+
+  auto parsePart = [&](int &out) -> bool {
+    if (i >= raw.size() || !std::isdigit(static_cast<unsigned char>(raw[i])))
+      return false;
+    long long val = 0;
+    while (i < raw.size() && std::isdigit(static_cast<unsigned char>(raw[i]))) {
+      val = std::min<long long>(val * 10 + (raw[i] - '0'), 1000000000LL);
+      ++i;
+    }
+    out = static_cast<int>(val);
+    return true;
+  };
+
+  int major = 0, minor = 0, patch = 0;
+  if (!parsePart(major))
+    return std::nullopt;
+  if (i < raw.size() && raw[i] == '.') {
+    ++i;
+    parsePart(minor);
+  }
+  if (i < raw.size() && raw[i] == '.') {
+    ++i;
+    parsePart(patch);
+  }
+  return std::make_tuple(major, minor, patch);
+}
+
+std::string GetHomeDir() {
+#ifdef _WIN32
+  if (std::string up = GetEnvString("USERPROFILE"); !up.empty())
+    return up;
+  const std::string drive = GetEnvString("HOMEDRIVE");
+  const std::string hpath = GetEnvString("HOMEPATH");
+  if (!drive.empty() && !hpath.empty())
+    return drive + hpath;
+  return {};
+#else
+  if (std::string home = GetEnvString("HOME"); !home.empty())
+    return home;
+  if (struct passwd *pw = ::getpwuid(::getuid()); pw && pw->pw_dir && *pw->pw_dir)
+    return pw->pw_dir;
+  return {};
+#endif
+}
+
+#ifndef _WIN32
+void AppendNvmDirs(std::vector<std::string> &dirs,
+                   std::unordered_set<std::string> &seen,
+                   const fs::path &nvmRoot) {
+  std::error_code ec;
+  const fs::path versionsDir = nvmRoot / "versions" / "node";
+  if (!fs::is_directory(versionsDir, ec))
+    return;
+
+  struct VersionEntry {
+    std::string name;
+    std::tuple<int, int, int> ver;
+    bool hasVer = false;
+    fs::path binDir;
+  };
+  std::vector<VersionEntry> versions;
+  for (const auto &it : fs::directory_iterator(versionsDir, ec)) {
+    if (ec)
+      break;
+    const fs::path binDir = it.path() / "bin";
+    if (!fs::is_directory(binDir, ec))
+      continue;
+    VersionEntry entry;
+    entry.name = it.path().filename().string();
+    if (auto parsed = ParseSemverTuple(entry.name)) {
+      entry.ver = *parsed;
+      entry.hasVer = true;
+    }
+    entry.binDir = binDir;
+    versions.push_back(std::move(entry));
+  }
+  if (versions.empty())
+    return;
+
+  std::sort(versions.begin(), versions.end(),
+            [](const VersionEntry &a, const VersionEntry &b) {
+              if (a.hasVer != b.hasVer)
+                return a.hasVer;
+              if (a.hasVer && a.ver != b.ver)
+                return a.ver > b.ver;
+              return a.name > b.name;
+            });
+
+  // Respect nvm's default alias when it points to a concrete version/prefix.
+  std::ifstream aliasIn(nvmRoot / "alias" / "default");
+  if (aliasIn) {
+    std::string aliasLine;
+    if (std::getline(aliasIn, aliasLine)) {
+      aliasLine = TrimWhitespace(aliasLine);
+      if (!aliasLine.empty()) {
+        const std::string aliasWithV =
+            (aliasLine[0] == 'v' || aliasLine[0] == 'V') ? aliasLine
+                                                         : ("v" + aliasLine);
+        for (const auto &v : versions) {
+          if (v.name == aliasLine || v.name == aliasWithV ||
+              v.name.rfind(aliasWithV + ".", 0) == 0) {
+            AppendUniqueDir(dirs, seen, v.binDir, true);
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  for (const auto &v : versions)
+    AppendUniqueDir(dirs, seen, v.binDir, true);
+}
+
+void AppendFnmDirs(std::vector<std::string> &dirs,
+                   std::unordered_set<std::string> &seen,
+                   const fs::path &fnmRoot) {
+  std::error_code ec;
+  if (!fs::is_directory(fnmRoot, ec))
+    return;
+  AppendUniqueDir(dirs, seen, fnmRoot / "aliases" / "default" / "bin", true);
+  AppendUniqueDir(dirs, seen, fnmRoot / "current" / "bin", true);
+
+  const fs::path versionsDir = fnmRoot / "node-versions";
+  if (!fs::is_directory(versionsDir, ec))
+    return;
+
+  struct VersionEntry {
+    std::string name;
+    std::tuple<int, int, int> ver;
+    bool hasVer = false;
+    fs::path binDir;
+  };
+  std::vector<VersionEntry> versions;
+  for (const auto &it : fs::directory_iterator(versionsDir, ec)) {
+    if (ec)
+      break;
+    const fs::path binDir = it.path() / "installation" / "bin";
+    if (!fs::is_directory(binDir, ec))
+      continue;
+    VersionEntry entry;
+    entry.name = it.path().filename().string();
+    if (auto parsed = ParseSemverTuple(entry.name)) {
+      entry.ver = *parsed;
+      entry.hasVer = true;
+    }
+    entry.binDir = binDir;
+    versions.push_back(std::move(entry));
+  }
+  std::sort(versions.begin(), versions.end(),
+            [](const VersionEntry &a, const VersionEntry &b) {
+              if (a.hasVer != b.hasVer)
+                return a.hasVer;
+              if (a.hasVer && a.ver != b.ver)
+                return a.ver > b.ver;
+              return a.name > b.name;
+            });
+  for (const auto &v : versions)
+    AppendUniqueDir(dirs, seen, v.binDir, true);
+}
+#endif
+
+#ifdef __APPLE__
+void AppendLinesFromPathFile(std::vector<std::string> &dirs,
+                             std::unordered_set<std::string> &seen,
+                             const fs::path &filePath) {
+  std::ifstream in(filePath);
+  if (!in)
+    return;
+  std::string line;
+  while (std::getline(in, line)) {
+    line = TrimWhitespace(line);
+    if (line.empty() || line[0] == '#')
+      continue;
+    AppendUniqueDir(dirs, seen, fs::path(line), true);
+  }
+}
+
+void AppendHomebrewNodeOptDirs(std::vector<std::string> &dirs,
+                               std::unordered_set<std::string> &seen,
+                               const fs::path &prefix) {
+  std::error_code ec;
+  const fs::path optDir = prefix / "opt";
+  if (!fs::is_directory(optDir, ec))
+    return;
+  AppendUniqueDir(dirs, seen, optDir / "node" / "bin", true);
+
+  struct NodeOptEntry {
+    std::string name;
+    std::tuple<int, int, int> ver;
+    bool hasVer = false;
+    fs::path binDir;
+  };
+  std::vector<NodeOptEntry> kegs;
+  for (const auto &it : fs::directory_iterator(optDir, ec)) {
+    if (ec)
+      break;
+    const std::string name = it.path().filename().string();
+    if (name.rfind("node@", 0) != 0)
+      continue;
+    const fs::path binDir = it.path() / "bin";
+    if (!fs::is_directory(binDir, ec))
+      continue;
+    NodeOptEntry entry;
+    entry.name = name;
+    if (auto parsed = ParseSemverTuple(name.substr(5))) {
+      entry.ver = *parsed;
+      entry.hasVer = true;
+    }
+    entry.binDir = binDir;
+    kegs.push_back(std::move(entry));
+  }
+  std::sort(kegs.begin(), kegs.end(),
+            [](const NodeOptEntry &a, const NodeOptEntry &b) {
+              if (a.hasVer != b.hasVer)
+                return a.hasVer;
+              if (a.hasVer && a.ver != b.ver)
+                return a.ver > b.ver;
+              return a.name > b.name;
+            });
+  for (const auto &k : kegs)
+    AppendUniqueDir(dirs, seen, k.binDir, true);
+}
+#endif
+
+std::vector<std::string> CollectToolSearchDirs() {
+  std::vector<std::string> dirs;
+  std::unordered_set<std::string> seen;
+
+  // 1. Always search the caller's inherited PATH first.
+  AppendPathEntries(dirs, seen, GetEnvString("PATH"), false);
+
+  const std::string homeStr = GetHomeDir();
+  const fs::path home = homeStr.empty() ? fs::path{} : fs::path(homeStr);
+
+#ifdef _WIN32
+  if (std::string bunInstall = GetEnvString("BUN_INSTALL"); !bunInstall.empty())
+    AppendUniqueDir(dirs, seen, fs::path(bunInstall) / "bin", true);
+  if (!home.empty()) {
+    AppendUniqueDir(dirs, seen, home / ".bun" / "bin", true);
+    AppendUniqueDir(dirs, seen, home / ".local" / "bin", true);
+    AppendUniqueDir(dirs, seen, home / ".volta" / "bin", true);
+  }
+  if (std::string appData = GetEnvString("APPDATA"); !appData.empty())
+    AppendUniqueDir(dirs, seen, fs::path(appData) / "npm", true);
+  if (std::string localAppData = GetEnvString("LOCALAPPDATA");
+      !localAppData.empty()) {
+    AppendUniqueDir(dirs, seen, fs::path(localAppData) / "Volta" / "bin", true);
+    AppendUniqueDir(dirs, seen, fs::path(localAppData) / "pnpm", true);
+  }
+  if (std::string pnpmHome = GetEnvString("PNPM_HOME"); !pnpmHome.empty())
+    AppendUniqueDir(dirs, seen, fs::path(pnpmHome), true);
+  if (std::string nvmSym = GetEnvString("NVM_SYMLINK"); !nvmSym.empty())
+    AppendUniqueDir(dirs, seen, fs::path(nvmSym), true);
+  if (std::string pf = GetEnvString("ProgramFiles"); !pf.empty())
+    AppendUniqueDir(dirs, seen, fs::path(pf) / "nodejs", true);
+  if (std::string pf86 = GetEnvString("ProgramFiles(x86)"); !pf86.empty())
+    AppendUniqueDir(dirs, seen, fs::path(pf86) / "nodejs", true);
+#else
+  // 2. User-level runtimes, version managers, and global CLI directories.
+  if (!home.empty()) {
+    AppendUniqueDir(dirs, seen, home / ".local" / "bin", true);
+    AppendUniqueDir(dirs, seen, home / ".opencode" / "bin", true);
+    AppendUniqueDir(dirs, seen, home / ".antigravity" / "antigravity" / "bin",
+                    true);
+  }
+
+  if (std::string voltaHome = GetEnvString("VOLTA_HOME"); !voltaHome.empty())
+    AppendUniqueDir(dirs, seen, fs::path(voltaHome) / "bin", true);
+  if (!home.empty())
+    AppendUniqueDir(dirs, seen, home / ".volta" / "bin", true);
+
+  if (std::string fnmDir = GetEnvString("FNM_DIR"); !fnmDir.empty())
+    AppendFnmDirs(dirs, seen, fs::path(fnmDir));
+  if (!home.empty()) {
+#ifdef __APPLE__
+    AppendFnmDirs(dirs, seen, home / "Library" / "Application Support" / "fnm");
+#endif
+    AppendFnmDirs(dirs, seen, home / ".local" / "share" / "fnm");
+    AppendFnmDirs(dirs, seen, home / ".fnm");
+    AppendUniqueDir(dirs, seen, home / ".local" / "share" / "mise" / "shims",
+                    true);
+    AppendUniqueDir(dirs, seen, home / ".asdf" / "shims", true);
+  }
+
+  if (std::string nvmDir = GetEnvString("NVM_DIR"); !nvmDir.empty())
+    AppendNvmDirs(dirs, seen, fs::path(nvmDir));
+  if (!home.empty())
+    AppendNvmDirs(dirs, seen, home / ".nvm");
+
+  if (std::string bunInstall = GetEnvString("BUN_INSTALL"); !bunInstall.empty())
+    AppendUniqueDir(dirs, seen, fs::path(bunInstall) / "bin", true);
+  if (!home.empty())
+    AppendUniqueDir(dirs, seen, home / ".bun" / "bin", true);
+
+  if (std::string pnpmHome = GetEnvString("PNPM_HOME"); !pnpmHome.empty())
+    AppendUniqueDir(dirs, seen, fs::path(pnpmHome), true);
+  if (!home.empty()) {
+#ifdef __APPLE__
+    AppendUniqueDir(dirs, seen, home / "Library" / "pnpm", true);
+#endif
+    AppendUniqueDir(dirs, seen, home / ".local" / "share" / "pnpm", true);
+    AppendUniqueDir(dirs, seen, home / ".pnpm", true);
+    AppendUniqueDir(dirs, seen, home / ".npm-global" / "bin", true);
+    AppendUniqueDir(dirs, seen, home / ".npm" / "bin", true);
+    AppendUniqueDir(dirs, seen, home / ".npm-packages" / "bin", true);
+    AppendUniqueDir(dirs, seen, home / ".yarn" / "bin", true);
+    AppendUniqueDir(dirs, seen,
+                    home / ".config" / "yarn" / "global" / "node_modules" /
+                        ".bin",
+                    true);
+  }
+
+  if (std::string nPrefix = GetEnvString("N_PREFIX"); !nPrefix.empty())
+    AppendUniqueDir(dirs, seen, fs::path(nPrefix) / "bin", true);
+  if (!home.empty()) {
+    AppendUniqueDir(dirs, seen, home / "n" / "bin", true);
+    AppendUniqueDir(dirs, seen, home / ".nix-profile" / "bin", true);
+  }
+  if (std::string user = GetEnvString("USER"); !user.empty())
+    AppendUniqueDir(dirs, seen, fs::path("/etc/profiles/per-user") / user / "bin",
+                    true);
+
+  // 3. System / package-manager locations (crucial for macOS .app bundles
+  // launched from Finder/Dock where launchd sets PATH=/usr/bin:/bin:...).
+#ifdef __APPLE__
+  AppendUniqueDir(dirs, seen, "/opt/homebrew/bin", true);
+  AppendUniqueDir(dirs, seen, "/opt/homebrew/sbin", true);
+  AppendUniqueDir(dirs, seen, "/usr/local/bin", true);
+  AppendUniqueDir(dirs, seen, "/usr/local/sbin", true);
+  AppendHomebrewNodeOptDirs(dirs, seen, "/opt/homebrew");
+  AppendHomebrewNodeOptDirs(dirs, seen, "/usr/local");
+  AppendUniqueDir(dirs, seen, "/opt/local/bin", true);
+  AppendUniqueDir(dirs, seen, "/opt/local/sbin", true);
+  AppendLinesFromPathFile(dirs, seen, "/etc/paths");
+  {
+    std::error_code ec;
+    const fs::path pathsD("/etc/paths.d");
+    if (fs::is_directory(pathsD, ec)) {
+      std::vector<fs::path> entries;
+      for (const auto &it : fs::directory_iterator(pathsD, ec)) {
+        if (ec)
+          break;
+        if (fs::is_regular_file(it.path(), ec))
+          entries.push_back(it.path());
+      }
+      std::sort(entries.begin(), entries.end());
+      for (const auto &entry : entries)
+        AppendLinesFromPathFile(dirs, seen, entry);
+    }
+  }
+#endif
+  AppendUniqueDir(dirs, seen, "/nix/var/nix/profiles/default/bin", true);
+  AppendUniqueDir(dirs, seen, "/run/current-system/sw/bin", true);
+  AppendUniqueDir(dirs, seen, "/usr/local/bin", true);
+  AppendUniqueDir(dirs, seen, "/usr/bin", true);
+  AppendUniqueDir(dirs, seen, "/bin", true);
+  AppendUniqueDir(dirs, seen, "/usr/sbin", true);
+  AppendUniqueDir(dirs, seen, "/sbin", true);
+#endif
+
+  return dirs;
+}
+
+std::optional<std::string>
+FindBinaryInDirs(const std::string &name,
+                 const std::vector<std::string> &dirs) {
+  if (name.empty())
+    return std::nullopt;
+
+#ifdef _WIN32
+  auto hasWinExecExt = [](const std::string &s) {
+    const std::string ext = fs::path(s).extension().string();
+    std::string lower = ext;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return lower == ".exe" || lower == ".cmd" || lower == ".bat" ||
+           lower == ".com";
+  };
+  const std::vector<std::string> exts =
+      hasWinExecExt(name) ? std::vector<std::string>{""}
+                          : std::vector<std::string>{".exe", ".cmd", ".bat"};
+#else
+  const std::vector<std::string> exts = {""};
+#endif
+
+  if (HasPathSeparator(name)) {
+    for (const auto &ext : exts) {
+      fs::path candidate(name + ext);
+      if (IsExecutableFile(candidate))
+        return candidate.lexically_normal().string();
+    }
+    return std::nullopt;
+  }
+
+  for (const auto &dir : dirs) {
+    if (dir.empty())
+      continue;
+    for (const auto &ext : exts) {
+      fs::path candidate = fs::path(dir) / (name + ext);
+      if (IsExecutableFile(candidate))
+        return candidate.lexically_normal().string();
+    }
+  }
+  return std::nullopt;
+}
+
+std::string JoinArgsSuffix(const std::vector<std::string> &args) {
+  std::string out;
+  for (const auto &a : args) {
+    out.push_back(' ');
+    out += a;
+  }
+  return out;
+}
+
+void AugmentSpecPathEnv(AcpLaunchSpec &spec,
+                        const std::vector<std::string> &priorityDirs,
+                        const std::vector<std::string> &searchDirs) {
+  // Respect any explicit PATH override provided by the user in extraEnv.
+  for (const auto &[k, v] : spec.env) {
+    if (IsPathEnvKey(k))
+      return;
+  }
+
+  const std::string inheritedPath = GetEnvString("PATH");
+  std::vector<std::string> merged;
+  std::unordered_set<std::string> seen;
+
+  AppendPathEntries(merged, seen, inheritedPath, false);
+  for (const auto &dir : priorityDirs)
+    AppendUniqueDir(merged, seen, fs::path(dir), false);
+  for (const auto &dir : searchDirs)
+    AppendUniqueDir(merged, seen, fs::path(dir), false);
+
+  if (merged.empty())
+    return;
+
+  std::string joined;
+  for (size_t i = 0; i < merged.size(); ++i) {
+    if (i > 0)
+      joined.push_back(kPathListSep);
+    joined += merged[i];
+  }
+
+  if (joined != inheritedPath)
+    spec.env.emplace_back("PATH", std::move(joined));
+}
+
+void ResolveJsPackageProvider(const std::string &nativeBin,
+                              const std::vector<std::string> &nativeArgs,
+                              const std::string &packageName,
+                              const std::vector<std::string> &packageArgs,
+                              const std::vector<std::string> &searchDirs,
+                              AcpLaunchSpec &spec,
+                              std::vector<std::string> &priorityDirs) {
+  // 1. Prefer a directly installed native/global CLI binary when present.
+  if (auto nativePath = FindBinaryInDirs(nativeBin, searchDirs)) {
+    spec.argv.push_back(*nativePath);
+    spec.argv.insert(spec.argv.end(), nativeArgs.begin(), nativeArgs.end());
+    spec.description = *nativePath + JoinArgsSuffix(nativeArgs);
+    const std::string parentDir = fs::path(*nativePath).parent_path().string();
+    if (!parentDir.empty())
+      priorityDirs.push_back(parentDir);
+    return;
+  }
+
+  // 2. Try Node.js (`npx` + `node`). Require `node` alongside or in searchDirs
+  // so a broken/orphan `npx` shim falls through cleanly to Bun.
+  if (auto npxPath = FindBinaryInDirs("npx", searchDirs)) {
+    const std::string npxDir = fs::path(*npxPath).parent_path().string();
+    std::optional<std::string> nodePath;
+    if (!npxDir.empty())
+      nodePath = FindBinaryInDirs("node", {npxDir});
+    if (!nodePath)
+      nodePath = FindBinaryInDirs("node", searchDirs);
+
+    if (nodePath) {
+      spec.argv = {*npxPath, "-y", packageName};
+      spec.argv.insert(spec.argv.end(), packageArgs.begin(), packageArgs.end());
+      spec.description =
+          *npxPath + " -y " + packageName + JoinArgsSuffix(packageArgs);
+      if (!npxDir.empty())
+        priorityDirs.push_back(npxDir);
+      const std::string nodeDir = fs::path(*nodePath).parent_path().string();
+      if (!nodeDir.empty())
+        priorityDirs.push_back(nodeDir);
+      return;
+    }
+  }
+
+  // 3. Fallback to Bun (`bunx --bun` or `bun x --bun`). `--bun` overrides
+  // `#!/usr/bin/env node` shebangs so packages run even without Node.js.
+  if (auto bunxPath = FindBinaryInDirs("bunx", searchDirs)) {
+    spec.argv = {*bunxPath, "--bun", packageName};
+    spec.argv.insert(spec.argv.end(), packageArgs.begin(), packageArgs.end());
+    spec.description =
+        *bunxPath + " --bun " + packageName + JoinArgsSuffix(packageArgs);
+    const std::string bunDir = fs::path(*bunxPath).parent_path().string();
+    if (!bunDir.empty())
+      priorityDirs.push_back(bunDir);
+    return;
+  }
+
+  if (auto bunPath = FindBinaryInDirs("bun", searchDirs)) {
+    spec.argv = {*bunPath, "x", "--bun", packageName};
+    spec.argv.insert(spec.argv.end(), packageArgs.begin(), packageArgs.end());
+    spec.description =
+        *bunPath + " x --bun " + packageName + JoinArgsSuffix(packageArgs);
+    const std::string bunDir = fs::path(*bunPath).parent_path().string();
+    if (!bunDir.empty())
+      priorityDirs.push_back(bunDir);
+    return;
+  }
+
+  // 4. Nothing found: keep a deterministic fallback argv for diagnostics.
+  spec.argv = {"npx", "-y", packageName};
+  spec.argv.insert(spec.argv.end(), packageArgs.begin(), packageArgs.end());
+  spec.description = "npx -y " + packageName + JoinArgsSuffix(packageArgs) +
+                     " (neither npx/node nor bunx/bun found)";
 }
 
 bool IsSafeReadOnlyTool(const acp::ToolCall &tc) {
@@ -300,10 +877,13 @@ std::vector<std::string> SplitCommandLine(const std::string &commandLine) {
   return out;
 }
 
-AcpLaunchSpec ResolveAcpProviderLaunch(AcpProvider provider,
-                                       const AcpProviderConfig &config) {
+AcpLaunchSpec
+ResolveAcpProviderLaunchInDirs(AcpProvider provider,
+                               const AcpProviderConfig &config,
+                               const std::vector<std::string> &searchDirs) {
   AcpLaunchSpec spec;
   spec.env = config.extraEnv;
+  std::vector<std::string> priorityDirs;
 
   if (provider == AcpProvider::ClaudeCode) {
     // Prevent Claude Code from refusing to start if the Editor itself was
@@ -314,43 +894,60 @@ AcpLaunchSpec ResolveAcpProviderLaunch(AcpProvider provider,
   if (!config.customCommand.empty()) {
     spec.argv = SplitCommandLine(config.customCommand);
     spec.description = "Custom: " + config.customCommand;
+    if (!spec.argv.empty()) {
+      if (!HasPathSeparator(spec.argv[0])) {
+        if (auto resolved = FindBinaryInDirs(spec.argv[0], searchDirs)) {
+          spec.argv[0] = *resolved;
+          const std::string binDir = fs::path(*resolved).parent_path().string();
+          if (!binDir.empty())
+            priorityDirs.push_back(binDir);
+        }
+      } else if (IsExecutableFile(fs::path(spec.argv[0]))) {
+        const std::string binDir = fs::path(spec.argv[0]).parent_path().string();
+        if (!binDir.empty())
+          priorityDirs.push_back(binDir);
+      }
+    }
+    AugmentSpecPathEnv(spec, priorityDirs, searchDirs);
     return spec;
   }
 
   switch (provider) {
   case AcpProvider::ClaudeCode:
-    if (BinaryExistsOnPath("claude-agent-acp")) {
-      spec.argv = {"claude-agent-acp"};
-      spec.description = "claude-agent-acp (PATH)";
-    } else {
-      spec.argv = {"npx", "-y", "@agentclientprotocol/claude-agent-acp"};
-      spec.description = "npx -y @agentclientprotocol/claude-agent-acp";
-    }
+    ResolveJsPackageProvider("claude-agent-acp", {},
+                             "@agentclientprotocol/claude-agent-acp", {},
+                             searchDirs, spec, priorityDirs);
     break;
   case AcpProvider::Antigravity:
-    spec.argv = {"agy", "acp"};
-    spec.description = "agy acp";
+    if (auto agyPath = FindBinaryInDirs("agy", searchDirs)) {
+      spec.argv = {*agyPath, "acp"};
+      spec.description = *agyPath + " acp";
+      const std::string agyDir = fs::path(*agyPath).parent_path().string();
+      if (!agyDir.empty())
+        priorityDirs.push_back(agyDir);
+    } else {
+      spec.argv = {"agy", "acp"};
+      spec.description = "agy acp";
+    }
     break;
   case AcpProvider::Codex:
-    if (BinaryExistsOnPath("codex-acp")) {
-      spec.argv = {"codex-acp"};
-      spec.description = "codex-acp (PATH)";
-    } else {
-      spec.argv = {"npx", "-y", "@agentclientprotocol/codex-acp"};
-      spec.description = "npx -y @agentclientprotocol/codex-acp";
-    }
+    ResolveJsPackageProvider("codex-acp", {}, "@agentclientprotocol/codex-acp",
+                             {}, searchDirs, spec, priorityDirs);
     break;
   case AcpProvider::OpenCode:
-    if (BinaryExistsOnPath("opencode")) {
-      spec.argv = {"opencode", "acp"};
-      spec.description = "opencode acp (PATH)";
-    } else {
-      spec.argv = {"npx", "-y", "opencode-ai", "acp"};
-      spec.description = "npx -y opencode-ai acp";
-    }
+    ResolveJsPackageProvider("opencode", {"acp"}, "opencode-ai", {"acp"},
+                             searchDirs, spec, priorityDirs);
     break;
   }
+
+  AugmentSpecPathEnv(spec, priorityDirs, searchDirs);
   return spec;
+}
+
+AcpLaunchSpec ResolveAcpProviderLaunch(AcpProvider provider,
+                                       const AcpProviderConfig &config) {
+  return ResolveAcpProviderLaunchInDirs(provider, config,
+                                        CollectToolSearchDirs());
 }
 
 bool AcpClient::ResolveSandboxedPath(const std::string &projectRoot,
@@ -920,6 +1517,16 @@ bool AcpClient::Connect(const AcpConnectOptions &options, std::string &error) {
       acp::ClientConnection::spawn(*impl_, spec.argv, spawnOpts);
   if (!connection) {
     error = "Failed to spawn " + spec.description + ": " + spawnErr;
+    if (options.providerConfig.customCommand.empty() &&
+        !HasPathSeparator(spec.argv[0])) {
+      if (options.provider == AcpProvider::Antigravity) {
+        error += " (install Antigravity CLI 'agy' or set a Custom command in "
+                 "Provider & Engine Tools Settings)";
+      } else {
+        error += " (install Node.js or Bun, or set a Custom command in "
+                 "Provider & Engine Tools Settings)";
+      }
+    }
     std::lock_guard lock(impl_->mutex);
     impl_->snapshot.provider = options.provider;
     impl_->snapshot.state = AcpState::Error;

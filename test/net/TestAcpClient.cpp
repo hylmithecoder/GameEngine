@@ -9,9 +9,14 @@
 #include <fstream>
 #include <iostream>
 #include <mutex>
+#include <cstdlib>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 using namespace ilmeee::net;
 using namespace std::chrono_literals;
@@ -343,7 +348,8 @@ int main() {
 
     const auto agy = ResolveAcpProviderLaunch(AcpProvider::Antigravity);
     assert(agy.argv.size() == 2);
-    assert(agy.argv[0] == "agy");
+    assert(fs::path(agy.argv[0]).filename() == "agy" ||
+           fs::path(agy.argv[0]).stem() == "agy");
     assert(agy.argv[1] == "acp");
 
     const auto codex = ResolveAcpProviderLaunch(AcpProvider::Codex);
@@ -356,6 +362,15 @@ int main() {
     assert(std::string(AcpProviderDisplayName(AcpProvider::OpenCode)) == "OpenCode");
     assert(AcpProviderFromId("opencode") == AcpProvider::OpenCode);
 
+    auto findEnv = [](const AcpLaunchSpec &s,
+                      const std::string &key) -> std::optional<std::string> {
+      for (const auto &[k, v] : s.env) {
+        if (k == key)
+          return v;
+      }
+      return std::nullopt;
+    };
+
     AcpProviderConfig custom;
     custom.customCommand = "/opt/custom-agent --acp \"with space\"";
     custom.extraEnv = {{"MY_KEY", "123"}};
@@ -364,7 +379,178 @@ int main() {
     assert(resolved.argv.size() == 3);
     assert(resolved.argv[0] == "/opt/custom-agent");
     assert(resolved.argv[2] == "with space");
-    assert(resolved.env.size() == 1 && resolved.env[0].first == "MY_KEY");
+    assert(findEnv(resolved, "MY_KEY") == std::optional<std::string>("123"));
+
+    // 1b. Deterministic runner fallback & PATH augmentation checks
+    auto makeFakeExec = [](const fs::path &p) {
+      fs::create_directories(p.parent_path());
+      std::ofstream out(p, std::ios::binary | std::ios::trunc);
+      out << "#!/bin/sh\nexit 0\n";
+      out.close();
+#ifndef _WIN32
+      ::chmod(p.c_str(), 0755);
+#endif
+    };
+#ifdef _WIN32
+    const std::string kExe = ".cmd";
+#else
+    const std::string kExe = "";
+#endif
+
+    const fs::path binRoot =
+        fs::temp_directory_path() /
+        ("ilmeee_acp_bins_" +
+         std::to_string(
+             std::chrono::steady_clock::now().time_since_epoch().count()));
+
+    // (a) Native binary wins over npx/bunx
+    {
+      const fs::path dir = binRoot / "native";
+      makeFakeExec(dir / ("claude-agent-acp" + kExe));
+      makeFakeExec(dir / ("npx" + kExe));
+      makeFakeExec(dir / ("node" + kExe));
+      makeFakeExec(dir / ("bunx" + kExe));
+      const auto spec = ResolveAcpProviderLaunchInDirs(AcpProvider::ClaudeCode,
+                                                       {}, {dir.string()});
+      assert(spec.argv.size() == 1);
+      assert(spec.argv[0] == (dir / ("claude-agent-acp" + kExe)).string());
+      const auto childPath = findEnv(spec, "PATH");
+      assert(childPath.has_value() &&
+             childPath->find(dir.string()) != std::string::npos);
+    }
+
+    // (b) Node.js (npx + node) preferred over Bun when both exist
+    {
+      const fs::path dir = binRoot / "node_and_bun";
+      makeFakeExec(dir / ("npx" + kExe));
+      makeFakeExec(dir / ("node" + kExe));
+      makeFakeExec(dir / ("bunx" + kExe));
+      makeFakeExec(dir / ("bun" + kExe));
+      const auto spec = ResolveAcpProviderLaunchInDirs(AcpProvider::ClaudeCode,
+                                                       {}, {dir.string()});
+      assert(spec.argv.size() == 3);
+      assert(spec.argv[0] == (dir / ("npx" + kExe)).string());
+      assert(spec.argv[1] == "-y");
+      assert(spec.argv[2] == "@agentclientprotocol/claude-agent-acp");
+      const auto childPath = findEnv(spec, "PATH");
+      assert(childPath.has_value() &&
+             childPath->find(dir.string()) != std::string::npos);
+    }
+
+    // (c) Fallback to `bunx --bun` when Node.js is absent (or npx has no node)
+    {
+      const fs::path dir = binRoot / "orphan_npx_with_bunx";
+      makeFakeExec(dir / ("npx" + kExe)); // intentionally no `node`
+      makeFakeExec(dir / ("bunx" + kExe));
+      const auto spec = ResolveAcpProviderLaunchInDirs(AcpProvider::OpenCode,
+                                                       {}, {dir.string()});
+      assert(spec.argv.size() == 4);
+      assert(spec.argv[0] == (dir / ("bunx" + kExe)).string());
+      assert(spec.argv[1] == "--bun");
+      assert(spec.argv[2] == "opencode-ai");
+      assert(spec.argv[3] == "acp");
+    }
+
+    // (d) Fallback to `bun x --bun` when only `bun` binary exists
+    {
+      const fs::path dir = binRoot / "bun_only";
+      makeFakeExec(dir / ("bun" + kExe));
+      const auto spec =
+          ResolveAcpProviderLaunchInDirs(AcpProvider::Codex, {}, {dir.string()});
+      assert(spec.argv.size() == 4);
+      assert(spec.argv[0] == (dir / ("bun" + kExe)).string());
+      assert(spec.argv[1] == "x");
+      assert(spec.argv[2] == "--bun");
+      assert(spec.argv[3] == "@agentclientprotocol/codex-acp");
+    }
+
+    // (e) Unresolved fallback when no runtime exists
+    {
+      const fs::path dir = binRoot / "empty";
+      fs::create_directories(dir);
+      const auto spec = ResolveAcpProviderLaunchInDirs(AcpProvider::ClaudeCode,
+                                                       {}, {dir.string()});
+      assert(spec.argv.size() == 3);
+      assert(spec.argv[0] == "npx");
+      assert(spec.argv[1] == "-y");
+      assert(spec.argv[2] == "@agentclientprotocol/claude-agent-acp");
+      assert(spec.description.find("neither npx/node nor bunx/bun found") !=
+             std::string::npos);
+    }
+
+    // (f) Custom bare command resolves against searchDirs & respects explicit PATH
+    {
+      const fs::path dir = binRoot / "custom_bare";
+      makeFakeExec(dir / ("my-agent" + kExe));
+      AcpProviderConfig cfg;
+      cfg.customCommand = "my-agent --stdio";
+      cfg.extraEnv = {{"PATH", "/explicit/path"}};
+      const auto spec = ResolveAcpProviderLaunchInDirs(AcpProvider::ClaudeCode,
+                                                       cfg, {dir.string()});
+      assert(spec.argv.size() == 2);
+      assert(spec.argv[0] == (dir / ("my-agent" + kExe)).string());
+      assert(spec.argv[1] == "--stdio");
+      assert(findEnv(spec, "PATH") == std::optional<std::string>("/explicit/path"));
+    }
+
+#ifndef _WIN32
+    // (g) Host fallback discovery (NVM semver + alias/default & BUN_INSTALL)
+    // when inherited PATH is minimal (simulating macOS .app launchd PATH).
+    {
+      struct ScopedEnv {
+        std::string key;
+        std::optional<std::string> prev;
+        ScopedEnv(std::string k, const std::string &val) : key(std::move(k)) {
+          if (const char *old = std::getenv(key.c_str()))
+            prev = std::string(old);
+          ::setenv(key.c_str(), val.c_str(), 1);
+        }
+        ~ScopedEnv() {
+          if (prev)
+            ::setenv(key.c_str(), prev->c_str(), 1);
+          else
+            ::unsetenv(key.c_str());
+        }
+      };
+
+      const fs::path fakeHome = binRoot / "fake_home";
+      const fs::path nvmRoot = fakeHome / ".nvm";
+      const fs::path v18Bin = nvmRoot / "versions" / "node" / "v18.20.0" / "bin";
+      const fs::path v22Bin = nvmRoot / "versions" / "node" / "v22.14.0" / "bin";
+      const fs::path bunRoot = fakeHome / ".bun";
+      makeFakeExec(v18Bin / "npx");
+      makeFakeExec(v18Bin / "node");
+      makeFakeExec(v22Bin / "npx");
+      makeFakeExec(v22Bin / "node");
+      makeFakeExec(bunRoot / "bin" / "bunx");
+
+      ScopedEnv envPath("PATH", "/nonexistent_minimal_bin");
+      ScopedEnv envHome("HOME", fakeHome.string());
+      ScopedEnv envNvm("NVM_DIR", nvmRoot.string());
+      ScopedEnv envBun("BUN_INSTALL", bunRoot.string());
+
+      // Without alias/default, highest semver (v22.14.0) wins over v18.20.0.
+      const auto specLatest = ResolveAcpProviderLaunch(AcpProvider::ClaudeCode);
+      assert(specLatest.argv.size() == 3);
+      assert(specLatest.argv[0] == (v22Bin / "npx").string());
+      const auto latestPath = findEnv(specLatest, "PATH");
+      assert(latestPath.has_value() &&
+             latestPath->find(v22Bin.string()) != std::string::npos);
+
+      // With alias/default = "18", nvm default alias (v18.20.0) wins.
+      fs::create_directories(nvmRoot / "alias");
+      {
+        std::ofstream aliasOut(nvmRoot / "alias" / "default");
+        aliasOut << "18\n";
+      }
+      const auto specAlias = ResolveAcpProviderLaunch(AcpProvider::ClaudeCode);
+      assert(specAlias.argv.size() == 3);
+      assert(specAlias.argv[0] == (v18Bin / "npx").string());
+    }
+#endif
+
+    std::error_code cleanupEc;
+    fs::remove_all(binRoot, cleanupEc);
   }
 
   // Create isolated temp project directory

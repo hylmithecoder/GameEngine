@@ -49,8 +49,19 @@ struct AcpLaunchSpec {
 
 // Resolve argv + env for one of the 4 supported providers (Claude Code,
 // Antigravity, Codex, OpenCode), respecting any user override in `config`.
+// Searches the inherited PATH plus common platform install locations (Homebrew,
+// official Node.js pkg, nvm/fnm/volta/mise/asdf, Bun, etc.) and augments the
+// child process PATH so wrapper scripts (e.g. `#!/usr/bin/env node`) work even
+// when launched from a macOS `.app` bundle with a minimal launchd PATH.
 AcpLaunchSpec ResolveAcpProviderLaunch(AcpProvider provider,
                                        const AcpProviderConfig &config = {});
+
+// Same as ResolveAcpProviderLaunch, but searches only `searchDirs` instead of
+// inspecting host PATH + fallback directories (exposed for deterministic tests).
+AcpLaunchSpec
+ResolveAcpProviderLaunchInDirs(AcpProvider provider,
+                               const AcpProviderConfig &config,
+                               const std::vector<std::string> &searchDirs);
 
 // Parse a command line string into argv tokens (supports single/double quotes).
 std::vector<std::string> SplitCommandLine(const std::string &commandLine);
