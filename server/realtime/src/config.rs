@@ -21,6 +21,7 @@ pub struct Config {
     /// Largest `presence` payload (serialized), in bytes.
     pub max_presence_bytes: usize,
     /// An empty room is forgotten after this long without activity.
+    /// Zero (`Duration::ZERO`, default) disables room expiration.
     pub room_ttl: Duration,
     /// Where rooms are saved so a redeploy does not wipe them. None = memory only.
     pub data_dir: Option<PathBuf>,
@@ -71,7 +72,7 @@ impl Default for Config {
             max_keys_per_room: 50_000,
             max_message_bytes: 1 << 20,
             max_presence_bytes: 4 << 10,
-            room_ttl: Duration::from_secs(7 * 24 * 3600),
+            room_ttl: Duration::ZERO,
             data_dir: None,
             persist_interval: Duration::from_secs(5),
             files_dir: None,

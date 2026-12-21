@@ -259,31 +259,34 @@ impl AppState {
         }
     }
 
-    /// Forgets empty rooms idle for longer than the TTL.
+    /// Forgets empty rooms idle for longer than the TTL (`room_ttl == 0` disables
+    /// room expiration while still running unreferenced blob GC).
     pub fn sweep_idle(&self) {
         let ttl = self.cfg.room_ttl.as_secs();
-        let now = now_unix();
-        let expired: Vec<String> = {
-            let mut rooms = self.rooms();
-            let names: Vec<String> = rooms
-                .iter()
-                .filter(|(_, r)| {
-                    r.peers.is_empty() && now.saturating_sub(r.state.updated_unix) > ttl
-                })
-                .map(|(n, _)| n.clone())
-                .collect();
-            for n in &names {
-                rooms.remove(n);
-            }
-            names
-        };
-        for name in expired {
-            tracing::info!(room = %name, "room expired");
-            if let Some(dir) = &self.cfg.data_dir {
-                persist::remove_room(dir, &name);
-            }
-            if let Some(f) = &self.files {
-                f.remove_manifest(&name);
+        if ttl > 0 {
+            let now = now_unix();
+            let expired: Vec<String> = {
+                let mut rooms = self.rooms();
+                let names: Vec<String> = rooms
+                    .iter()
+                    .filter(|(_, r)| {
+                        r.peers.is_empty() && now.saturating_sub(r.state.updated_unix) > ttl
+                    })
+                    .map(|(n, _)| n.clone())
+                    .collect();
+                for n in &names {
+                    rooms.remove(n);
+                }
+                names
+            };
+            for name in expired {
+                tracing::info!(room = %name, "room expired");
+                if let Some(dir) = &self.cfg.data_dir {
+                    persist::remove_room(dir, &name);
+                }
+                if let Some(f) = &self.files {
+                    f.remove_manifest(&name);
+                }
             }
         }
         if let Some(f) = &self.files {
@@ -1766,5 +1769,92 @@ pub async fn housekeeping(app: Arc<AppState>) {
         })
         .await;
         rounds += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn old_room(updated_unix: u64) -> RoomState {
+        RoomState {
+            updated_unix,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn sweep_idle_keeps_old_rooms_when_ttl_is_zero() {
+        let dir = std::env::temp_dir().join(format!(
+            "ilmeee-rt-keep-ttl0-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let state = old_room(1);
+        persist::save_room(&dir, "ancient", &state).unwrap();
+
+        let cfg = Config {
+            data_dir: Some(dir.clone()),
+            store_blobs: true,
+            ..Config::default()
+        };
+        assert_eq!(cfg.room_ttl, Duration::ZERO);
+
+        let mut saved = HashMap::new();
+        saved.insert("ancient".to_string(), state);
+        let app = AppState::new(cfg, saved);
+        app.files()
+            .unwrap()
+            .put_manifest("ancient", Manifest::default(), 10, 100, 1)
+            .unwrap();
+
+        app.sweep_idle();
+
+        assert_eq!(app.room_count(), 1);
+        assert!(dir.join("ancient.json").is_file());
+        assert!(app.files().unwrap().manifest("ancient").is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sweep_idle_expires_old_rooms_when_ttl_is_positive() {
+        let dir = std::env::temp_dir().join(format!(
+            "ilmeee-rt-expire-ttl-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ancient = old_room(1);
+        let fresh = old_room(now_unix());
+        persist::save_room(&dir, "ancient", &ancient).unwrap();
+        persist::save_room(&dir, "fresh", &fresh).unwrap();
+
+        let cfg = Config {
+            data_dir: Some(dir.clone()),
+            store_blobs: true,
+            room_ttl: Duration::from_secs(60),
+            ..Config::default()
+        };
+
+        let mut saved = HashMap::new();
+        saved.insert("ancient".to_string(), ancient);
+        saved.insert("fresh".to_string(), fresh);
+        let app = AppState::new(cfg, saved);
+        app.files()
+            .unwrap()
+            .put_manifest("ancient", Manifest::default(), 10, 100, 1)
+            .unwrap();
+        app.files()
+            .unwrap()
+            .put_manifest("fresh", Manifest::default(), 10, 100, now_unix())
+            .unwrap();
+
+        app.sweep_idle();
+
+        assert_eq!(app.room_count(), 1);
+        assert!(!dir.join("ancient.json").is_file());
+        assert!(dir.join("fresh.json").is_file());
+        assert!(app.files().unwrap().manifest("ancient").is_none());
+        assert!(app.files().unwrap().manifest("fresh").is_some());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

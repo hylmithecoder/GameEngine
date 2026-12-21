@@ -43,7 +43,7 @@ upload ke servertunnel (sama seperti projectmanager-autolift).
 
 Token buat dengan `openssl rand -hex 24`. Opsional: `RT_MAX_ROOMS` (256),
 `RT_MAX_PEERS` (32/room), `RT_MAX_KEYS` (50000/room), `RT_MAX_MESSAGE_BYTES`
-(1 MiB), `RT_ROOM_TTL_SECS` (7 hari; room kosong lebih lama dari ini dihapus),
+(1 MiB), `RT_ROOM_TTL_SECS` (`0` = tidak pernah dihapus otomatis; isi detik > 0 untuk menghapus room kosong yang lebih lama dari batas ini),
 `RT_DATA_DIR` (default `$HOME/rooms`; kosong = tanpa simpan ke disk),
 `RT_MAX_VOICE` (16 orang voice/room), `RT_CHAT_HISTORY` (500 pesan/room),
 `RT_MAX_CHAT_CHARS` (2000), `RUST_LOG` (default `info`). `HOST`/`PORT` diisi
