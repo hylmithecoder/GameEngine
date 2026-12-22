@@ -278,7 +278,7 @@ protected:
       break;
     case SDL_EVENT_FINGER_MOTION: {
       auto it = fingers_.find((int64_t)event.tfinger.fingerID);
-      if (it == fingers_.end()) break;
+      if (it == fingers_.end() || it->second.released) break;
       it->second.pos =
           ImVec2(event.tfinger.x * display.x, event.tfinger.y * display.y);
       if (!it->second.fresh && it->second.element.empty())
@@ -287,9 +287,16 @@ protected:
       break;
     }
     case SDL_EVENT_FINGER_UP:
-    case SDL_EVENT_FINGER_CANCELED:
-      fingers_.erase((int64_t)event.tfinger.fingerID);
+    case SDL_EVENT_FINGER_CANCELED: {
+      auto it = fingers_.find((int64_t)event.tfinger.fingerID);
+      if (it != fingers_.end()) {
+        if (it->second.fresh)
+          it->second.released = true; // let DrawGameUI deliver a quick tap once
+        else
+          fingers_.erase(it);
+      }
       break;
+    }
     default:
       break;
     }
@@ -344,7 +351,11 @@ protected:
                   live_.updateMs / n, live_.mediaMs / n,
                   live_.movementMs / n, live_.physicsMs / n,
                   live_.scriptsMs / n, live_.animationMs / n, live_.sceneMs / n,
-                  ResidentMiB(), swapChainExtent.width, swapChainExtent.height,
+                  ResidentMiB(),
+                  lastRenderWidth_ > 0 ? (unsigned)lastRenderWidth_
+                                       : swapChainExtent.width,
+                  lastRenderHeight_ > 0 ? (unsigned)lastRenderHeight_
+                                        : swapChainExtent.height,
                   renderer_ ? renderer_->GetMesh3DCount() : size_t{0},
                   paused_ ? "true" : "false");
     SDL_Log("%s", line);
@@ -379,16 +390,19 @@ protected:
         duration<double>(now - stats_.windowStart).count();
     if (windowS < 5.0)
       return;
-    char line[320];
+    char line[384];
     std::snprintf(line, sizeof line,
                   "[Perf] %.1f fps | per frame: update %.1f ms (media %.1f), "
                   "movement %.1f, physics %.1f, scripts %.1f, animation %.1f, "
-                  "scene %.1f ms, worst frame %.1f ms",
+                  "scene %.1f ms (drawn %zu, culled %zu, %dx%d), worst frame %.1f ms",
                   stats_.frames / windowS, stats_.updateMs / stats_.frames,
                   stats_.mediaMs / stats_.frames,
                   stats_.movementMs / stats_.frames, stats_.physicsMs / stats_.frames,
                   stats_.scriptsMs / stats_.frames, stats_.animationMs / stats_.frames,
-                  stats_.sceneMs / stats_.frames, stats_.worstMs);
+                  stats_.sceneMs / stats_.frames,
+                  renderer_ ? renderer_->GetLastDrawnMeshCount() : size_t{0},
+                  renderer_ ? renderer_->GetLastCulledMeshCount() : size_t{0},
+                  lastRenderWidth_, lastRenderHeight_, stats_.worstMs);
     SDL_Log("%s", line); // straight to logcat / stderr, unbuffered
     stats_ = FrameStats{};
   }
@@ -460,6 +474,16 @@ protected:
     bool rendered = false;
     if (renderer_ && error_.empty()) {
       int w = (int)swapChainExtent.width, h = (int)swapChainExtent.height;
+#ifdef __ANDROID__
+      // Render the 3D scene at 75% resolution on mobile (~56% pixel count) and
+      // let the linear sampler upscale into the fullscreen ImGui image, while
+      // Game UI stays crisp at native screen resolution.
+      if (screenshotPath_.empty() && w > 320 && h > 180) {
+        constexpr float kAndroidRenderScale = 0.75f;
+        w = std::max(320, ((int)std::lround(w * kAndroidRenderScale)) & ~1);
+        h = std::max(180, ((int)std::lround(h * kAndroidRenderScale)) & ~1);
+      }
+#endif
       if (w > 0 && h > 0) {
         renderer_->SetViewportSize(w, h);
         if (!paused_ || !hasFrame_ || w != lastRenderWidth_ ||

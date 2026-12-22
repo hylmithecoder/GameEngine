@@ -69,12 +69,14 @@ bool SaveGameUI(const std::string &path, const GameUI &ui,
 using UiAxisMap = std::unordered_map<std::string, glm::vec2>;
 
 // Fingers on the game view, kept by the caller across frames: add one on
-// SDL_EVENT_FINGER_DOWN, move it on MOTION, erase it on UP. A finger that
-// lands on a joystick or button belongs to it until lifted, so two sticks
-// work at once; `element` stays empty for fingers on the open view.
+// SDL_EVENT_FINGER_DOWN, move it on MOTION, erase it on UP (or mark `released`
+// when `fresh` is still true so a quick tap within one frame still fires once).
+// A finger that lands on a joystick or button belongs to it until lifted, so
+// two sticks work at once; `element` stays empty for fingers on the open view.
 struct UiFinger {
-  ImVec2 pos;        // window coordinates, like ImGui's mouse
-  bool fresh = true; // went down since the last DrawGameUI
+  ImVec2 pos;            // window coordinates, like ImGui's mouse
+  bool fresh = true;     // went down since the last DrawGameUI
+  bool released = false; // lifted before DrawGameUI saw its down event
   std::string element;
 };
 using UiFingers = std::unordered_map<int64_t, UiFinger>;

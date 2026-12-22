@@ -48,19 +48,22 @@ vec3 ExtraLights(vec3 N, vec3 P) {
             L = normalize(pr.xyz);
         } else {
             vec3 toLight = pr.xyz - P;
-            float dist = length(toLight);
+            float dist2 = dot(toLight, toLight);
+            if (dist2 >= pr.w * pr.w) continue;
+            float dist = sqrt(dist2);
             L = toLight / max(dist, 1e-4);
-            atten = clamp(1.0 - dist / pr.w, 0.0, 1.0);
+            atten = 1.0 - dist / pr.w;
             atten *= atten; // softer, more lamp-like pool of light
         }
+        float ndotl = dot(N, L);
+        if (ndotl <= 0.0) continue;
         vec4 dc = scene.extraDirCone[i];
         if (dc.w > -1.5) {
             float cosAngle = dot(-L, normalize(dc.xyz));
             float cosInner = mix(1.0, dc.w, 0.4);
             atten *= smoothstep(dc.w, cosInner, cosAngle);
         }
-        sum += scene.extraColor[i].rgb * scene.extraColor[i].w *
-               max(dot(N, L), 0.0) * atten;
+        sum += scene.extraColor[i].rgb * scene.extraColor[i].w * ndotl * atten;
     }
     return sum;
 }

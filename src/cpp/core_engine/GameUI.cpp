@@ -387,6 +387,13 @@ std::string DrawGameUI(
     draw->PushClipRect(origin, ImVec2(origin.x + size.x, origin.y + size.y), true);
   const bool hovered = ImGui::IsWindowHovered();
   const ImVec2 mouse = ImGui::GetIO().MousePos;
+  // When native multi-touch (`fingers`) is active, SDL3 still synthesizes
+  // mouse events (`SDL_TOUCH_MOUSEID`) that ImGui marks as TouchScreen and
+  // trickles to the next frame — ignore those on mouse paths so a single tap
+  // cannot fire `pressed` twice across adjacent frames or keep sticks held
+  // after finger-up. Physical/desktop mice still report MouseSource_Mouse.
+  const bool syntheticTouchMouse =
+      fingers && ImGui::GetIO().MouseSource == ImGuiMouseSource_TouchScreen;
   const auto press = [&](uint64_t id) {
     if (pressed && std::find(pressed->begin(), pressed->end(), id) == pressed->end())
       pressed->push_back(id);
@@ -412,7 +419,8 @@ std::string DrawGameUI(
     // Clicks and taps are reported for every kind without capturing the
     // mouse, so a Text or Image still lets a camera drag start on it.
     if (interactive && pressed) {
-      if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+      if (!syntheticTouchMouse && hovered &&
+          ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
           mouse.x >= pos.x && mouse.x < max.x && mouse.y >= pos.y &&
           mouse.y < max.y)
         press(e.objectId);
@@ -427,6 +435,7 @@ std::string DrawGameUI(
     if (fingers && interactive &&
         (e.kind == UiKind::Joystick || e.kind == UiKind::Button)) {
       for (auto &[id, f] : *fingers) {
+        if (f.released) continue;
         if (f.fresh && f.element.empty() && f.pos.x >= pos.x &&
             f.pos.x < max.x && f.pos.y >= pos.y && f.pos.y < max.y)
           f.element = e.id;
@@ -442,15 +451,19 @@ std::string DrawGameUI(
       const float travel = radius * 0.6f;
       glm::vec2 value(0.0f);
       if (interactive) {
-        ImGui::PushID(e.id.c_str());
-        ImGui::SetCursorScreenPos(pos);
-        ImGui::InvisibleButton("##game-ui-joystick", ImVec2(w, h));
-        const bool held = finger || ImGui::IsItemActive();
-        ImGui::PopID();
+        bool mouseHeld = false;
+        if (!syntheticTouchMouse) {
+          ImGui::PushID(e.id.c_str());
+          ImGui::SetCursorScreenPos(pos);
+          ImGui::InvisibleButton("##game-ui-joystick", ImVec2(w, h));
+          mouseHeld = ImGui::IsItemActive();
+          ImGui::PopID();
+        }
+        const bool held = finger || mouseHeld;
         if (held && travel > 0.0f) {
-          const ImVec2 mouse = finger ? finger->pos : ImGui::GetIO().MousePos;
-          value = {(mouse.x - center.x) / travel,
-                   (center.y - mouse.y) / travel};
+          const ImVec2 stickPos = finger ? finger->pos : ImGui::GetIO().MousePos;
+          value = {(stickPos.x - center.x) / travel,
+                   (center.y - stickPos.y) / travel};
           const float length = std::sqrt(value.x * value.x + value.y * value.y);
           if (length > 1.0f) value /= length;
           if (axes) (*axes)[e.id] = value;
@@ -480,7 +493,8 @@ std::string DrawGameUI(
           ? imageTexture(e.imagePath) : ImTextureID{};
       if (sprite) {
         const bool held = interactive &&
-            (finger || (hovered && ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
+            (finger || (!syntheticTouchMouse && hovered &&
+                        ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
                         mouse.x >= pos.x && mouse.x < max.x &&
                         mouse.y >= pos.y && mouse.y < max.y));
         const float shade = held ? 0.7f : 1.0f;
@@ -523,9 +537,18 @@ std::string DrawGameUI(
   }
   draw->PopClipRect();
   ImGui::SetCursorScreenPos(oldCursor);
-  // Fingers not claimed on their first frame stay free (camera look).
-  if (fingers)
-    for (auto &[id, f] : *fingers) f.fresh = false;
+  // Fingers not claimed on their first frame stay free (camera look); quick
+  // taps that already went up before DrawGameUI ran are discarded after firing.
+  if (fingers) {
+    for (auto it = fingers->begin(); it != fingers->end();) {
+      if (it->second.released) {
+        it = fingers->erase(it);
+      } else {
+        it->second.fresh = false;
+        ++it;
+      }
+    }
+  }
   return clicked;
 }
 

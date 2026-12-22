@@ -314,6 +314,10 @@ target_link_libraries(TestAcpClient PRIVATE ilmeee_net acp::acp)
 add_executable(TestTransformMath test/TestTransformMath.cpp)
 target_link_libraries(TestTransformMath PRIVATE glm::glm)
 
+add_executable(TestFrustum test/TestFrustum.cpp)
+target_include_directories(TestFrustum PRIVATE ${CMAKE_SOURCE_DIR}/include)
+target_link_libraries(TestFrustum PRIVATE glm::glm)
+
 add_executable(TestPMXLoader test/TestPMXLoader.cpp
     src/cpp/core_engine/PMXLoader.cpp)
 target_include_directories(TestPMXLoader PRIVATE ${CMAKE_SOURCE_DIR}/include

@@ -85,6 +85,9 @@ public:
   void SetAsyncSubmit(bool on) { asyncSubmit = on; }
   // Blocks until the last scene pass has finished on the GPU.
   void WaitOffscreenWork();
+  // Mesh draw/cull telemetry from the last DrawMeshes() pass.
+  size_t GetLastDrawnMeshCount() const { return lastDrawnMeshCount_; }
+  size_t GetLastCulledMeshCount() const { return lastCulledMeshCount_; }
 
   // Vulkan external initialization
   void SetVulkanContext(VkDevice device, VkPhysicalDevice physicalDevice,
@@ -112,12 +115,23 @@ private:
   VkCommandPool commandPool = VK_NULL_HANDLE;
   VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
 
-  // Last offscreen pass still in flight (async mode).
+  // Persistent offscreen command buffer & async fence.
   bool asyncSubmit = false;
+  bool offscreenCmdPending = false;
   VkFence offscreenFence = VK_NULL_HANDLE;
   VkCommandBuffer offscreenCmd = VK_NULL_HANDLE;
-  // Submits a recorded offscreen command buffer and takes ownership of it.
+  // Waits for any in-flight offscreen work and returns the reset command buffer.
+  VkCommandBuffer AcquireOffscreenCmd();
+  // Submits the recorded offscreen command buffer.
   void SubmitOffscreenCommands(VkCommandBuffer cmd);
+
+  // Reusable per-frame draw scratch buffers & culling telemetry.
+  mutable std::vector<size_t> drawOrderScratch_;
+  mutable std::vector<size_t> outlineListScratch_;
+  mutable std::vector<float> viewDepthScratch_;
+  mutable std::vector<glm::mat4> worldModelScratch_;
+  mutable size_t lastDrawnMeshCount_ = 0;
+  mutable size_t lastCulledMeshCount_ = 0;
 
   // Offscreen resources
   struct Offscreen {

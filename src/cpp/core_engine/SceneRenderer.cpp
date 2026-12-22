@@ -15,6 +15,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include "../../../include/core_engine/TransformMath.hpp"
+#include "../../../include/core_engine/Frustum.hpp"
 #include <imgui_impl_vulkan.h>
 #include <iostream>
 #include <limits>
@@ -38,6 +39,10 @@ SceneRenderer::~SceneRenderer() {
   if (device != VK_NULL_HANDLE) {
     vkDeviceWaitIdle(device);
     WaitOffscreenWork();
+    if (offscreenCmd != VK_NULL_HANDLE) {
+      vkFreeCommandBuffers(device, commandPool, 1, &offscreenCmd);
+      offscreenCmd = VK_NULL_HANDLE;
+    }
     if (offscreenFence != VK_NULL_HANDLE)
       vkDestroyFence(device, offscreenFence, nullptr);
     for (auto &[id, t] : dynamicTextures)
@@ -510,19 +515,10 @@ uint32_t SceneRenderer::findMemoryType(uint32_t typeFilter,
 void SceneRenderer::RenderSceneToTexture(const Scene &scene) {
   if (device == VK_NULL_HANDLE || offscreen.framebuffer == VK_NULL_HANDLE)
     return;
-  WaitOffscreenWork();
-  UpdateWorldTexts();
-
-  VkCommandBufferAllocateInfo allocInfo{};
-  allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-  allocInfo.commandPool = commandPool;
-  allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-  allocInfo.commandBufferCount = 1;
-
-  VkCommandBuffer cmd;
-  if (vkAllocateCommandBuffers(device, &allocInfo, &cmd) != VK_SUCCESS) {
+  VkCommandBuffer cmd = AcquireOffscreenCmd();
+  if (cmd == VK_NULL_HANDLE)
     return;
-  }
+  UpdateWorldTexts();
 
   VkCommandBufferBeginInfo beginInfo{};
   beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
@@ -613,6 +609,22 @@ void SceneRenderer::RenderSceneToTexture(const Scene &scene) {
   SubmitOffscreenCommands(cmd);
 }
 
+VkCommandBuffer SceneRenderer::AcquireOffscreenCmd() {
+  WaitOffscreenWork();
+  if (offscreenCmd == VK_NULL_HANDLE) {
+    VkCommandBufferAllocateInfo allocInfo{};
+    allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    allocInfo.commandPool = commandPool;
+    allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    allocInfo.commandBufferCount = 1;
+    if (vkAllocateCommandBuffers(device, &allocInfo, &offscreenCmd) != VK_SUCCESS)
+      return VK_NULL_HANDLE;
+  } else {
+    vkResetCommandBuffer(offscreenCmd, 0);
+  }
+  return offscreenCmd;
+}
+
 void SceneRenderer::SubmitOffscreenCommands(VkCommandBuffer cmd) {
   VkSubmitInfo submitInfo{};
   submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
@@ -621,7 +633,8 @@ void SceneRenderer::SubmitOffscreenCommands(VkCommandBuffer cmd) {
   if (!asyncSubmit) {
     vkQueueSubmit(graphicsQueue, 1, &submitInfo, VK_NULL_HANDLE);
     vkQueueWaitIdle(graphicsQueue);
-    vkFreeCommandBuffers(device, commandPool, 1, &cmd);
+    if (cmd != offscreenCmd)
+      vkFreeCommandBuffers(device, commandPool, 1, &cmd);
     return;
   }
   if (offscreenFence == VK_NULL_HANDLE) {
@@ -632,15 +645,14 @@ void SceneRenderer::SubmitOffscreenCommands(VkCommandBuffer cmd) {
     vkResetFences(device, 1, &offscreenFence);
   }
   vkQueueSubmit(graphicsQueue, 1, &submitInfo, offscreenFence);
-  offscreenCmd = cmd; // freed once the fence has signalled
+  offscreenCmdPending = true;
 }
 
 void SceneRenderer::WaitOffscreenWork() {
-  if (offscreenCmd == VK_NULL_HANDLE)
+  if (!offscreenCmdPending)
     return;
   vkWaitForFences(device, 1, &offscreenFence, VK_TRUE, UINT64_MAX);
-  vkFreeCommandBuffers(device, commandPool, 1, &offscreenCmd);
-  offscreenCmd = VK_NULL_HANDLE;
+  offscreenCmdPending = false;
 }
 
 VkDescriptorSet SceneRenderer::GetViewportDescriptorSet() const {
@@ -1111,6 +1123,12 @@ void SceneRenderer::InitMeshPipeline() {
 
   VkShaderModule vert = LoadShader("assets/shaders/vulkan/scene_mesh.vert.spv");
   VkShaderModule frag = LoadShader("assets/shaders/vulkan/scene_mesh.frag.spv");
+  VkShaderModule opaqueFrag = VK_NULL_HANDLE;
+  try {
+    opaqueFrag = LoadShader("assets/shaders/vulkan/scene_mesh_opaque.frag.spv");
+  } catch (...) {
+    opaqueFrag = VK_NULL_HANDLE;
+  }
 
   VkPipelineShaderStageCreateInfo stages[2]{};
   stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -1119,7 +1137,7 @@ void SceneRenderer::InitMeshPipeline() {
   stages[0].pName = "main";
   stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
   stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-  stages[1].module = frag;
+  stages[1].module = opaqueFrag != VK_NULL_HANDLE ? opaqueFrag : frag;
   stages[1].pName = "main";
 
   VkVertexInputBindingDescription binding{};
@@ -1317,8 +1335,8 @@ void SceneRenderer::InitMeshPipeline() {
     rs.polygonMode = VK_POLYGON_MODE_FILL;
   }
 
-  // World text shares the mesh descriptors, camera and depth buffer. Draw
-  // after opaque geometry with coverage blending and no depth writes.
+  // World text & sprites need alpha discard, so they use the full shader.
+  stages[1].module = frag;
   cba.blendEnable = VK_TRUE;
   cba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
   cba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
@@ -1333,11 +1351,15 @@ void SceneRenderer::InitMeshPipeline() {
 
   vkDestroyShaderModule(device, vert, nullptr);
   vkDestroyShaderModule(device, frag, nullptr);
+  if (opaqueFrag != VK_NULL_HANDLE)
+    vkDestroyShaderModule(device, opaqueFrag, nullptr);
 
-  // NPR outline: opaque, depth-tested hull. No culling by winding; the
-  // fragment shader culls by normal (imported models mix windings).
+  // NPR outline: depth-tested hull drawn in a batched pass after all opaque
+  // meshes. Disabling depth writes allows mobile GPUs (Mali Early-ZS) to
+  // reject occluded outline fragments before running scene_outline.frag's
+  // normal-based discard, while all outline pixels share one flat colour.
   cba.blendEnable = VK_FALSE;
-  ds.depthWriteEnable = VK_TRUE;
+  ds.depthWriteEnable = VK_FALSE;
   stages[0].module =
       LoadShader("assets/shaders/vulkan/scene_outline.vert.spv");
   stages[1].module =
@@ -1583,34 +1605,51 @@ void SceneRenderer::DrawMeshes(VkCommandBuffer cmd, const glm::mat4 &viewProj,
   su.nprShadow = glm::vec4(npr.shadowColor, npr.rim ? npr.rimWidth : 0.0f);
   su.nprRim = glm::vec4(npr.rimColor, npr.rimStrength);
   su.nprOutline = glm::vec4(npr.outlineColor, outlineOn ? npr.outlineWidth : 0);
-  // Extra lights (street lamps, torches, ...): every other light object
-  // with some intensity, nearest to the camera first so the cap drops the
-  // far ones. The key light above keeps the old look of one-light scenes.
+  const ilmeee::Frustum frustum = ilmeee::Frustum::FromViewProj(viewProj);
+
+  // Extra lights (street lamps, torches, ...): every other in-frustum light
+  // object with some intensity, nearest to the camera first so the cap drops
+  // the far ones. The key light above keeps the old look of one-light scenes.
   {
-    struct Candidate { size_t index; float distance; };
+    struct Candidate {
+      size_t index;
+      float distance;
+      glm::vec3 worldPos;
+    };
     std::vector<Candidate> extras;
+    extras.reserve(16);
     for (size_t i = 0; i < meshes3d.size(); ++i) {
       const Mesh3D &m = meshes3d[i];
       if (!m.isLight || (lightMesh && i == lightIndex) || !m.visible ||
           m.lightIntensity <= 0.0f)
         continue;
-      extras.push_back(
-          {i, glm::length(GetMesh3DWorldPosition(i) - cameraPos)});
+      const glm::vec3 wp = GetMesh3DWorldPosition(i);
+      const bool directional = m.lightType == 0;
+      if (!directional &&
+          !frustum.IntersectsSphere(wp, std::max(m.lightRange, 0.01f)))
+        continue;
+      extras.push_back({i, glm::length(wp - cameraPos), wp});
     }
     std::sort(extras.begin(), extras.end(),
               [](const Candidate &a, const Candidate &b) {
                 return a.distance < b.distance;
               });
-    const int n = std::min<int>((int)extras.size(), kMaxExtraLights);
+#ifdef __ANDROID__
+    constexpr int kPlatformMaxExtraLights = 8;
+#else
+    constexpr int kPlatformMaxExtraLights = kMaxExtraLights;
+#endif
+    const int n = std::min<int>((int)extras.size(),
+                                std::min(kMaxExtraLights, kPlatformMaxExtraLights));
     su.extraLightCount = glm::vec4((float)n, 0.0f, 0.0f, 0.0f);
     for (int k = 0; k < n; ++k) {
-      const size_t i = extras[(size_t)k].index;
-      const Mesh3D &m = meshes3d[i];
+      const Candidate &c = extras[(size_t)k];
+      const Mesh3D &m = meshes3d[c.index];
       const glm::vec3 fwd =
-          Mesh3DLocalDirToWorld(i, ForwardFromEulerDeg(m.userRotation));
+          Mesh3DLocalDirToWorld(c.index, ForwardFromEulerDeg(m.userRotation));
       const bool directional = m.lightType == 0;
       su.extraPosRange[k] =
-          glm::vec4(directional ? -fwd : GetMesh3DWorldPosition(i),
+          glm::vec4(directional ? -fwd : c.worldPos,
                     directional ? 0.0f : std::max(m.lightRange, 0.01f));
       su.extraColor[k] = glm::vec4(m.lightColor, m.lightIntensity);
       su.extraDirCone[k] = glm::vec4(
@@ -1623,30 +1662,24 @@ void SceneRenderer::DrawMeshes(VkCommandBuffer cmd, const glm::mat4 &viewProj,
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                           meshPipelineLayout, 1, 1, &meshSceneSet, 0, nullptr);
 
-  // 3. Render all meshes in the scene
-  std::vector<size_t> drawOrder;
-  // Blended objects (text, sprites) go last, far to near. Depth is rounded to
-  // a millimetre so sprites on one layer keep their hierarchy order (later =
-  // on top) instead of flickering on float noise.
+  // 3. Cull, sort, and render meshes in the scene.
+  //    Opaque meshes go first, front-to-back (maximizing Early-Z rejection),
+  //    followed by a single batched NPR outline pass, then blended objects
+  //    (text, sprites) far-to-near.
   const auto blended = [&](size_t i) {
     return meshes3d[i].isWorldText || meshes3d[i].isSprite;
   };
-  std::vector<float> viewDepth(meshes3d.size(), 0.0f);
-  for (size_t i = 0; i < meshes3d.size(); ++i) {
-    drawOrder.push_back(i);
-    if (!blended(i)) continue;
-    const glm::vec3 p = GetMesh3DWorldPosition(i);
-    const float d = orthoView ? glm::dot(p, orthoForward)
-                              : (viewProj * glm::vec4(p, 1.0f)).w;
-    viewDepth[i] = std::round(d * 1000.0f);
-  }
-  std::stable_sort(drawOrder.begin(), drawOrder.end(), [&](size_t a, size_t b) {
-    if (blended(a) != blended(b))
-      return !blended(a);
-    return viewDepth[a] > viewDepth[b];
-  });
-  for (size_t mi : drawOrder) {
-    const Mesh3D &m = meshes3d[mi];
+  const size_t meshCount = meshes3d.size();
+  drawOrderScratch_.clear();
+  drawOrderScratch_.reserve(meshCount);
+  outlineListScratch_.clear();
+  viewDepthScratch_.assign(meshCount, 0.0f);
+  if (worldModelScratch_.size() < meshCount)
+    worldModelScratch_.resize(meshCount);
+
+  size_t culledCount = 0;
+  for (size_t i = 0; i < meshCount; ++i) {
+    const Mesh3D &m = meshes3d[i];
     if (m.indexCount == 0)
       continue;
     if (!drawMarkers && (m.isLight || m.isCamera || m.isAudioEmitter))
@@ -1655,15 +1688,88 @@ void SceneRenderer::DrawMeshes(VkCommandBuffer cmd, const glm::mat4 &viewProj,
     // sit on top of whatever is in the middle of the picture.
     if (orthoView && m.isCamera && m.camProjection == 1)
       continue;
-    if (m.isWorldText && (!m.worldText.visible || m.worldText.color.a <= 0)) continue;
-    if (!m.visible) continue; // hidden from scripts / MCP / Inspector
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                      blended(mi) ? worldTextPipeline
-                      : drawWireframe && wirePipeline != VK_NULL_HANDLE
-                          ? wirePipeline
-                          : meshPipeline);
+    if (m.isWorldText && (!m.worldText.visible || m.worldText.color.a <= 0))
+      continue;
+    if (!m.visible)
+      continue; // hidden from scripts / MCP / Inspector
+
+    const glm::mat4 worldModel = GetMesh3DWorldModel(i);
+    worldModelScratch_[i] = worldModel;
+
+    // Skinned/animated meshes can deform outside bind-pose bounds; keep them.
+    const bool hasBounds = m.aabbMin != m.aabbMax;
+    const bool dynamicDeform = !m.skinVertices.empty() || m.poseActive;
+    if (hasBounds && !dynamicDeform &&
+        !frustum.IntersectsOBB(worldModel, m.aabbMin, m.aabbMax)) {
+      ++culledCount;
+      continue;
+    }
+
+    drawOrderScratch_.push_back(i);
+    const bool isBlended = blended(i);
+    const glm::vec3 p =
+        isBlended ? GetMesh3DWorldPosition(i)
+                  : glm::vec3(worldModel *
+                              glm::vec4(0.5f * (m.aabbMin + m.aabbMax), 1.0f));
+    const float d = orthoView ? glm::dot(p, orthoForward)
+                              : (viewProj * glm::vec4(p, 1.0f)).w;
+    viewDepthScratch_[i] = isBlended ? std::round(d * 1000.0f) : d;
+  }
+
+  std::stable_sort(drawOrderScratch_.begin(), drawOrderScratch_.end(),
+                   [&](size_t a, size_t b) {
+                     const bool ba = blended(a), bb = blended(b);
+                     if (ba != bb)
+                       return !ba; // opaque before blended
+                     return ba ? (viewDepthScratch_[a] > viewDepthScratch_[b])
+                               : (viewDepthScratch_[a] < viewDepthScratch_[b]);
+                   });
+
+  lastDrawnMeshCount_ = drawOrderScratch_.size();
+  lastCulledMeshCount_ = culledCount;
+
+  VkPipeline boundPipeline = VK_NULL_HANDLE;
+  VkDescriptorSet boundTex = VK_NULL_HANDLE;
+  auto bindPipeline = [&](VkPipeline pipe) {
+    if (pipe != boundPipeline) {
+      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+      boundPipeline = pipe;
+    }
+  };
+  auto flushOutlines = [&]() {
+    if (!outlineOn || outlineListScratch_.empty())
+      return;
+    bindPipeline(outlinePipeline);
+    VkDeviceSize offsets[] = {0};
+    MeshPushConstants pc{};
+    for (size_t oi : outlineListScratch_) {
+      const Mesh3D &om = meshes3d[oi];
+      pc.model = worldModelScratch_[oi];
+      vkCmdBindVertexBuffers(cmd, 0, 1, &om.vertexBuffer, offsets);
+      vkCmdBindIndexBuffer(cmd, om.indexBuffer, 0, VK_INDEX_TYPE_UINT32);
+      vkCmdPushConstants(cmd, meshPipelineLayout,
+                         VK_SHADER_STAGE_VERTEX_BIT |
+                             VK_SHADER_STAGE_FRAGMENT_BIT,
+                         0, sizeof(MeshPushConstants), &pc);
+      vkCmdDrawIndexed(cmd, om.indexCount, 1, 0, 0, 0);
+    }
+    outlineListScratch_.clear();
+  };
+
+  bool outlinesFlushed = false;
+  for (size_t mi : drawOrderScratch_) {
+    const Mesh3D &m = meshes3d[mi];
+    const bool isBlended = blended(mi);
+    if (isBlended && !outlinesFlushed) {
+      flushOutlines();
+      outlinesFlushed = true;
+    }
+    bindPipeline(isBlended ? worldTextPipeline
+                 : drawWireframe && wirePipeline != VK_NULL_HANDLE
+                     ? wirePipeline
+                     : meshPipeline);
     MeshPushConstants pc;
-    pc.model = GetMesh3DWorldModel(mi);
+    pc.model = worldModelScratch_[mi];
     // Light sources draw as a solid sphere in their light colour, audio
     // markers in a fixed cyan (material mode 3 = solid unlit).
     const bool solid = m.isLight || m.isAudioEmitter;
@@ -1682,8 +1788,11 @@ void SceneRenderer::DrawMeshes(VkCommandBuffer cmd, const glm::mat4 &viewProj,
       pc.material = solid ? glm::vec4(solidColor, 3.0f)
                           : glm::vec4(diffuse * m.tint, texMode);
       VkDescriptorSet ds = (tex != VK_NULL_HANDLE) ? tex : whiteDescriptor;
-      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                              meshPipelineLayout, 0, 1, &ds, 0, nullptr);
+      if (ds != boundTex) {
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                meshPipelineLayout, 0, 1, &ds, 0, nullptr);
+        boundTex = ds;
+      }
       vkCmdPushConstants(cmd, meshPipelineLayout,
                          VK_SHADER_STAGE_VERTEX_BIT |
                              VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -1720,17 +1829,14 @@ void SceneRenderer::DrawMeshes(VkCommandBuffer cmd, const glm::mat4 &viewProj,
       }
     }
 
-    // NPR ink outline around ordinary geometry (not editor markers or text).
-    if (outlineOn && !blended(mi) && !m.isLight && !m.isCamera &&
+    // Queue NPR ink outline for the batched post-opaque pass.
+    if (outlineOn && !isBlended && !m.isLight && !m.isCamera &&
         !m.isAudioEmitter) {
-      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, outlinePipeline);
-      vkCmdPushConstants(cmd, meshPipelineLayout,
-                         VK_SHADER_STAGE_VERTEX_BIT |
-                             VK_SHADER_STAGE_FRAGMENT_BIT,
-                         0, sizeof(MeshPushConstants), &pc);
-      vkCmdDrawIndexed(cmd, m.indexCount, 1, 0, 0, 0);
+      outlineListScratch_.push_back(mi);
     }
   }
+  if (!outlinesFlushed)
+    flushOutlines();
 }
 
 bool SceneRenderer::UploadMeshBuffers(Mesh3D &mesh,
@@ -4656,16 +4762,10 @@ void SceneRenderer::EnsureBloomPass() {
 void SceneRenderer::SubmitOffscreenPass(
     const Offscreen &target, int w, int h,
     const std::function<void(VkCommandBuffer)> &record, bool applyBloom) {
-  WaitOffscreenWork();
-  UpdateWorldTexts();
-  VkCommandBufferAllocateInfo allocInfo{};
-  allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-  allocInfo.commandPool = commandPool;
-  allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-  allocInfo.commandBufferCount = 1;
-  VkCommandBuffer cmd;
-  if (vkAllocateCommandBuffers(device, &allocInfo, &cmd) != VK_SUCCESS)
+  VkCommandBuffer cmd = AcquireOffscreenCmd();
+  if (cmd == VK_NULL_HANDLE)
     return;
+  UpdateWorldTexts();
 
   VkCommandBufferBeginInfo beginInfo{};
   beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
@@ -4700,7 +4800,13 @@ void SceneRenderer::SubmitOffscreenPass(
   vkCmdEndRenderPass(cmd);
   if (applyBloom && bloom.enabled) {
     EnsureBloomPass();
+#ifdef __ANDROID__
+    ilmeee::BloomSettings mobileBloom = bloom;
+    mobileBloom.iterations = std::min(mobileBloom.iterations, 4);
+    bloomPass.Record(cmd, target.view, w, h, mobileBloom);
+#else
     bloomPass.Record(cmd, target.view, w, h, bloom);
+#endif
   }
   vkEndCommandBuffer(cmd);
   SubmitOffscreenCommands(cmd);

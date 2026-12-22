@@ -185,6 +185,79 @@ int main() {
         ImGui::ColorConvertFloat4ToU32(tinted.color));
   ImGui::End();
   ImGui::EndFrame();
+
+  // Regression: SDL3 touch-to-mouse synthesis trickles a TouchScreen mouse
+  // click into the next frame. With native `fingers`, a single tap must only
+  // fire `pressed` once (never double-click on frame N+1).
+  io.DisplaySize = {1280, 720};
+  GameUI clickUi;
+  UiElement btn;
+  btn.id = "play";
+  btn.kind = UiKind::Button;
+  btn.anchor = UiAnchor::TopLeft;
+  btn.x = 100; btn.y = 100; btn.width = 200; btn.height = 80;
+  clickUi.elements.push_back(btn);
+  const ImVec2 tapPos{200, 140};
+
+  UiFingers touchFingers;
+  touchFingers[7].pos = tapPos;
+  io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
+  io.AddMousePosEvent(tapPos.x, tapPos.y);
+  io.AddMouseButtonEvent(0, true);
+
+  // Frame 1: finger fresh fires once; ImGui holds TouchScreen button until Frame 2.
+  ImGui::NewFrame();
+  ImGui::SetNextWindowPos({0, 0});
+  ImGui::SetNextWindowSize({1280, 720});
+  ImGui::Begin("Touch dedup");
+  pressed.clear();
+  DrawGameUI(clickUi, {0, 0}, {1280, 720}, {}, true, false, nullptr, &touchFingers, &pressed);
+  CHECK(pressed.size() == 1 && pressed[0] == btn.objectId);
+  ImGui::End();
+  ImGui::EndFrame();
+
+  // Frame 2: ImGui trickles out IsMouseClicked(0) for TouchScreen -> must NOT double-fire.
+  ImGui::NewFrame();
+  ImGui::SetNextWindowPos({0, 0});
+  ImGui::SetNextWindowSize({1280, 720});
+  ImGui::Begin("Touch dedup");
+  CHECK(ImGui::IsMouseClicked(ImGuiMouseButton_Left));
+  CHECK(ImGui::GetIO().MouseSource == ImGuiMouseSource_TouchScreen);
+  pressed.clear();
+  DrawGameUI(clickUi, {0, 0}, {1280, 720}, {}, true, false, nullptr, &touchFingers, &pressed);
+  CHECK(pressed.empty());
+  ImGui::End();
+  ImGui::EndFrame();
+
+  // Fast tap (down + up within one frame): still fires once and is erased cleanly.
+  touchFingers.clear();
+  touchFingers[9] = {tapPos, true, true, {}};
+  io.AddMouseButtonEvent(0, false);
+  ImGui::NewFrame();
+  ImGui::SetNextWindowPos({0, 0});
+  ImGui::SetNextWindowSize({1280, 720});
+  ImGui::Begin("Touch dedup");
+  pressed.clear();
+  DrawGameUI(clickUi, {0, 0}, {1280, 720}, {}, true, false, nullptr, &touchFingers, &pressed);
+  CHECK(pressed.size() == 1 && pressed[0] == btn.objectId);
+  CHECK(touchFingers.empty());
+  ImGui::End();
+  ImGui::EndFrame();
+
+  // Physical mouse clicks still work even when `fingers` is non-null.
+  io.AddMouseSourceEvent(ImGuiMouseSource_Mouse);
+  io.AddMousePosEvent(tapPos.x, tapPos.y);
+  io.AddMouseButtonEvent(0, true);
+  ImGui::NewFrame();
+  ImGui::SetNextWindowPos({0, 0});
+  ImGui::SetNextWindowSize({1280, 720});
+  ImGui::Begin("Touch dedup");
+  pressed.clear();
+  DrawGameUI(clickUi, {0, 0}, {1280, 720}, {}, true, false, nullptr, &touchFingers, &pressed);
+  CHECK(pressed.size() == 1 && pressed[0] == btn.objectId);
+  ImGui::End();
+  ImGui::EndFrame();
+
   ImGui::DestroyContext();
   std::printf("%d/%d checks passed\n", checks-failures, checks);
   return failures ? 1 : 0;
