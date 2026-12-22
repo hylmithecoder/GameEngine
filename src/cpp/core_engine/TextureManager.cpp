@@ -48,6 +48,73 @@ VkDescriptorSet TextureManager::GetTextureDescriptor(const std::string &path) {
   if (it != textureCache.end())
     return it->second.descriptorSet;
 
+  TextureResource res{};
+  if (!LoadTexture(path, res))
+    return VK_NULL_HANDLE;
+  textureCache[path] = res;
+  return res.descriptorSet;
+}
+
+bool TextureManager::ReloadTexture(const std::string &path) {
+  auto it = textureCache.find(path);
+  if (it == textureCache.end())
+    return GetTextureDescriptor(path) != VK_NULL_HANDLE;
+  TextureResource &old = it->second;
+  const FileStamp now = StampOf(path);
+  if (now == old.stamp)
+    return true;
+  // The generated .ktx2 is keyed by modified time only; drop one left by an
+  // earlier version of the file with the same time.
+  if (useKtxCache && now.mtime == old.stamp.mtime) {
+    std::error_code ec;
+    const std::string ktx = CacheKtxPathFor(path);
+    if (!ktx.empty())
+      std::filesystem::remove(ktx, ec);
+  }
+  TextureResource fresh{};
+  if (!LoadTexture(path, fresh))
+    return false; // unreadable (still being written?): keep the old image
+
+  // Point the existing descriptor at the new image, so every surface, sprite
+  // or UI element that holds it is refreshed too.
+  vkDeviceWaitIdle(device);
+  VkDescriptorImageInfo image{};
+  image.sampler = mipSampler;
+  image.imageView = fresh.view;
+  image.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  VkWriteDescriptorSet write{};
+  write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+  write.dstSet = old.descriptorSet;
+  write.descriptorCount = 1;
+  write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+  write.pImageInfo = &image;
+  vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+  ImGui_ImplVulkan_RemoveTexture(fresh.descriptorSet);
+  fresh.descriptorSet = old.descriptorSet;
+
+  vkDestroyImageView(device, old.view, nullptr);
+  vkDestroyImage(device, old.image, nullptr);
+  vkFreeMemory(device, old.memory, nullptr);
+  old = fresh;
+  return true;
+}
+
+TextureManager::FileStamp TextureManager::StampOf(const std::string &path) {
+  FileStamp stamp;
+  std::error_code ec;
+  const auto time = std::filesystem::last_write_time(path, ec);
+  if (!ec)
+    stamp.mtime = (int64_t)time.time_since_epoch().count();
+  const auto size = std::filesystem::file_size(path, ec);
+  if (!ec)
+    stamp.size = (uint64_t)size;
+  return stamp;
+}
+
+bool TextureManager::LoadTexture(const std::string &path,
+                                 TextureResource &out) {
+  // Taken before reading: a write during the load is seen as a change later.
+  const FileStamp stamp = StampOf(path);
   std::string lower = path;
   std::transform(lower.begin(), lower.end(), lower.begin(),
                  [](unsigned char c) { return (char)std::tolower(c); });
@@ -77,26 +144,27 @@ VkDescriptorSet TextureManager::GetTextureDescriptor(const std::string &path) {
     } else {
       res = LoadTextureVulkan(path);
     }
-    textureCache[path] = res;
-    return res.descriptorSet;
+    out = res;
+    out.stamp = stamp;
+    return true;
   } catch (const std::exception &e) {
     if (!isKtx) {
       ::Log("KTX path failed for " + path + " (" + e.what() +
                 "); falling back to stb",
             Debug::LogLevel::WARNING);
       try {
-        TextureResource res = LoadTextureVulkan(path);
-        textureCache[path] = res;
-        return res.descriptorSet;
+        out = LoadTextureVulkan(path);
+        out.stamp = stamp;
+        return true;
       } catch (const std::exception &e2) {
         ::Log("Failed to load texture: " + path + " - " + e2.what(),
               Debug::LogLevel::CRASH);
-        return VK_NULL_HANDLE;
+        return false;
       }
     }
     ::Log("Failed to load texture: " + path + " - " + e.what(),
           Debug::LogLevel::CRASH);
-    return VK_NULL_HANDLE;
+    return false;
   }
 }
 

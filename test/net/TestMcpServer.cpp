@@ -103,7 +103,7 @@ int main() {
   assert(list->statusCode == 200);
   const auto tools = json::parse(list->body)["result"]["tools"];
   assert(discovery["result"]["capabilities"].contains("resources"));
-  assert(tools.size() == 56);
+  assert(tools.size() == 60);
   for (const char *name : {"get_compile_status", "get_editor_log",
                            "list_assets", "set_surface_texture",
                            "download_asset", "delete_object", "set_object_properties",
@@ -119,7 +119,9 @@ int main() {
                            "spectate_world", "preview_animation",
                            "get_selection", "select_object",
                            "duplicate_object", "undo", "redo",
-                           "list_scenes", "load_scene"}) {
+                           "list_scenes", "load_scene",
+                           "list_character_catalog", "generate_character",
+                           "get_character_recipe", "edit_character"}) {
     bool found = false;
     for (const auto &tool : tools) if (tool["name"] == name) {
       found = true;

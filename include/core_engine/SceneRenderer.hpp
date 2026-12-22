@@ -542,14 +542,22 @@ public:
   // per-material submeshes (surfaces) and auto-loads diffuse textures.
   bool LoadFbxMesh(const std::string &path);
 
-  // Load a glTF 2.0 model (.gltf / .glb) via cgltf: static geometry with node
-  // transforms baked, one surface per material, base color textures
-  // (embedded ones are extracted to the user cache).
+  // Load a glTF 2.0 model (.gltf / .glb) via cgltf: node transforms baked,
+  // one surface per material, base color textures (embedded ones are extracted
+  // to the user cache). Skinned models get a skeleton and are posed on the CPU
+  // like PMX ones.
   bool LoadGltfMesh(const std::string &path);
 
   // Picks the loader from the extension (see core_engine/ModelFormats.hpp):
   // .pmx, .fbx, .gltf/.glb, anything else as OBJ.
   bool LoadModelFile(const std::string &path);
+
+  // Re-reads meshes3d[index].path after the file changed on disk: geometry,
+  // surfaces (back to the file's own textures, re-read if overwritten),
+  // skeleton and bounds are replaced; identity, hierarchy, transform and all
+  // components are kept and the pose returns to rest. On failure the mesh is
+  // left as it was. Waits for the device to be idle.
+  bool ReloadMeshFileInPlace(size_t index);
 
   // Procedural primitives — built on the same Mesh3D pipeline so they
   // pick up the same lighting, picking, transform UI, etc. Each call

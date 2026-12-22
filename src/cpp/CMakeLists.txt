@@ -42,6 +42,7 @@ set(MAIN_PROJECT_SOURCE
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/AnimationEditor.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/AnimationControllerEditor.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/SpringBoneInspector.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/CharacterCreatorPanel.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/HandlerChildWindow.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/GameBuildPanel.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/ViewportGizmo.cpp
@@ -54,6 +55,7 @@ set(MAIN_PROJECT_SOURCE
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/AnimationPreview.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/AnimationRuntime.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/SpringBone.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/CharacterGenerator.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/AnimationController.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/AudioEngine.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/VoiceCodec.cpp

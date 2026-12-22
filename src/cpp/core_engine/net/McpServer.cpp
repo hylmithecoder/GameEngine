@@ -674,6 +674,54 @@ json ToolList() {
       "Load a .ilmeeescene file from the open project into the stopped editor (replaces current scene state and resets undo session). Call save_scene first if you want to keep unsaved edits.",
       ObjectSchema({{"path", {{"type", "string"}, {"minLength", 1}, {"description", "Project-relative path (e.g. scenes/main.ilmeeescene) or scene name under scenes/"}}}},
                    {"path"}));
+  const auto look = [](const char *values, const char *text) -> json {
+    return {{"type", "object"}, {"additionalProperties", {{"type", values}}}, {"description", text}};
+  };
+  const json characterPreset = {{"type", "string"}, {"minLength", 1},
+                                {"description", "Preset id, e.g. heroine_school, shonen_casual, mage_fantasy; applied before the other fields and replaces the whole look"}};
+  const json characterBody = look("number", "Body morphs by id, usually -1..1 (0 = default), e.g. {\"height\": 0.3, \"waist_width\": -0.2}");
+  const json characterFace = look("number", "Face morphs by id, usually -1..1 (0 = default), e.g. {\"eye_size\": 0.4, \"jaw_width\": -0.2, \"ear_elf\": 1}");
+  const json characterParts = look("string", "Slot -> part id. Slots: hairFront, hairBack, hairAccent, top, bottom, shoes, accessory; e.g. {\"hairBack\": \"long_flowing\", \"accessory\": \"glasses\"}");
+  const json characterColors = look("string", "Color id -> \"#RRGGBB\". Ids: skin, blush, eyePrimary, eyeSecondary, hairRoot, hairTip, topPrimary, topSecondary, bottomPrimary, shoes, accessory");
+  const json unit = {{"type", "number"}, {"minimum", 0}, {"maximum", 1}};
+  const json pattern = {{"type", "string"}, {"enum", {"solid", "plaid", "stripe", "gradient"}}};
+  const json characterDetails = ObjectSchema(
+      {{"eyeStyle", {{"type", "string"}, {"enum", {"starry", "classic", "soft"}}}},
+       {"blushIntensity", unit}, {"eyeliner", unit}, {"freckles", unit}, {"lipTint", unit},
+       {"topPattern", pattern}, {"bottomPattern", pattern}});
+  add("list_character_catalog",
+      "List what the 3D anime character generator offers: templates with their presets (full recipes), face/body morphs (id, min, max, default), part ids per slot (hair, outfit, shoes, accessory), color ids, eye styles and patterns. Call before generate_character or edit_character.",
+      ObjectSchema({{"template", {{"type", "string"}, {"description", "Only this template id (default: all)"}}}}));
+  add("generate_character",
+      "Generate a rigged 3D anime character in the stopped editor: starts from a preset, applies your overrides, bakes a skinned glTF into assets/characters/<name>/ and spawns it at real size (about 1.6 m) with its feet at position. Records Undo. Workflow: list_character_catalog -> generate_character -> look at it with spectate_world (target = returned index; it faces +Z, so yaw 0 is the front and 180 the back at rotation 0; for a face close-up use position + lookAt at head height, about 1.45 m) -> refine with edit_character until it matches -> save_scene.",
+      ObjectSchema({{"name", {{"type", "string"}, {"minLength", 1}, {"maxLength", 63}, {"description", "Object and file name (default \"Character\")"}}},
+                    {"template", {{"type", "string"}, {"description", "Template id (default anime_v1)"}}},
+                    {"preset", characterPreset},
+                    {"body", characterBody},
+                    {"face", characterFace},
+                    {"parts", characterParts},
+                    {"colors", characterColors},
+                    {"details", characterDetails},
+                    {"position", vec3},
+                    {"rotation", vec3},
+                    {"scale", vec3},
+                    {"parent", index},
+                    {"autoIdleAnimation", {{"type", "boolean"}, {"description", "Create and assign an idle clip (default true)"}}},
+                    {"enableSpringBones", {{"type", "boolean"}, {"description", "Hair and skirt physics in Play mode (default true)"}}}}));
+  add("get_character_recipe",
+      "Get the full recipe (preset, body, face, parts, colors, details) of a generated character in the scene, plus its glTF and recipe paths and vertex/triangle/bone counts. Read it before making relative changes with edit_character.",
+      ObjectSchema({{"index", index}}, {"index"}));
+  add("edit_character",
+      "Fine-tune a generated character in place (stopped editor): only the given fields change, the rest of its recipe is kept. Re-bakes the same files and reloads them, keeping transform, parent, scripts, components and animation; copies using the same files change too, and manually assigned surface textures are reset. Check the result with spectate_world and repeat. Undo does not restore the baked files: edit the values back instead.",
+      ObjectSchema({{"index", index},
+                    {"preset", characterPreset},
+                    {"body", characterBody},
+                    {"face", characterFace},
+                    {"parts", characterParts},
+                    {"colors", characterColors},
+                    {"details", characterDetails},
+                    {"refreshSpringBones", {{"type", "boolean"}, {"description", "Set up hair/skirt physics again, replacing manual spring bone tuning (default false)"}}}},
+                   {"index"}));
   return tools;
 }
 
@@ -929,7 +977,8 @@ bool McpServer::Start(int port, std::string token, std::string &error,
             : (name == "download_asset") ? 120
             : (name == "spectate_world" || name == "preview_animation" ||
                name == "set_ui_element" || name == "create_ui_element" ||
-               name == "create_object" || name == "set_surface_texture")
+               name == "create_object" || name == "set_surface_texture" ||
+               name == "generate_character" || name == "edit_character")
                 ? 60
                 : 20;
         if (future.wait_for(std::chrono::seconds(waitSec)) !=

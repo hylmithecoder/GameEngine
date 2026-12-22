@@ -955,6 +955,14 @@ dan menambah collider kepala/dada/paha; field lain (`enabled`, `wind`,
 `set_animation` memasang clip (`.ilmeeeanim`/`.vmd`) atau controller ke model
 PMX, mis. `{"index": 12, "clip": "assets/animations/PhysicsDemo.ilmeeeanim"}`.
 
+Karakter anime 3D: `list_character_catalog` (preset, morph, part, warna) lalu
+`generate_character`, mis. `{"name": "Mina", "preset": "heroine_school",
+"colors": {"hairRoot": "#3050C0"}, "face": {"eye_size": 0.4}}`. Lihat hasilnya
+dengan `spectate_world {"target": index}`, perhalus dengan `edit_character`
+(hanya field yang diberikan yang berubah; script, komponen dan animasi tetap),
+baca recipe dengan `get_character_recipe`, lalu `save_scene`. Undo tidak
+mengembalikan file hasil bake.
+
 Bloom (glow lampu/neon, scene v1.21): `set_scene_environment {"bloomPreset":
 "neon_night"}` (`subtle`, `neon_night`, `dreamy`, `off`) atau `{"bloom":
 {"enabled": true, "threshold": 0.7, "intensity": 1.5, "radius": 0.9,

@@ -9,7 +9,9 @@
 #include "core_engine/ScriptApiDocs.hpp"
 #include "core_engine/ScriptWorkspace.hpp"
 #include "core_engine/SoftwareRaster.hpp"
+#include "core_engine/SpringBone.hpp"
 #include "core_engine/UserDataDir.hpp"
+#include "CharacterCreatorPanel.hpp"
 #include <algorithm>
 #include <core_engine/ModelFormats.hpp>
 #include <cstdio>
@@ -209,6 +211,25 @@ bool SafeArchiveEntries(const std::string &listing, std::string &badEntry) {
     }
   }
   return true;
+}
+
+bool LoadCharacterTemplates(ilmeee::chargen::CharacterCatalog &catalog, std::string &error) {
+  const std::string root = ilmeee::chargen::DefaultTemplatesRoot();
+  if (root.empty()) {
+    error = "assets/character_templates was not found next to the editor";
+    return false;
+  }
+  return ilmeee::chargen::LoadCharacterCatalog(root, catalog, error);
+}
+
+// The recipe fields a character tool may change; the other arguments (index,
+// position, ...) are not part of a recipe.
+json CharacterLook(const json &args) {
+  json look = json::object();
+  for (const char *key : {"template", "preset", "body", "face", "parts", "colors", "details"})
+    if (args.contains(key))
+      look[key] = args[key];
+  return look;
 }
 
 const char *TriggerName(ilmeee::DialogTrigger trigger) {
@@ -500,7 +521,8 @@ bool ComputeWorldAabb(const SceneRenderer &r, size_t i, glm::vec3 &outMin,
     outMax = p + glm::vec3(0.25f);
     return false;
   }
-  const glm::mat4 model = r.GetMesh3DWorldModel(i);
+  // The local bounds already include autoFit, so without GetMesh3DWorldModel.
+  const glm::mat4 model = r.GetMesh3DWorldTRS(i);
   outMin = glm::vec3(std::numeric_limits<float>::max());
   outMax = -outMin;
   for (int mask = 0; mask < 8; ++mask) {
@@ -1248,9 +1270,50 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
     }
     return result;
   }
+  if (name == "list_character_catalog") {
+    std::string id, error;
+    if (!Optional(args, "template", id))
+      return Error("template must be a string");
+    ilmeee::chargen::CharacterCatalog catalog;
+    if (!LoadCharacterTemplates(catalog, error))
+      return Error(error);
+    if (!id.empty()) {
+      if (!catalog.FindTemplate(id))
+        return Error("Unknown character template: " + id);
+      std::erase_if(catalog.templates, [&](const auto &t) { return t.id != id; });
+    }
+    return ilmeee::chargen::CatalogToJson(catalog);
+  }
   if (!sceneRenderer)
     return Error("Scene is not ready");
   const size_t count = sceneRenderer->GetMesh3DCount();
+  const auto characterJson = [&](size_t i, const std::string &recipePath,
+                                 const ilmeee::chargen::CharacterRecipe &recipe) -> json {
+    const auto &mesh = sceneRenderer->meshes3d[i];
+    return {{"index", i},
+            {"objectId", mesh.objectId},
+            {"name", mesh.displayName},
+            {"gltfPath", ProjectMediaPath(projectHandler.projectPath, mesh.path)},
+            {"recipePath", ProjectMediaPath(projectHandler.projectPath, recipePath)},
+            {"vertexCount", mesh.vertexCount},
+            {"triangleCount", mesh.indexCount / 3},
+            {"boneCount", mesh.skeleton.size()},
+            {"recipe", ilmeee::chargen::RecipeToJson(recipe)}};
+  };
+  if (name == "get_character_recipe") {
+    size_t i;
+    if (!Index(args, "index", count, i))
+      return Error("Invalid object index");
+    const std::string recipePath =
+        ilmeee::chargen::FindCharacterRecipeForAsset(sceneRenderer->GetMesh3DPath(i));
+    if (recipePath.empty())
+      return Error("This object is not a generated character (no .ilmeeechar.json next to its model)");
+    ilmeee::chargen::CharacterRecipe recipe;
+    std::string error;
+    if (!ilmeee::chargen::LoadCharacterRecipe(recipePath, recipe, error))
+      return Error(error);
+    return characterJson(i, recipePath, recipe);
+  }
   const auto uiName = [&](uint64_t id) -> json {
     if (!id)
       return nullptr;
@@ -2292,6 +2355,112 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
         !customName.empty() || !rawPath.empty())
       RecordEditorHistory();
     return object(createdIdx);
+  }
+  if (name == "generate_character") {
+    if (const std::string bad = UnknownKey(
+            args, {"name", "template", "preset", "body", "face", "parts", "colors", "details",
+                   "position", "rotation", "scale", "parent", "autoIdleAnimation",
+                   "enableSpringBones"});
+        !bad.empty())
+      return Error("Unknown argument: " + bad);
+    CharacterCreatorPanel::SpawnOptions options;
+    std::string customName = "Character";
+    if (!Optional(args, "name", customName) ||
+        !Optional(args, "autoIdleAnimation", options.idleAnimation) ||
+        !Optional(args, "enableSpringBones", options.springBones))
+      return Error("Invalid argument type");
+    if (customName.find_first_not_of(" \t\r\n") == std::string::npos || customName.size() > 63)
+      return Error("name must be 1..63 characters");
+    if (!Vec3(args, "position", options.feet) || !Vec3(args, "rotation", options.rotation) ||
+        !Vec3(args, "scale", options.scale))
+      return Error("Invalid transform vector");
+    if (options.scale.x <= 0 || options.scale.y <= 0 || options.scale.z <= 0)
+      return Error("Scale values must be positive");
+    if (args.contains("parent")) {
+      size_t p;
+      if (!Index(args, "parent", count, p) ||
+          p > static_cast<size_t>(std::numeric_limits<int>::max()))
+        return Error("Invalid parent index");
+      options.parentIndex = static_cast<int>(p);
+    }
+    std::string error, warning;
+    ilmeee::chargen::CharacterCatalog catalog;
+    if (!LoadCharacterTemplates(catalog, error))
+      return Error(error);
+    ilmeee::chargen::CharacterRecipe recipe; // anime_v1 / heroine_school
+    recipe.name = customName;
+    json look = CharacterLook(args);
+    if (!look.contains("template"))
+      look["template"] = catalog.FindTemplate(recipe.templateId) ? recipe.templateId
+                                                                 : catalog.templates.front().id;
+    if (!look.contains("preset") && look["template"].is_string()) {
+      const auto *tpl = catalog.FindTemplate(look["template"].get<std::string>());
+      if (tpl && !tpl->presets.empty())
+        look["preset"] =
+            tpl->FindPreset(recipe.presetId) ? recipe.presetId : tpl->presets.front().id;
+    }
+    ilmeee::chargen::BakeResult baked;
+    if (!ilmeee::chargen::ApplyCharacterRecipePatch(recipe, look, &catalog, error))
+      return Error(error + " (see list_character_catalog)");
+    const int created = CharacterCreatorPanel::Spawn(*this, recipe, catalog, options, baked,
+                                                     warning, error);
+    if (created < 0)
+      return Error(error);
+    RecordEditorHistory();
+    json out = characterJson(static_cast<size_t>(created), baked.recipePath, recipe);
+    if (!warning.empty())
+      out["warning"] = warning;
+    out["saved"] = false;
+    out["note"] = "Inspect with spectate_world, refine with edit_character; call save_scene to keep it";
+    return out;
+  }
+  if (name == "edit_character") {
+    if (const std::string bad = UnknownKey(args, {"index", "preset", "body", "face", "parts",
+                                                  "colors", "details", "refreshSpringBones"});
+        !bad.empty())
+      return Error("Unknown argument: " + bad);
+    size_t i;
+    if (!Index(args, "index", count, i))
+      return Error("Invalid object index");
+    bool refreshSprings = false;
+    if (!Optional(args, "refreshSpringBones", refreshSprings))
+      return Error("refreshSpringBones must be a boolean");
+    const json look = CharacterLook(args);
+    if (look.empty() && !refreshSprings)
+      return Error("Provide preset, body, face, parts, colors, details or refreshSpringBones");
+    const std::string recipePath =
+        ilmeee::chargen::FindCharacterRecipeForAsset(sceneRenderer->GetMesh3DPath(i));
+    if (recipePath.empty())
+      return Error("This object is not a generated character (no .ilmeeechar.json next to its model)");
+    if (CollabLockedByOther(i))
+      return Error("This object is being edited by someone else in the room");
+    ilmeee::chargen::CharacterRecipe recipe;
+    ilmeee::chargen::CharacterCatalog catalog;
+    std::string error;
+    if (!ilmeee::chargen::LoadCharacterRecipe(recipePath, recipe, error) ||
+        !LoadCharacterTemplates(catalog, error))
+      return Error(error);
+    if (!ilmeee::chargen::ApplyCharacterRecipePatch(recipe, look, &catalog, error))
+      return Error(error + " (see list_character_catalog)");
+    ilmeee::chargen::BakeResult baked;
+    if (!CharacterCreatorPanel::Rebake(*this, i, recipe, catalog, baked, error))
+      return Error(error);
+    std::string warning;
+    if (refreshSprings) {
+      auto &mesh = sceneRenderer->meshes3d[i];
+      auto spring = ilmeee::AutoSetupSpringBones(mesh.skeleton);
+      if (spring.chains.empty()) {
+        warning = "Spring bones were kept: auto setup found no hair/skirt bones";
+      } else {
+        mesh.springBones = std::move(spring);
+        mesh.springRuntime.Reset();
+      }
+    }
+    RecordEditorHistory();
+    json out = characterJson(i, baked.recipePath, recipe);
+    if (!warning.empty())
+      out["warning"] = warning;
+    return out;
   }
   if (name == "set_surface_texture") {
     size_t i;

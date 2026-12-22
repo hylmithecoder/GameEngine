@@ -9,6 +9,8 @@
 #include "../../../include/core_engine/core_editor/EditorDockSpace.hpp"
 #include "../../../include/core_engine/net/Protocol.hpp"
 #include "../../../include/ui/MainWindow.hpp"
+#include "../../../include/core_engine/CharacterGenerator.hpp"
+#include "CharacterCreatorPanel.hpp"
 #include <algorithm>
 #include <core_engine/ModelFormats.hpp>
 #include <cctype>
@@ -422,6 +424,9 @@ void MainWindow::RenderHierarchyWindow() {
     if (parent < 0 && MenuItem(kSpawnNames[kSpawnObjectCount], nullptr, false,
                                 !locked && !hasGameUiCanvas))
       op = Op::SpawnCanvas;
+    Separator();
+    if (MenuItem("3D Character...", nullptr, false, !locked))
+      CharacterCreator().OpenForCreate(parent);
   };
 
   // Unity-style Hierarchy Top Bar: [+ Create] + Search Filter
@@ -1248,6 +1253,12 @@ void MainWindow::RenderInspectorWindow() {
         Text("Bones: %u", boneCount);
         RenderAnimationInspector((size_t)meshIdx);
         RenderSpringBoneInspector((size_t)meshIdx);
+      }
+      if (const std::string recipe = ilmeee::chargen::FindCharacterRecipeForAsset(
+              sceneRenderer->GetMesh3DPath((size_t)meshIdx));
+          !recipe.empty()) {
+        if (Button("Edit 3D Character...", ImVec2(-1.0f, 0.0f)))
+          CharacterCreator().OpenForEdit((size_t)meshIdx, recipe);
       }
 
       // --- Surfaces (materials) → per-surface texture binding ---
@@ -3038,7 +3049,7 @@ void MainWindow::RenderSceneWindow() {
       if (BeginPopup("SceneAddMenu")) {
         const bool locked = SceneStructureLocked();
         if (BeginMenu("Add", !locked)) {
-          auto spawn = [&](int kind) {
+          const auto groundPoint = [&] {
             glm::vec3 world(0.0f);
             if (!sceneRenderer->ScreenToGround(s_rmbAnchor.x, s_rmbAnchor.y,
                                                world)) {
@@ -3054,12 +3065,17 @@ void MainWindow::RenderSceneWindow() {
             if (sceneRenderer->IsSnapToGrid()) {
               world = glm::round(world); // 0 across the work plane
             }
-            SpawnSceneObject(kind, -1, world);
+            return world;
           };
           for (int row = 0; row < kSpawnObjectCount; ++row) {
             const int k = SpawnKindAt(row, sceneRenderer->IsContent2D());
             if (MenuItem(kSpawnNames[k]))
-              spawn(k);
+              SpawnSceneObject(k, -1, groundPoint());
+          }
+          Separator();
+          if (MenuItem("3D Character...")) {
+            const glm::vec3 world = groundPoint();
+            CharacterCreator().OpenForCreate(-1, &world);
           }
           ImGui::EndMenu();
         }
@@ -3745,6 +3761,15 @@ void MainWindow::RenderMenuBar() {
       MenuItem("Realtime Collab", nullptr, &showCollab);
       MenuItem("Collab Chat & Voice", nullptr, &showCollabChat);
       MenuItem("AI Agent (ACP)", nullptr, &showAcpAgent);
+      {
+        const bool open = characterCreator && characterCreator->IsOpen();
+        if (MenuItem("3D Character Creator", nullptr, open)) {
+          if (open)
+            characterCreator->Close();
+          else
+            CharacterCreator().OpenForCreate();
+        }
+      }
       panelManager.RenderWindowMenuItems();
       Separator();
       if (MenuItem("Reset Default Layout")) {

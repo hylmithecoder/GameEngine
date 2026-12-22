@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <imgui_impl_vulkan.h>
 #include <string>
 #include <unordered_map>
@@ -15,6 +16,12 @@ public:
                         VkDescriptorPool descriptorPool, VkSampler sampler);
 
   VkDescriptorSet GetTextureDescriptor(const std::string &path);
+  // Picks up a file that was overwritten since it was loaded (loads it if it
+  // was not yet; no-op when unchanged). The descriptor stays the same, so all
+  // users of the texture are refreshed. Waits for the device to be idle; call
+  // it outside command buffer recording. False if the file cannot be loaded
+  // (a previously loaded image is then kept).
+  bool ReloadTexture(const std::string &path);
   // Pixel size of a texture GetTextureDescriptor has loaded.
   bool GetTextureSize(const std::string &path, int &width, int &height) const;
   void ClearTextures();
@@ -45,16 +52,28 @@ private:
   bool useKtxCache = true;
 #endif
 
+  // Identifies the version of a source file.
+  struct FileStamp {
+    int64_t mtime = 0;
+    uint64_t size = 0;
+    bool operator==(const FileStamp &) const = default;
+  };
+  static FileStamp StampOf(const std::string &path);
+
   struct TextureResource {
     VkImage image = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     VkImageView view = VK_NULL_HANDLE;
     VkDescriptorSet descriptorSet = VK_NULL_HANDLE;
     int width = 0, height = 0;
+    FileStamp stamp;
   };
 
   std::unordered_map<std::string, TextureResource> textureCache;
 
+  // Loads from disk without touching textureCache; logs and returns false on
+  // failure.
+  bool LoadTexture(const std::string &path, TextureResource &out);
   uint32_t findMemoryType(uint32_t typeFilter,
                           VkMemoryPropertyFlags properties);
   // Direct stb_image → VkImage upload (single mip). The reliable fallback.

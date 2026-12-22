@@ -1,0 +1,804 @@
+{
+  "id": "anime_v1",
+  "name": "Anime Stylized v1",
+  "version": 1,
+  "baseMesh": "base_body.glb",
+  "defaultHeightMeters": 1.615,
+  "bones": [
+    "Hips",
+    "Spine",
+    "Chest",
+    "Neck",
+    "Head",
+    "LeftEye",
+    "RightEye",
+    "LeftShoulder",
+    "LeftArm",
+    "LeftForeArm",
+    "LeftHand",
+    "RightShoulder",
+    "RightArm",
+    "RightForeArm",
+    "RightHand",
+    "LeftUpLeg",
+    "LeftLeg",
+    "LeftFoot",
+    "RightUpLeg",
+    "RightLeg",
+    "RightFoot",
+    "Hair_Front_L_1",
+    "Hair_Front_L_2",
+    "Hair_Front_R_1",
+    "Hair_Front_R_2",
+    "Hair_Back_1",
+    "Hair_Back_2",
+    "Hair_Back_3",
+    "Hair_Tail_L_1",
+    "Hair_Tail_L_2",
+    "Hair_Tail_R_1",
+    "Hair_Tail_R_2",
+    "Skirt_F_1",
+    "Skirt_F_2",
+    "Skirt_B_1",
+    "Skirt_B_2",
+    "Skirt_L_1",
+    "Skirt_L_2",
+    "Skirt_R_1",
+    "Skirt_R_2"
+  ],
+  "expressions": [
+    "blink",
+    "smile",
+    "mouth_a"
+  ],
+  "eyeStyles": [
+    "starry",
+    "classic",
+    "soft"
+  ],
+  "patterns": [
+    "solid",
+    "plaid",
+    "stripe",
+    "gradient"
+  ],
+  "faceMorphs": [
+    {
+      "id": "face_roundness",
+      "label": "Face Roundness",
+      "min": -1.0,
+      "max": 1.0,
+      "default": 0.0
+    },
+    {
+      "id": "jaw_width",
+      "label": "Jaw Width",
+      "min": -1.0,
+      "max": 1.0,
+      "default": 0.0
+    },
+    {
+      "id": "chin_length",
+      "label": "Chin Length",
+      "min": -1.0,
+      "max": 1.0,
+      "default": 0.0
+    },
+    {
+      "id": "cheek_fullness",
+      "label": "Cheek Fullness",
+      "min": -1.0,
+      "max": 1.0,
+      "default": 0.0
+    },
+    {
+      "id": "eye_size",
+      "label": "Eye Size",
+      "min": -1.0,
+      "max": 1.0,
+      "default": 0.0
+    },
+    {
+      "id": "eye_slant",
+      "label": "Eye Slant",
+      "min": -1.0,
+      "max": 1.0,
+      "default": 0.0
+    },
+    {
+      "id": "eye_spacing",
+      "label": "Eye Spacing",
+      "min": -1.0,
+      "max": 1.0,
+      "default": 0.0
+    },
+    {
+      "id": "eye_height",
+      "label": "Eye Height",
+      "min": -1.0,
+      "max": 1.0,
+      "default": 0.0
+    },
+    {
+      "id": "nose_length",
+      "label": "Nose Length",
+      "min": -1.0,
+      "max": 1.0,
+      "default": 0.0
+    },
+    {
+      "id": "nose_width",
+      "label": "Nose Width",
+      "min": -1.0,
+      "max": 1.0,
+      "default": 0.0
+    },
+    {
+      "id": "nose_bridge",
+      "label": "Nose Bridge",
+      "min": -1.0,
+      "max": 1.0,
+      "default": 0.0
+    },
+    {
+      "id": "mouth_width",
+      "label": "Mouth Width",
+      "min": -1.0,
+      "max": 1.0,
+      "default": 0.0
+    },
+    {
+      "id": "lip_fullness",
+      "label": "Lip Fullness",
+      "min": -1.0,
+      "max": 1.0,
+      "default": 0.0
+    },
+    {
+      "id": "brow_angle",
+      "label": "Brow Angle",
+      "min": -1.0,
+      "max": 1.0,
+      "default": 0.0
+    },
+    {
+      "id": "brow_thickness",
+      "label": "Brow Thickness",
+      "min": -1.0,
+      "max": 1.0,
+      "default": 0.0
+    },
+    {
+      "id": "ear_elf",
+      "label": "Elf Ears",
+      "min": 0.0,
+      "max": 1.0,
+      "default": 0.0
+    }
+  ],
+  "bodyMorphs": [
+    {
+      "id": "height",
+      "label": "Height",
+      "min": -1.0,
+      "max": 1.0,
+      "default": 0.0
+    },
+    {
+      "id": "head_scale",
+      "label": "Head Scale",
+      "min": -1.0,
+      "max": 1.0,
+      "default": 0.0
+    },
+    {
+      "id": "shoulder_width",
+      "label": "Shoulder Width",
+      "min": -1.0,
+      "max": 1.0,
+      "default": 0.0
+    },
+    {
+      "id": "chest_size",
+      "label": "Chest Size",
+      "min": -1.0,
+      "max": 1.0,
+      "default": 0.0
+    },
+    {
+      "id": "waist_width",
+      "label": "Waist Width",
+      "min": -1.0,
+      "max": 1.0,
+      "default": 0.0
+    },
+    {
+      "id": "hip_width",
+      "label": "Hip Width",
+      "min": -1.0,
+      "max": 1.0,
+      "default": 0.0
+    },
+    {
+      "id": "limb_length",
+      "label": "Limb Length",
+      "min": -1.0,
+      "max": 1.0,
+      "default": 0.0
+    },
+    {
+      "id": "build_blend",
+      "label": "Build",
+      "min": -1.0,
+      "max": 1.0,
+      "default": 0.0
+    }
+  ],
+  "parts": {
+    "hairFront": [
+      {
+        "id": "side_swept",
+        "label": "Side Swept",
+        "path": "parts/hairFront/side_swept.glb"
+      },
+      {
+        "id": "hime_bangs",
+        "label": "Hime Bangs",
+        "path": "parts/hairFront/hime_bangs.glb"
+      },
+      {
+        "id": "center_part",
+        "label": "Center Part",
+        "path": "parts/hairFront/center_part.glb"
+      },
+      {
+        "id": "spiky_shonen",
+        "label": "Spiky Shonen",
+        "path": "parts/hairFront/spiky_shonen.glb"
+      },
+      {
+        "id": "curtain",
+        "label": "Curtain",
+        "path": "parts/hairFront/curtain.glb"
+      }
+    ],
+    "hairBack": [
+      {
+        "id": "short_bob",
+        "label": "Short Bob",
+        "path": "parts/hairBack/short_bob.glb"
+      },
+      {
+        "id": "medium_layered",
+        "label": "Medium Layered",
+        "path": "parts/hairBack/medium_layered.glb"
+      },
+      {
+        "id": "long_flowing",
+        "label": "Long Flowing",
+        "path": "parts/hairBack/long_flowing.glb"
+      },
+      {
+        "id": "short_crop",
+        "label": "Short Crop",
+        "path": "parts/hairBack/short_crop.glb"
+      },
+      {
+        "id": "wolf_cut",
+        "label": "Wolf Cut",
+        "path": "parts/hairBack/wolf_cut.glb"
+      }
+    ],
+    "hairAccent": [
+      {
+        "id": "none",
+        "label": "None",
+        "path": ""
+      },
+      {
+        "id": "ahoge",
+        "label": "Ahoge",
+        "path": "parts/hairAccent/ahoge.glb"
+      },
+      {
+        "id": "ponytail",
+        "label": "Ponytail",
+        "path": "parts/hairAccent/ponytail.glb"
+      },
+      {
+        "id": "twintails",
+        "label": "Twintails",
+        "path": "parts/hairAccent/twintails.glb"
+      },
+      {
+        "id": "side_braid",
+        "label": "Side Braid",
+        "path": "parts/hairAccent/side_braid.glb"
+      }
+    ],
+    "top": [
+      {
+        "id": "school_blazer",
+        "label": "School Blazer",
+        "path": "parts/top/school_blazer.glb"
+      },
+      {
+        "id": "hoodie",
+        "label": "Hoodie",
+        "path": "parts/top/hoodie.glb"
+      },
+      {
+        "id": "tshirt_jacket",
+        "label": "T-Shirt & Jacket",
+        "path": "parts/top/tshirt_jacket.glb"
+      },
+      {
+        "id": "tunic_coat",
+        "label": "Tunic Coat",
+        "path": "parts/top/tunic_coat.glb"
+      },
+      {
+        "id": "tshirt",
+        "label": "T-Shirt",
+        "path": "parts/top/tshirt.glb"
+      }
+    ],
+    "bottom": [
+      {
+        "id": "pleated_skirt",
+        "label": "Pleated Skirt",
+        "path": "parts/bottom/pleated_skirt.glb"
+      },
+      {
+        "id": "shorts",
+        "label": "Shorts",
+        "path": "parts/bottom/shorts.glb"
+      },
+      {
+        "id": "slim_pants",
+        "label": "Slim Pants",
+        "path": "parts/bottom/slim_pants.glb"
+      },
+      {
+        "id": "cargo_pants",
+        "label": "Cargo Pants",
+        "path": "parts/bottom/cargo_pants.glb"
+      }
+    ],
+    "shoes": [
+      {
+        "id": "sneakers",
+        "label": "Sneakers",
+        "path": "parts/shoes/sneakers.glb"
+      },
+      {
+        "id": "loafers",
+        "label": "Loafers",
+        "path": "parts/shoes/loafers.glb"
+      },
+      {
+        "id": "boots",
+        "label": "Boots",
+        "path": "parts/shoes/boots.glb"
+      }
+    ],
+    "accessory": [
+      {
+        "id": "none",
+        "label": "None",
+        "path": ""
+      },
+      {
+        "id": "glasses",
+        "label": "Glasses",
+        "path": "parts/accessory/glasses.glb"
+      },
+      {
+        "id": "cat_ears",
+        "label": "Cat Ears",
+        "path": "parts/accessory/cat_ears.glb"
+      },
+      {
+        "id": "headphones",
+        "label": "Headphones",
+        "path": "parts/accessory/headphones.glb"
+      },
+      {
+        "id": "ribbon_bow",
+        "label": "Ribbon Bow",
+        "path": "parts/accessory/ribbon_bow.glb"
+      },
+      {
+        "id": "beret",
+        "label": "Beret",
+        "path": "parts/accessory/beret.glb"
+      }
+    ]
+  },
+  "presets": [
+    {
+      "id": "heroine_school",
+      "label": "Heroine School",
+      "description": "Classic anime schoolgirl with hime bangs, long flowing hair, navy blazer, and pleated skirt.",
+      "body": {
+        "height": -0.1,
+        "head_scale": 0.05,
+        "shoulder_width": -0.15,
+        "chest_size": 0.1,
+        "waist_width": -0.15,
+        "hip_width": 0.05,
+        "limb_length": 0.0,
+        "build_blend": -0.2
+      },
+      "face": {
+        "face_roundness": 0.15,
+        "jaw_width": -0.15,
+        "chin_length": -0.05,
+        "cheek_fullness": 0.1,
+        "eye_size": 0.25,
+        "eye_slant": 0.05,
+        "eye_spacing": 0.0,
+        "eye_height": 0.0,
+        "nose_length": -0.1,
+        "nose_width": -0.1,
+        "nose_bridge": 0.0,
+        "mouth_width": -0.05,
+        "lip_fullness": 0.1,
+        "brow_angle": 0.05,
+        "brow_thickness": -0.1,
+        "ear_elf": 0.0
+      },
+      "parts": {
+        "hairFront": "hime_bangs",
+        "hairBack": "long_flowing",
+        "hairAccent": "ahoge",
+        "top": "school_blazer",
+        "bottom": "pleated_skirt",
+        "shoes": "loafers",
+        "accessory": "ribbon_bow"
+      },
+      "colors": {
+        "skin": "#FCE1D0",
+        "blush": "#F48A96",
+        "eyePrimary": "#2F66D0",
+        "eyeSecondary": "#7CD4FF",
+        "hairRoot": "#1E223A",
+        "hairTip": "#3D4778",
+        "topPrimary": "#253152",
+        "topSecondary": "#F5F6FA",
+        "bottomPrimary": "#7B2438",
+        "shoes": "#3B2822",
+        "accessory": "#D93848"
+      },
+      "details": {
+        "eyeStyle": "starry",
+        "blushIntensity": 0.4,
+        "eyeliner": 0.55,
+        "freckles": 0.0,
+        "lipTint": 0.35,
+        "bottomPattern": "plaid",
+        "topPattern": "solid"
+      }
+    },
+    {
+      "id": "shonen_casual",
+      "label": "Shonen Casual",
+      "description": "Energetic shonen protagonist with spiky hair, street hoodie, cargo pants, and sneakers.",
+      "body": {
+        "height": 0.35,
+        "head_scale": -0.08,
+        "shoulder_width": 0.35,
+        "chest_size": -0.65,
+        "waist_width": 0.15,
+        "hip_width": -0.15,
+        "limb_length": 0.15,
+        "build_blend": 0.45
+      },
+      "face": {
+        "face_roundness": -0.2,
+        "jaw_width": 0.25,
+        "chin_length": 0.15,
+        "cheek_fullness": -0.15,
+        "eye_size": -0.15,
+        "eye_slant": 0.2,
+        "eye_spacing": 0.0,
+        "eye_height": 0.05,
+        "nose_length": 0.15,
+        "nose_width": 0.1,
+        "nose_bridge": 0.2,
+        "mouth_width": 0.15,
+        "lip_fullness": -0.15,
+        "brow_angle": -0.25,
+        "brow_thickness": 0.35,
+        "ear_elf": 0.0
+      },
+      "parts": {
+        "hairFront": "spiky_shonen",
+        "hairBack": "short_crop",
+        "hairAccent": "ahoge",
+        "top": "hoodie",
+        "bottom": "cargo_pants",
+        "shoes": "sneakers",
+        "accessory": "headphones"
+      },
+      "colors": {
+        "skin": "#F5D2BA",
+        "blush": "#E88B84",
+        "eyePrimary": "#C9521E",
+        "eyeSecondary": "#FFB84D",
+        "hairRoot": "#201D24",
+        "hairTip": "#453A4A",
+        "topPrimary": "#D94436",
+        "topSecondary": "#F2EFE9",
+        "bottomPrimary": "#2F353F",
+        "shoes": "#F0F2F5",
+        "accessory": "#222630"
+      },
+      "details": {
+        "eyeStyle": "classic",
+        "blushIntensity": 0.12,
+        "eyeliner": 0.35,
+        "freckles": 0.0,
+        "lipTint": 0.1,
+        "bottomPattern": "solid",
+        "topPattern": "solid"
+      }
+    },
+    {
+      "id": "mage_fantasy",
+      "label": "Mage Fantasy",
+      "description": "Elven fantasy mage with silver-lavender hair, tunic coat, beret, and boots.",
+      "body": {
+        "height": 0.05,
+        "head_scale": 0.0,
+        "shoulder_width": -0.1,
+        "chest_size": 0.0,
+        "waist_width": -0.15,
+        "hip_width": 0.05,
+        "limb_length": 0.1,
+        "build_blend": -0.25
+      },
+      "face": {
+        "face_roundness": -0.05,
+        "jaw_width": -0.2,
+        "chin_length": 0.05,
+        "cheek_fullness": -0.05,
+        "eye_size": 0.2,
+        "eye_slant": 0.1,
+        "eye_spacing": 0.05,
+        "eye_height": 0.0,
+        "nose_length": 0.0,
+        "nose_width": -0.15,
+        "nose_bridge": 0.1,
+        "mouth_width": -0.05,
+        "lip_fullness": 0.15,
+        "brow_angle": 0.1,
+        "brow_thickness": -0.1,
+        "ear_elf": 0.9
+      },
+      "parts": {
+        "hairFront": "side_swept",
+        "hairBack": "long_flowing",
+        "hairAccent": "side_braid",
+        "top": "tunic_coat",
+        "bottom": "pleated_skirt",
+        "shoes": "boots",
+        "accessory": "beret"
+      },
+      "colors": {
+        "skin": "#FFF0E6",
+        "blush": "#F69AA8",
+        "eyePrimary": "#7A3EC9",
+        "eyeSecondary": "#E0A8FF",
+        "hairRoot": "#C8C6E8",
+        "hairTip": "#867BD4",
+        "topPrimary": "#352866",
+        "topSecondary": "#EBC86A",
+        "bottomPrimary": "#261E4A",
+        "shoes": "#4A3124",
+        "accessory": "#3E2F78"
+      },
+      "details": {
+        "eyeStyle": "starry",
+        "blushIntensity": 0.28,
+        "eyeliner": 0.6,
+        "freckles": 0.0,
+        "lipTint": 0.35,
+        "bottomPattern": "gradient",
+        "topPattern": "gradient"
+      }
+    },
+    {
+      "id": "cyber_street",
+      "label": "Cyber Street",
+      "description": "Neon-accented streetwear runner with wolf cut, open jacket, shorts, headphones, and sneakers.",
+      "body": {
+        "height": 0.1,
+        "head_scale": 0.0,
+        "shoulder_width": 0.05,
+        "chest_size": -0.1,
+        "waist_width": -0.1,
+        "hip_width": 0.0,
+        "limb_length": 0.15,
+        "build_blend": 0.0
+      },
+      "face": {
+        "face_roundness": -0.1,
+        "jaw_width": -0.1,
+        "chin_length": 0.0,
+        "cheek_fullness": -0.05,
+        "eye_size": 0.1,
+        "eye_slant": 0.25,
+        "eye_spacing": 0.0,
+        "eye_height": 0.05,
+        "nose_length": 0.0,
+        "nose_width": -0.05,
+        "nose_bridge": 0.1,
+        "mouth_width": 0.05,
+        "lip_fullness": 0.05,
+        "brow_angle": -0.15,
+        "brow_thickness": 0.05,
+        "ear_elf": 0.0
+      },
+      "parts": {
+        "hairFront": "curtain",
+        "hairBack": "wolf_cut",
+        "hairAccent": "ponytail",
+        "top": "tshirt_jacket",
+        "bottom": "shorts",
+        "shoes": "sneakers",
+        "accessory": "headphones"
+      },
+      "colors": {
+        "skin": "#F7D9C6",
+        "blush": "#F28098",
+        "eyePrimary": "#00B8B8",
+        "eyeSecondary": "#8CF7FF",
+        "hairRoot": "#1C2430",
+        "hairTip": "#00D6C6",
+        "topPrimary": "#1F2430",
+        "topSecondary": "#FF3C78",
+        "bottomPrimary": "#2A303E",
+        "shoes": "#1B202A",
+        "accessory": "#00D6C6"
+      },
+      "details": {
+        "eyeStyle": "classic",
+        "blushIntensity": 0.22,
+        "eyeliner": 0.7,
+        "freckles": 0.0,
+        "lipTint": 0.3,
+        "bottomPattern": "stripe",
+        "topPattern": "solid"
+      }
+    },
+    {
+      "id": "miko_shrine",
+      "label": "Miko Shrine",
+      "description": "Traditional shrine maiden inspired palette with white tunic, crimson pleated skirt, and twintails.",
+      "body": {
+        "height": -0.15,
+        "head_scale": 0.05,
+        "shoulder_width": -0.2,
+        "chest_size": 0.05,
+        "waist_width": -0.15,
+        "hip_width": 0.05,
+        "limb_length": -0.05,
+        "build_blend": -0.25
+      },
+      "face": {
+        "face_roundness": 0.2,
+        "jaw_width": -0.15,
+        "chin_length": -0.1,
+        "cheek_fullness": 0.15,
+        "eye_size": 0.3,
+        "eye_slant": -0.05,
+        "eye_spacing": 0.0,
+        "eye_height": -0.05,
+        "nose_length": -0.15,
+        "nose_width": -0.1,
+        "nose_bridge": -0.05,
+        "mouth_width": -0.1,
+        "lip_fullness": 0.1,
+        "brow_angle": 0.15,
+        "brow_thickness": -0.15,
+        "ear_elf": 0.0
+      },
+      "parts": {
+        "hairFront": "hime_bangs",
+        "hairBack": "medium_layered",
+        "hairAccent": "twintails",
+        "top": "tunic_coat",
+        "bottom": "pleated_skirt",
+        "shoes": "loafers",
+        "accessory": "ribbon_bow"
+      },
+      "colors": {
+        "skin": "#FFF0E4",
+        "blush": "#F78FA0",
+        "eyePrimary": "#C2273A",
+        "eyeSecondary": "#FF98A8",
+        "hairRoot": "#18151E",
+        "hairTip": "#2E2538",
+        "topPrimary": "#F7F5F2",
+        "topSecondary": "#C82333",
+        "bottomPrimary": "#B81D2B",
+        "shoes": "#36201D",
+        "accessory": "#D92638"
+      },
+      "details": {
+        "eyeStyle": "soft",
+        "blushIntensity": 0.45,
+        "eyeliner": 0.5,
+        "freckles": 0.0,
+        "lipTint": 0.35,
+        "bottomPattern": "solid",
+        "topPattern": "solid"
+      }
+    },
+    {
+      "id": "detective_coat",
+      "label": "Detective Coat",
+      "description": "Sharp anime investigator with center-part bob, glasses, long trench tunic, slim pants, and boots.",
+      "body": {
+        "height": 0.3,
+        "head_scale": -0.05,
+        "shoulder_width": 0.2,
+        "chest_size": -0.45,
+        "waist_width": 0.0,
+        "hip_width": -0.1,
+        "limb_length": 0.2,
+        "build_blend": 0.2
+      },
+      "face": {
+        "face_roundness": -0.2,
+        "jaw_width": 0.1,
+        "chin_length": 0.1,
+        "cheek_fullness": -0.15,
+        "eye_size": -0.1,
+        "eye_slant": 0.15,
+        "eye_spacing": 0.0,
+        "eye_height": 0.05,
+        "nose_length": 0.1,
+        "nose_width": 0.0,
+        "nose_bridge": 0.15,
+        "mouth_width": 0.0,
+        "lip_fullness": -0.05,
+        "brow_angle": -0.1,
+        "brow_thickness": 0.15,
+        "ear_elf": 0.0
+      },
+      "parts": {
+        "hairFront": "center_part",
+        "hairBack": "short_bob",
+        "hairAccent": "none",
+        "top": "tunic_coat",
+        "bottom": "slim_pants",
+        "shoes": "boots",
+        "accessory": "glasses"
+      },
+      "colors": {
+        "skin": "#F7DCCB",
+        "blush": "#E59595",
+        "eyePrimary": "#2F7D63",
+        "eyeSecondary": "#8CE0BA",
+        "hairRoot": "#4B352A",
+        "hairTip": "#7A5844",
+        "topPrimary": "#A68462",
+        "topSecondary": "#332822",
+        "bottomPrimary": "#2A2C34",
+        "shoes": "#2B1E18",
+        "accessory": "#22242A"
+      },
+      "details": {
+        "eyeStyle": "classic",
+        "blushIntensity": 0.1,
+        "eyeliner": 0.45,
+        "freckles": 0.0,
+        "lipTint": 0.15,
+        "bottomPattern": "solid",
+        "topPattern": "solid"
+      }
+    }
+  ]
+}

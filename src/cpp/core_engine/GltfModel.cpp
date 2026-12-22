@@ -7,12 +7,15 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <limits>
 #include <map>
 #include <set>
+#include <unordered_map>
+#include <utility>
 #include <glm/gtc/type_ptr.hpp>
 
 namespace ilmeee::gltf {
@@ -104,6 +107,36 @@ fs::path EmbeddedCacheDir(const std::string &path) {
   return ilmeee::UserDataRoot() / "cache" / "gltf" / hex;
 }
 
+// All elements of a float accessor as T (missing components are 0). Unlike
+// cgltf_accessor_read_float this also reads sparse accessors, which exporters
+// commonly use for morph targets.
+template <typename T> std::vector<T> ReadVectors(const cgltf_accessor *acc) {
+  std::vector<T> out;
+  if (!acc)
+    return out;
+  const cgltf_size n = cgltf_num_components(acc->type);
+  std::vector<float> raw(acc->count * n);
+  if (raw.empty() || !cgltf_accessor_unpack_floats(acc, raw.data(), raw.size()))
+    return out;
+  out.assign(acc->count, T(0.0f));
+  for (cgltf_size i = 0; i < acc->count; ++i)
+    for (cgltf_size c = 0; c < std::min(n, (cgltf_size)T::length()); ++c)
+      out[i][(int)c] = raw[i * n + c];
+  return out;
+}
+
+glm::mat4 NodeWorld(const cgltf_node *node) {
+  float m[16];
+  cgltf_node_transform_world(node, m);
+  return glm::make_mat4(m);
+}
+
+glm::mat3 NormalMatrix(const glm::mat4 &m) {
+  const glm::mat3 linear(m);
+  // A flattening transform has no inverse; keep the plain matrix.
+  return glm::determinant(linear) != 0.0f ? glm::transpose(glm::inverse(linear)) : linear;
+}
+
 class Importer {
 public:
   Importer(const std::string &path, cgltf_data *data, Model &out)
@@ -125,45 +158,198 @@ public:
           roots.push_back(&data_->nodes[n]);
     }
     for (cgltf_node *n : roots)
+      CollectSkins(n, 0);
+    LinkSkeleton();
+    for (cgltf_node *n : roots)
       Visit(n, 0);
+    // Later vertices may not have had every target.
+    for (MorphTarget &t : out_.morphTargets) {
+      t.positionDeltas.resize(out_.vertices.size(), glm::vec3(0.0f));
+      t.normalDeltas.resize(out_.vertices.size(), glm::vec3(0.0f));
+    }
     if (out_.vertices.empty())
       out_.boundsMin = out_.boundsMax = glm::vec3(0.0f);
-    if (data_->skins_count)
-      out_.warnings.push_back("skins ignored: the model is imported in its rest pose");
     if (data_->animations_count)
       out_.warnings.push_back(std::to_string(data_->animations_count) +
                               " animation(s) ignored");
     if (skippedPrimitives_)
       out_.warnings.push_back(std::to_string(skippedPrimitives_) +
                               " point/line primitive(s) skipped");
-    if (morphTargets_)
-      out_.warnings.push_back("morph targets ignored");
+    if (defaultMorphWeights_)
+      out_.warnings.push_back("default morph target weights not applied to the rest pose");
   }
 
 private:
+  // Adds the joints of every skin used in the scene to the skeleton. The first
+  // skin keeps its own joint order; joints shared between skins are added once.
+  void CollectSkins(const cgltf_node *node, int depth) {
+    if (!node || depth > 256)
+      return;
+    if (node->mesh && node->skin && node->skin->joints_count) {
+      out_.hasSkin = true;
+      for (cgltf_size j = 0; j < node->skin->joints_count; ++j) {
+        const cgltf_node *joint = node->skin->joints[j];
+        const int index = (int)out_.skeleton.size();
+        if (!boneOf_.emplace(joint, index).second)
+          continue;
+        ilmeee::SkeletonBone bone;
+        bone.name = joint->name && *joint->name ? joint->name : "joint_" + std::to_string(index);
+        bone.bindPosition = glm::vec3(NodeWorld(joint)[3]);
+        out_.skeleton.push_back(std::move(bone));
+      }
+    }
+    for (cgltf_size c = 0; c < node->children_count; ++c)
+      CollectSkins(node->children[c], depth + 1);
+  }
+
+  void LinkSkeleton() {
+    for (const auto &[node, index] : boneOf_)
+      out_.skeleton[(size_t)index].parent = NearestBone(node->parent);
+  }
+
+  // Bone of the node or its closest ancestor that is a joint, -1 if none.
+  // (cgltf_validate has already rejected cyclic hierarchies.)
+  int NearestBone(const cgltf_node *node) const {
+    for (; node; node = node->parent)
+      if (auto it = boneOf_.find(node); it != boneOf_.end())
+        return it->second;
+    return -1;
+  }
+
+  // Joint world * inverse bind matrix for each joint of the skin (rest pose).
+  static std::vector<glm::mat4> RestMatrices(const cgltf_skin &skin) {
+    std::vector<glm::mat4> rest(skin.joints_count);
+    const cgltf_accessor *ibm = skin.inverse_bind_matrices;
+    std::vector<float> raw(ibm && ibm->type == cgltf_type_mat4 ? ibm->count * 16 : 0);
+    if (!raw.empty() && !cgltf_accessor_unpack_floats(ibm, raw.data(), raw.size()))
+      raw.clear();
+    for (size_t j = 0; j < rest.size(); ++j) {
+      rest[j] = NodeWorld(skin.joints[j]);
+      if ((j + 1) * 16 <= raw.size()) // identity when absent
+        rest[j] = rest[j] * glm::make_mat4(&raw[j * 16]);
+    }
+    return rest;
+  }
+
+  // Fills joints / weights of `verts` and the rest pose matrix of each. Returns false if the primitive has no usable skin data.
+  bool SkinVertices(const cgltf_primitive &prim, const cgltf_skin &skin,
+                    std::vector<Vertex> &verts, std::vector<glm::mat4> &transforms) {
+    // JOINTS_n / WEIGHTS_n sets, 4 influences each.
+    struct Set {
+      const cgltf_accessor *joints;
+      std::vector<glm::vec4> weights;
+    };
+    std::vector<Set> sets;
+    for (int n = 0;; ++n) {
+      const cgltf_accessor *j = cgltf_find_accessor(&prim, cgltf_attribute_type_joints, n);
+      const cgltf_accessor *w = cgltf_find_accessor(&prim, cgltf_attribute_type_weights, n);
+      if (!j || !w)
+        break;
+      sets.push_back({j, ReadVectors<glm::vec4>(w)});
+    }
+    if (sets.empty() || !skin.joints_count)
+      return false;
+    const std::vector<glm::mat4> rest = RestMatrices(skin);
+    transforms.resize(verts.size());
+    std::vector<std::pair<float, cgltf_uint>> influences; // weight, skin joint
+    for (size_t i = 0; i < verts.size(); ++i) {
+      influences.clear();
+      for (const Set &set : sets) {
+        cgltf_uint j[4] = {0, 0, 0, 0};
+        if (i >= set.weights.size() || i >= set.joints->count ||
+            !cgltf_accessor_read_uint(set.joints, i, j, 4))
+          continue;
+        for (int c = 0; c < 4; ++c) {
+          const float w = set.weights[i][c];
+          if (std::isfinite(w) && w > 0.0f && j[c] < skin.joints_count)
+            influences.push_back({w, j[c]});
+        }
+      }
+      if (influences.size() > 4) // keep the strongest four
+        std::stable_sort(influences.begin(), influences.end(),
+                         [](const auto &a, const auto &b) { return a.first > b.first; });
+      influences.resize(std::min<size_t>(influences.size(), 4));
+      float total = 0.0f;
+      for (const auto &in : influences)
+        total += in.first;
+      if (!(total > 1e-8f) || !std::isfinite(total)) {
+        influences.assign(1, {1.0f, 0});
+        total = 1.0f;
+      }
+      verts[i].joints = glm::ivec4(0);
+      verts[i].weights = glm::vec4(0.0f);
+      transforms[i] = glm::mat4(0.0f);
+      for (size_t k = 0; k < influences.size(); ++k) {
+        const float w = influences[k].first / total;
+        verts[i].joints[(int)k] = boneOf_.at(skin.joints[influences[k].second]);
+        verts[i].weights[(int)k] = w;
+        transforms[i] += rest[influences[k].second] * w;
+      }
+    }
+    return true;
+  }
+
+  // Appends the primitive's morph targets for the vertices from `base` on.
+  // `normalScale` is what each base normal was divided by when normalized, so
+  // the deltas stay in proportion to it.
+  void MorphTargets(const cgltf_primitive &prim, const cgltf_mesh &mesh, size_t base,
+                    const std::vector<glm::mat4> &transforms,
+                    const std::vector<float> &normalScale) {
+    const size_t count = out_.vertices.size() - base;
+    for (cgltf_size t = 0; t < prim.targets_count; ++t) {
+      std::string name;
+      if (t < mesh.target_names_count && mesh.target_names[t])
+        name = mesh.target_names[t];
+      if (name.empty())
+        name = "target_" + std::to_string(t);
+      auto it = std::find_if(out_.morphTargets.begin(), out_.morphTargets.end(),
+                             [&](const MorphTarget &m) { return m.name == name; });
+      if (it == out_.morphTargets.end())
+        it = out_.morphTargets.insert(out_.morphTargets.end(), MorphTarget{name, {}, {}});
+      it->positionDeltas.resize(out_.vertices.size(), glm::vec3(0.0f));
+      it->normalDeltas.resize(out_.vertices.size(), glm::vec3(0.0f));
+
+      std::vector<glm::vec3> dp, dn;
+      const cgltf_morph_target &target = prim.targets[t];
+      for (cgltf_size a = 0; a < target.attributes_count; ++a) {
+        if (target.attributes[a].type == cgltf_attribute_type_position)
+          dp = ReadVectors<glm::vec3>(target.attributes[a].data);
+        else if (target.attributes[a].type == cgltf_attribute_type_normal)
+          dn = ReadVectors<glm::vec3>(target.attributes[a].data);
+      }
+      for (size_t i = 0; i < std::min(count, dp.size()); ++i)
+        it->positionDeltas[base + i] +=
+            glm::mat3(transforms[transforms.size() == count ? i : 0]) * dp[i];
+      for (size_t i = 0; i < std::min(count, dn.size()); ++i)
+        if (dn[i] != glm::vec3(0.0f))
+          it->normalDeltas[base + i] +=
+              NormalMatrix(transforms[transforms.size() == count ? i : 0]) * dn[i] / normalScale[i];
+    }
+  }
+
   void Visit(cgltf_node *node, int depth) {
     if (!node || depth > 256) // a malformed file could loop
       return;
     if (node->mesh) {
-      float m[16];
-      cgltf_node_transform_world(node, m);
-      const glm::mat4 world = glm::make_mat4(m);
+      const cgltf_float *morph = node->weights ? node->weights : node->mesh->weights;
+      const cgltf_size morphs = node->weights ? node->weights_count : node->mesh->weights_count;
+      for (cgltf_size w = 0; morph && w < morphs; ++w)
+        defaultMorphWeights_ |= morph[w] != 0.0f;
+      const glm::mat4 world = NodeWorld(node);
       for (cgltf_size p = 0; p < node->mesh->primitives_count; ++p)
-        Primitive(node->mesh->primitives[p], world, node->mesh->name);
+        Primitive(node->mesh->primitives[p], world, *node);
     }
     for (cgltf_size c = 0; c < node->children_count; ++c)
       Visit(node->children[c], depth + 1);
   }
 
-  void Primitive(const cgltf_primitive &prim, const glm::mat4 &world, const char *meshName) {
+  void Primitive(const cgltf_primitive &prim, const glm::mat4 &world, const cgltf_node &node) {
     if (prim.type != cgltf_primitive_type_triangles &&
         prim.type != cgltf_primitive_type_triangle_strip &&
         prim.type != cgltf_primitive_type_triangle_fan) {
       ++skippedPrimitives_;
       return;
     }
-    if (prim.targets_count)
-      ++morphTargets_;
     const cgltf_accessor *pos = nullptr, *nrm = nullptr, *uv = nullptr;
     for (cgltf_size a = 0; a < prim.attributes_count; ++a) {
       const cgltf_attribute &at = prim.attributes[a];
@@ -178,26 +364,50 @@ private:
       return;
 
     const uint32_t base = (uint32_t)out_.vertices.size();
-    const glm::mat3 normalMat = glm::transpose(glm::inverse(glm::mat3(world)));
-    for (cgltf_size i = 0; i < pos->count; ++i) {
-      Vertex v;
-      float f[4] = {0, 0, 0, 0};
-      cgltf_accessor_read_float(pos, i, f, 3);
-      v.pos = glm::vec3(world * glm::vec4(f[0], f[1], f[2], 1.0f));
-      if (nrm && i < nrm->count) {
-        cgltf_accessor_read_float(nrm, i, f, 3);
-        const glm::vec3 n = normalMat * glm::vec3(f[0], f[1], f[2]);
+    const std::vector<glm::vec3> positions = ReadVectors<glm::vec3>(pos);
+    const std::vector<glm::vec3> normals = ReadVectors<glm::vec3>(nrm);
+    const std::vector<glm::vec2> uvs = ReadVectors<glm::vec2>(uv);
+    if (positions.empty())
+      return;
+    std::vector<Vertex> verts(positions.size());
+    // One matrix for the whole primitive, or one per vertex when skinned (the
+    // node's own transform does not apply then).
+    std::vector<glm::mat4> transforms;
+    if (!node.skin || !SkinVertices(prim, *node.skin, verts, transforms)) {
+      transforms.assign(1, world);
+      if (out_.hasSkin) {
+        // A rigid part of a skinned model (eyes, a hat) follows the joint it
+        // is parented to.
+        const int bone = NearestBone(&node);
+        for (Vertex &v : verts) {
+          v.joints = glm::ivec4(std::max(bone, 0), 0, 0, 0);
+          v.weights = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
+        }
+      }
+    }
+    const bool perVertex = transforms.size() == verts.size();
+    glm::mat3 normalMat = NormalMatrix(transforms[0]);
+    std::vector<float> normalScale(verts.size(), 1.0f);
+    for (size_t i = 0; i < verts.size(); ++i) {
+      Vertex &v = verts[i];
+      const glm::mat4 &m = transforms[perVertex ? i : 0];
+      v.pos = glm::vec3(m * glm::vec4(positions[i], 1.0f));
+      if (i < normals.size()) {
+        if (perVertex)
+          normalMat = NormalMatrix(m);
+        const glm::vec3 n = normalMat * normals[i];
         const float len = glm::length(n);
         v.normal = len > 1e-8f ? n / len : glm::vec3(0, 1, 0);
+        if (len > 1e-8f)
+          normalScale[i] = len;
       }
-      if (uv && i < uv->count) {
-        cgltf_accessor_read_float(uv, i, f, 2);
-        v.uv = glm::vec2(f[0], f[1]);
-      }
+      if (i < uvs.size())
+        v.uv = uvs[i];
       out_.boundsMin = glm::min(out_.boundsMin, v.pos);
       out_.boundsMax = glm::max(out_.boundsMax, v.pos);
-      out_.vertices.push_back(v);
     }
+    out_.vertices.insert(out_.vertices.end(), verts.begin(), verts.end());
+    MorphTargets(prim, *node.mesh, base, transforms, normalScale);
 
     // Index list (generated when the primitive has none), then triangles.
     std::vector<uint32_t> idx;
@@ -225,7 +435,7 @@ private:
         tris.insert(tris.end(), {idx[0], idx[i - 1], idx[i]});
     }
     // A mirroring transform flips the winding.
-    const bool mirrored = glm::determinant(glm::mat3(world)) < 0.0f;
+    const bool mirrored = glm::determinant(glm::mat3(transforms[0])) < 0.0f;
     Part part;
     part.indexOffset = (uint32_t)out_.indices.size();
     for (size_t t = 0; t + 2 < tris.size(); t += 3) {
@@ -241,7 +451,7 @@ private:
       return;
     if (!nrm)
       SmoothNormals(base, part);
-    Material(prim.material, part, meshName);
+    Material(prim.material, part, node.mesh->name);
     out_.parts.push_back(std::move(part));
   }
 
@@ -362,7 +572,8 @@ private:
   Model &out_;
   std::map<cgltf_size, std::string> imageCache_;
   size_t skippedPrimitives_ = 0;
-  size_t morphTargets_ = 0;
+  bool defaultMorphWeights_ = false;
+  std::unordered_map<const cgltf_node *, int> boneOf_; // joint -> skeleton index
 };
 
 // Decoders we do not have: the geometry would be garbage, so refuse.

@@ -5,14 +5,17 @@
 // top-left UV origin -- the same conventions the engine uses -- so nothing is
 // flipped or rescaled here; SceneRenderer applies its usual auto-fit.
 //
-// Static geometry for now (world / props / environment): node transforms are
-// baked, skins, morph targets and animations are ignored (reported in
+// Node transforms are baked into the vertices. Skinned primitives are baked in
+// the file's rest pose (joint world * inverse bind, as glTF specifies), so
+// vertices and `skeleton` bind positions share one model space. Morph target
+// deltas are in that space too. Embedded animations are ignored (reported in
 // `warnings`). Textures embedded in a .glb (or as data: URIs) are written once
 // to <UserDataRoot>/cache/gltf/<key>/ so the path-based TextureManager can load
 // them. Files that need Draco / meshopt decompression are refused with a clear
 // error rather than drawn wrong.
 #pragma once
 
+#include <core_engine/SkeletalAnimation.hpp>
 #include <cstdint>
 #include <filesystem>
 #include <glm/glm.hpp>
@@ -25,6 +28,19 @@ struct Vertex {
   glm::vec3 pos{0.0f};
   glm::vec3 normal{0.0f, 1.0f, 0.0f};
   glm::vec2 uv{0.0f}; // top-left origin (same as Vulkan)
+  // Indices into Model::skeleton; weights sum to 1 when the model has a skin,
+  // all zero otherwise.
+  glm::ivec4 joints{0};
+  glm::vec4 weights{0.0f};
+};
+
+// Offsets from the base mesh, aligned 1:1 with Model::vertices (zero where a
+// primitive lacks the target). Targets with the same name in several
+// primitives / meshes are merged.
+struct MorphTarget {
+  std::string name;
+  std::vector<glm::vec3> positionDeltas;
+  std::vector<glm::vec3> normalDeltas;
 };
 
 struct Part {
@@ -40,6 +56,11 @@ struct Model {
   std::vector<uint32_t> indices;
   std::vector<Part> parts;
   glm::vec3 boundsMin{0.0f}, boundsMax{0.0f};
+  bool hasSkin = false;
+  // Joints of every skin in use, each node once. parent = nearest ancestor that
+  // is also a joint, -1 if there is none.
+  std::vector<ilmeee::SkeletonBone> skeleton;
+  std::vector<MorphTarget> morphTargets;
   std::vector<std::string> warnings; // features that were skipped
 };
 

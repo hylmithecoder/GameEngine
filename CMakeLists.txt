@@ -351,6 +351,24 @@ target_link_libraries(TestSceneFormat PRIVATE glm::glm)
 add_executable(TestGltf test/TestGltf.cpp)
 target_link_libraries(TestGltf PRIVATE ilmeee_gltf)
 
+add_executable(TestGltfSkinning test/TestGltfSkinning.cpp
+    src/cpp/core_engine/AnimationAuthoring.cpp src/cpp/core_engine/SkeletalAnimation.cpp
+    src/cpp/core_engine/SpringBone.cpp)
+target_include_directories(TestGltfSkinning PRIVATE ${JSON_DIR})
+target_link_libraries(TestGltfSkinning PRIVATE ilmeee_gltf PkgConfig::SDL3)
+
+# Texture painting and PNG encoding stay fast in Debug builds.
+set_source_files_properties(src/cpp/core_engine/CharacterGenerator.cpp PROPERTIES
+    COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O2>")
+add_executable(TestCharacterGenerator test/TestCharacterGenerator.cpp
+    src/cpp/core_engine/CharacterGenerator.cpp
+    src/cpp/core_engine/AnimationAuthoring.cpp src/cpp/core_engine/SkeletalAnimation.cpp
+    src/cpp/core_engine/SpringBone.cpp)
+target_include_directories(TestCharacterGenerator PRIVATE ${JSON_DIR} ${STB_INCLUDE_DIRS})
+target_link_libraries(TestCharacterGenerator PRIVATE ilmeee_gltf stb_impl PkgConfig::SDL3)
+target_compile_definitions(TestCharacterGenerator PRIVATE
+    ILMEEE_TEST_TEMPLATES="${CMAKE_SOURCE_DIR}/assets/character_templates")
+
 add_executable(TestPhysics test/TestPhysics.cpp src/cpp/core_engine/PhysicsWorld.cpp)
 target_link_libraries(TestPhysics PRIVATE glm::glm)
 
@@ -430,6 +448,7 @@ add_executable(IlmeeePlayer
     src/cpp/core_engine/SkeletalAnimation.cpp
     src/cpp/core_engine/AnimationRuntime.cpp
     src/cpp/core_engine/SpringBone.cpp
+    src/cpp/core_engine/CharacterGenerator.cpp
     src/cpp/core_engine/AnimationController.cpp
     src/cpp/core_engine/NativeScripts.cpp src/cpp/core_engine/NativeScriptScene.cpp
     src/cpp/core_engine/ScriptWorkspace.cpp

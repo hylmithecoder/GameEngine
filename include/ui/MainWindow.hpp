@@ -53,10 +53,13 @@ std::string ProjectMediaPath(const std::string &project,
                              const std::string &source);
 
 class AnimationEditor;
+class CharacterCreatorPanel;
 class MainWindow : public vkhandler::VulkanBase {
   friend class AnimationEditor;
+  friend class CharacterCreatorPanel;
 private:
   std::unique_ptr<AnimationEditor> animationEditor;
+  std::unique_ptr<CharacterCreatorPanel> characterCreator;
   bool showSecondary;
 
   bool showConfirmDialog(const char *message, const char *title);
@@ -237,6 +240,8 @@ public:
   void OpenAnimationController(size_t meshIndex);
   void RenderAnimationInspector(size_t meshIndex);
   void RenderSpringBoneInspector(size_t meshIndex);
+  // 3D Character Creator window (CharacterCreatorPanel.cpp), made on first use.
+  CharacterCreatorPanel &CharacterCreator();
   void OpenMotionPreview(const std::string &path);
   void RenderMotionLibrary();
   string currentFilter = "";

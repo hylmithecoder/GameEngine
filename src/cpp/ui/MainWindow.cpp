@@ -1,5 +1,6 @@
 #include "../../../include/ui/MainWindow.hpp"
 #include "../../../include/ui/AnimationEditor.hpp"
+#include "CharacterCreatorPanel.hpp"
 #include "../../../include/audio/FFmpegWrapper.hpp"
 #include "../../../include/core_engine/Debugger.hpp"
 #include "../../../include/core_engine/MovementScript.hpp"
@@ -545,6 +546,8 @@ void MainWindow::OnRender(VkCommandBuffer cmd) {
     RenderCollabChatWindow();
   if (showAcpAgent)
     RenderAcpWindow();
+  if (characterCreator)
+    characterCreator->Render(*this);
   RenderCollabMergeDialog(); // modal; shown even when the panel is closed
 
   // Modular panels (e.g. VideoPlayerPanel). Each panel renders into

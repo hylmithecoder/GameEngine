@@ -40,7 +40,7 @@ void AnimationEditor::OpenMotion(MainWindow &app, const std::string &path) {
 void AnimationEditor::MotionLibrary(MainWindow &app) {
   if (!CollapsingHeader(ICON_UI_ANIMATION " Engine Motions###Engine Motions"))
     return;
-  TextWrapped("Choose a scene PMX character, then preview a motion.");
+  TextWrapped("Choose a skinned scene character, then preview a motion.");
   fs::path folder;
   std::error_code ec;
   for (const auto &candidate : {ilmeee::ExecutableDir() / "../assets/motions",
@@ -111,11 +111,13 @@ void AnimationEditor::BuildPreview(MainWindow &app, size_t index) {
   preview_.reset();
   if (!app.sceneRenderer || index >= app.sceneRenderer->meshes3d.size()) return;
   const auto &source = app.sceneRenderer->meshes3d[index];
-  if (source.bones.empty()) return;
+  if (source.skeleton.empty()) return;
   preview_ = std::make_unique<SceneRenderer>(600, 600);
   preview_->SetVulkanContext(app.ctx.device, app.ctx.physicalDevice,
       app.ctx.graphicsQueue, app.ctx.commandPool, app.ctx.descriptorPool);
-  if (!preview_->LoadPMXMesh(source.path)) { preview_.reset(); message_ = "Cannot preview this PMX."; return; }
+  if (!preview_->LoadModelFile(source.path) || preview_->meshes3d[0].skeleton.empty()) {
+    preview_.reset(); message_ = "Cannot preview this model."; return;
+  }
   for (size_t i = 0; i < source.submeshes.size(); ++i)
     if (!source.submeshes[i].texturePath.empty())
       preview_->BindMesh3DSubmeshTexture(0, uint32_t(i), source.submeshes[i].texturePath);
@@ -159,8 +161,8 @@ void AnimationEditor::Change(MainWindow &app, Action action) {
     const auto &meshes = app.sceneRenderer->meshes3d;
     const auto found = std::find_if(meshes.begin(), meshes.end(),
         [&](const auto &m) { return m.objectId == pendingTarget_; });
-    if (found == meshes.end() || found->bones.empty()) {
-      message_ = "Select a PMX character with bones."; return;
+    if (found == meshes.end() || found->skeleton.empty()) {
+      message_ = "Select a skinned character with bones."; return;
     }
     target_ = pendingTarget_;
     project_ = app.projectHandler.projectPath;
@@ -194,7 +196,7 @@ void AnimationEditor::Change(MainWindow &app, Action action) {
         if (std::any_of(preview_->meshes3d[0].skeleton.begin(), preview_->meshes3d[0].skeleton.end(),
             [&](const auto &bone) { return bone.name == track.bone; })) ++matched;
       message_ = "Matched " + std::to_string(matched) + "/" + std::to_string(loaded.tracks.size()) + " bone tracks.";
-      if (!matched && !loaded.tracks.empty()) { message_ += " Choose a PMX with matching bone names."; restorePath(); return; }
+      if (!matched && !loaded.tracks.empty()) { message_ += " Choose a model with matching bone names."; restorePath(); return; }
     }
     clip_ = std::move(loaded);
     // Imported files stay intact; save an editable project copy for Game Play.
@@ -223,7 +225,9 @@ void AnimationEditor::BoneControls() {
   if (bone_ < 0 || size_t(bone_) >= mesh.skeleton.size()) return;
   const auto &bone = mesh.skeleton[bone_];
   TextUnformatted(bone.name.c_str());
-  if (IsItemHovered()) SetTooltip("%s", mesh.bones[bone_].nameEN.c_str());
+  // English names are PMX data; glTF rigs have none.
+  if (size_t(bone_) < mesh.bones.size() && IsItemHovered())
+    SetTooltip("%s", mesh.bones[bone_].nameEN.c_str());
   BoneTransform value;
   for (const auto &track : clip_.tracks)
     if (track.bone == bone.name) value = SampleBone(track, time_);
@@ -382,7 +386,7 @@ void AnimationEditor::Render(MainWindow &app) {
   focusController_ = false;
   focusClip_ = false;
   if (wasController != controllerMode_) poseDirty_ = true;
-  if (!app.sceneRenderer) { TextWrapped("Open a scene and select a PMX character to animate."); End(); return; }
+  if (!app.sceneRenderer) { TextWrapped("Open a scene and select a skinned character to animate."); End(); return; }
   if (project_ != app.projectHandler.projectPath) {
     preview_.reset(); target_ = 0; modelPath_.clear();
     // Keep an unsaved clip in memory so switching projects cannot destroy it.
@@ -393,10 +397,10 @@ void AnimationEditor::Render(MainWindow &app) {
     if (app.sceneRenderer->meshes3d[i].objectId == target_) targetIndex = int(i);
   if (!target_ && !dirty_) {
     int selected = app.SelectedMeshIndex();
-    if (selected < 0 || app.sceneRenderer->meshes3d[selected].bones.empty()) {
+    if (selected < 0 || app.sceneRenderer->meshes3d[selected].skeleton.empty()) {
       selected = -1;
       for (size_t i = 0; i < app.sceneRenderer->meshes3d.size(); ++i)
-        if (!app.sceneRenderer->meshes3d[i].bones.empty()) { selected = int(i); break; }
+        if (!app.sceneRenderer->meshes3d[i].skeleton.empty()) { selected = int(i); break; }
     }
     if (selected >= 0) {
       pendingTarget_ = app.sceneRenderer->meshes3d[selected].objectId;
@@ -407,12 +411,12 @@ void AnimationEditor::Render(MainWindow &app) {
     std::snprintf(path_, sizeof(path_), "%s", queuedMotion_.c_str());
     queuedMotion_.clear(); Request(app, Action::Open);
   }
-  if (!queuedMotion_.empty()) TextWrapped("Motion selected. Choose a PMX character to preview it.");
-  const char *targetName = targetIndex >= 0 ? app.sceneRenderer->meshes3d[targetIndex].displayName.c_str() : "Select a PMX character";
+  if (!queuedMotion_.empty()) TextWrapped("Motion selected. Choose a skinned character to preview it.");
+  const char *targetName = targetIndex >= 0 ? app.sceneRenderer->meshes3d[targetIndex].displayName.c_str() : "Select a skinned character";
   SetNextItemWidth(240);
   if (BeginCombo("Character", targetName)) {
     for (const auto &mesh : app.sceneRenderer->meshes3d) {
-      if (mesh.bones.empty()) continue;
+      if (mesh.skeleton.empty()) continue;
       PushID(reinterpret_cast<void *>(static_cast<uintptr_t>(mesh.objectId)));
       if (Selectable(mesh.displayName.c_str(), target_ == mesh.objectId)) {
         pendingTarget_ = mesh.objectId; Request(app, Action::Target);
@@ -471,7 +475,7 @@ void AnimationEditor::Render(MainWindow &app) {
   if (!message_.empty()) TextWrapped("%s", message_.c_str());
   TextDisabled("VMD: bone motion + Bezier curves. IK, morphs, camera and physics are not evaluated.");
   if (!preview_ || targetIndex < 0) {
-    TextWrapped("Choose a PMX character from the scene. Clips contain editable bone keyframes.");
+    TextWrapped("Choose a skinned character from the scene. Clips contain editable bone keyframes.");
     End(); return;
   }
   if (playing_) {
@@ -502,11 +506,12 @@ void AnimationEditor::Render(MainWindow &app) {
   BeginChild("##boneList", {0, std::max(75.0f, GetContentRegionAvail().y - 205)});
   for (size_t i = 0; i < mesh.skeleton.size(); ++i) {
     const auto &bone = mesh.skeleton[i];
-    if (filter_[0] && bone.name.find(filter_) == std::string::npos && mesh.bones[i].nameEN.find(filter_) == std::string::npos) continue;
+    const std::string nameEN = i < mesh.bones.size() ? mesh.bones[i].nameEN : std::string();
+    if (filter_[0] && bone.name.find(filter_) == std::string::npos && nameEN.find(filter_) == std::string::npos) continue;
     PushID(int(i));
     const bool keyed = std::any_of(clip_.tracks.begin(), clip_.tracks.end(), [&](const auto &t) { return t.bone == bone.name; });
     if (Selectable((std::string(keyed ? "* " : "") + bone.name).c_str(), bone_ == int(i))) bone_ = int(i);
-    if (IsItemHovered()) SetTooltip("%s\n%s", bone.name.c_str(), mesh.bones[i].nameEN.c_str());
+    if (IsItemHovered()) SetTooltip(nameEN.empty() ? "%s" : "%s\n%s", bone.name.c_str(), nameEN.c_str());
     PopID();
   }
   EndChild();

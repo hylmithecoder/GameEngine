@@ -24,6 +24,7 @@
 #include <ufbx.h>
 #include <utility>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 using namespace Debug;
@@ -2617,6 +2618,32 @@ bool SceneRenderer::LoadGltfMesh(const std::string &path) {
     mesh.cpuPositions[i] = verts[i].pos;
   mesh.cpuIndices = model.indices;
 
+  // Skinned models are posed on the CPU by SetMesh3DAnimationPose, as PMX is
+  // (UploadMeshBuffers always makes host-visible buffers). `bones` stays
+  // empty: it is PMX data; use `skeleton` to ask whether a mesh is skinned.
+  if (model.hasSkin && !model.skeleton.empty()) {
+    mesh.skeleton = std::move(model.skeleton);
+    mesh.posedBones.reserve(mesh.skeleton.size());
+    for (const auto &bone : mesh.skeleton)
+      mesh.posedBones.push_back(bone.bindPosition);
+    mesh.skinVertices.resize(model.vertices.size());
+    for (size_t i = 0; i < model.vertices.size(); ++i) {
+      const auto &src = model.vertices[i];
+      auto &dst = mesh.skinVertices[i];
+      // skinVertices are kept in PMX's left-handed space (Z negated); posing
+      // converts them back.
+      dst.position = glm::vec3(src.pos.x, src.pos.y, -src.pos.z);
+      dst.normal = glm::vec3(src.normal.x, src.normal.y, -src.normal.z);
+      dst.uv = src.uv;
+      dst.deformType = pmx::DeformType::BDEF4;
+      for (int k = 0; k < 4; ++k) {
+        dst.boneIndices[k] = src.joints[k];
+        dst.boneWeights[k] = src.weights[k];
+      }
+    }
+    mesh.skinnedVertices = verts;
+  }
+
   if (!UploadMeshBuffers(mesh, verts, model.indices)) {
     cout << "[glTF] Failed to upload mesh buffers" << endl;
     DestroyMesh(mesh);
@@ -2626,7 +2653,8 @@ bool SceneRenderer::LoadGltfMesh(const std::string &path) {
   mesh.displayName = stem.empty() ? "glTFModel" : stem;
 
   cout << "[glTF] Loaded " << path << " - verts: " << verts.size()
-       << ", tris: " << (model.indices.size() / 3) << ", surfaces: " << mesh.submeshes.size()
+       << ", tris: " << (model.indices.size() / 3)
+       << ", bones: " << mesh.skeleton.size() << ", surfaces: " << mesh.submeshes.size()
        << " (" << loadedTextures << " textured)" << endl;
   meshes3d.push_back(std::move(mesh));
   return true;
@@ -2641,6 +2669,64 @@ bool SceneRenderer::LoadModelFile(const std::string &path) {
   if (ext == ".gltf" || ext == ".glb")
     return LoadGltfMesh(path);
   return LoadObjMesh(path);
+}
+
+bool SceneRenderer::ReloadMeshFileInPlace(size_t index) {
+  if (index >= meshes3d.size() || device == VK_NULL_HANDLE)
+    return false;
+  // A copy: the loader appends to meshes3d, which may move its elements.
+  const std::string path = meshes3d[index].path;
+  if (path.empty() || path.rfind("<primitive:", 0) == 0 ||
+      meshes3d[index].isLight || meshes3d[index].isCamera ||
+      meshes3d[index].isAudioEmitter || meshes3d[index].isWorldText)
+    return false;
+
+  // Loaders append on success only; take the new mesh straight back out.
+  const size_t count = meshes3d.size();
+  if (!LoadModelFile(path) || meshes3d.size() != count + 1)
+    return false;
+  Mesh3D fresh = std::move(meshes3d.back());
+  meshes3d.pop_back();
+
+  // The texture cache is keyed by path, so overwritten images are still the
+  // old ones. Reloading keeps the descriptors `fresh` already holds.
+  std::unordered_set<std::string> refreshed;
+  for (const SubMesh &sm : fresh.submeshes)
+    if (!sm.texturePath.empty() && refreshed.insert(sm.texturePath).second &&
+        !textureManager.ReloadTexture(sm.texturePath))
+      cout << "[Tex] Could not refresh texture: " << sm.texturePath << endl;
+
+  vkDeviceWaitIdle(device);
+  Mesh3D &mesh = meshes3d[index];
+  std::swap(mesh.vertexBuffer, fresh.vertexBuffer);
+  std::swap(mesh.vertexMemory, fresh.vertexMemory);
+  std::swap(mesh.indexBuffer, fresh.indexBuffer);
+  std::swap(mesh.indexMemory, fresh.indexMemory);
+  mesh.indexCount = fresh.indexCount;
+  mesh.vertexCount = fresh.vertexCount;
+  mesh.aabbMin = fresh.aabbMin;
+  mesh.aabbMax = fresh.aabbMax;
+  mesh.autoFit = fresh.autoFit;
+  mesh.submeshes.swap(fresh.submeshes);
+  mesh.cpuPositions.swap(fresh.cpuPositions);
+  mesh.cpuIndices.swap(fresh.cpuIndices);
+  mesh.bones.swap(fresh.bones);
+  mesh.skeleton.swap(fresh.skeleton);
+  mesh.skinVertices.swap(fresh.skinVertices);
+  mesh.skinnedVertices.swap(fresh.skinnedVertices);
+  mesh.posedBones.swap(fresh.posedBones);
+  DestroyMesh(fresh); // the old buffers
+
+  mesh.springRuntime.Reset();
+  mesh.poseActive = false;
+  mesh.meshColliderCache.reset();
+  if (!mesh.animationError.empty()) {
+    // The error may have been about the old skeleton: load the clip again.
+    mesh.animationError.clear();
+    mesh.loadedAnimationPath.clear();
+    mesh.locomotion = {};
+  }
+  return true;
 }
 
 void SceneRenderer::UpdateCamera3D(const ViewportInput &in) {
@@ -3030,7 +3116,8 @@ uint32_t SceneRenderer::GetMesh3DTriangleCount(size_t i) const {
 uint32_t SceneRenderer::GetMesh3DBoneCount(size_t i) const {
   if (i >= meshes3d.size())
     return 0;
-  return (uint32_t)meshes3d[i].bones.size();
+  // `bones` is PMX data; skinned glTF only fills `skeleton`.
+  return (uint32_t)std::max(meshes3d[i].bones.size(), meshes3d[i].skeleton.size());
 }
 void SceneRenderer::SetMesh3DTransform(size_t i, const glm::vec3 &position,
                                        const glm::vec3 &rotationEuler,
