@@ -2646,11 +2646,8 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
         for (const json &j : args["strokes"])
           strokes.push_back(StrokeFromJson(j, &landmarks, [&](const SculptStroke &s, const json &at) {
             glm::vec3 center(0.0f);
-            if (at.is_array()) {
-              if (!Vec3(j, "position", center))
-                throw std::runtime_error("position must be [x, y, z]");
-              return center;
-            }
+            if (at.is_array()) // checked by StrokeFromJson
+              return glm::vec3(at[0].get<float>(), at[1].get<float>(), at[2].get<float>());
             float x = -1.0f, y = -1.0f;
             if (!at.is_object() || !at.contains("view") || !Optional(at, "x", x) ||
                 !Optional(at, "y", y) || !(x >= 0 && x <= 1 && y >= 0 && y <= 1))
@@ -2698,10 +2695,20 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
       if (!warnings.empty())
         out["warnings"] = std::move(warnings);
       json marks = json::object();
-      for (const auto &[id, at] : landmarks)
-        marks[id] = {std::round(at.x * 1e4) / 1e4, std::round(at.y * 1e4) / 1e4,
-                     std::round(at.z * 1e4) / 1e4};
+      const auto rounded = [](const glm::vec3 &v) -> json {
+        return {std::round(v.x * 1e4) / 1e4, std::round(v.y * 1e4) / 1e4, std::round(v.z * 1e4) / 1e4};
+      };
+      json shift = json::object();
+      for (const auto &[id, at] : changed ? baked.landmarks : landmarks) {
+        marks[id] = rounded(at);
+        if (const glm::vec3 d = at - landmarks[id]; glm::length(d) > 1e-4f)
+          shift[id] = rounded(d);
+      }
       out["landmarks"] = std::move(marks);
+      if (changed) {
+        out["landmarkShift"] = std::move(shift);
+        out["vertexCount"] = baked.vertexCount;
+      }
       json shown = json::array(), images = json::array();
       for (const std::string &view : views) {
         std::vector<std::pair<std::string, std::vector<unsigned char>>> cells;

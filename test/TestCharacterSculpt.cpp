@@ -2,6 +2,8 @@
 // picking a surface point from a picture (CharacterViewer).
 //
 //   cmake --build build --target TestCharacterSculpt && ./build/bin/TestCharacterSculpt
+//   TestCharacterSculpt base | sharp          half of the checks, to run side by side
+//   TestCharacterSculpt bake recipe.json dir  just bakes a recipe
 
 #include "../include/core_engine/CharacterGenerator.hpp"
 #include "../include/core_engine/CharacterReference.hpp"
@@ -29,7 +31,7 @@ static int g_failures = 0, g_checks = 0;
 
 static CharacterCatalog g_catalog;
 static CharacterRecipe g_recipe;
-static const fs::path kOut = "/tmp/ilmeee_test_sculpt";
+static fs::path kOut = "/tmp/ilmeee_test_sculpt";
 
 static gltf::Model Bake(const json &strokes, BakeResult *result = nullptr) {
   CharacterRecipe r = g_recipe;
@@ -82,7 +84,159 @@ static glm::vec3 Bone(const gltf::Model &m, const std::string &name) {
   return glm::vec3(NAN);
 }
 
-int main() {
+// Triangle edges used once, by position: holes and hems. Subdividing must not
+// add cracks, so the total length of open edges stays the same.
+static double OpenEdges(const gltf::Model &m) {
+  using P = std::tuple<int, int, int>;
+  const auto key = [&](uint32_t i) {
+    const glm::vec3 p = glm::round(m.vertices[i].pos * 1e5f);
+    return P((int)p.x, (int)p.y, (int)p.z);
+  };
+  std::map<std::pair<P, P>, std::pair<int, float>> edges;
+  for (size_t i = 0; i < m.indices.size(); i += 3)
+    for (int k = 0; k < 3; ++k) {
+      const uint32_t a = m.indices[i + k], b = m.indices[i + (k + 1) % 3];
+      auto &e = edges[std::minmax(key(a), key(b))];
+      ++e.first;
+      e.second = glm::distance(m.vertices[a].pos, m.vertices[b].pos);
+    }
+  double open = 0;
+  for (const auto &[k, e] : edges)
+    if (e.first == 1)
+      open += e.second;
+  return open;
+}
+
+static BakeResult BakeOnly(const json &strokes) {
+  BakeResult b;
+  Bake(strokes, &b);
+  return b;
+}
+
+static void TestSharp(const Landmarks &marks) {
+  std::string error;
+  BakeResult plainBake, baked;
+  const gltf::Model plain = Bake(json::array(), &plainBake);
+  CHECK(plainBake.landmarks == marks);
+
+  // Subdivision: denser, no cracks, same shape, valid skin and expressions.
+  const auto still = [](int levels) {
+    return json{{"tool", "smooth"}, {"anchor", "jaw_l"}, {"radius", 0.03}, {"amount", 0}, {"subdivide", levels}};
+  };
+  gltf::Model fine = Bake(json::array({still(1)}), &baked);
+  const size_t once = fine.vertices.size();
+  CHECK(once > plain.vertices.size() + 100 && Healthy(fine));
+  CHECK(std::abs(OpenEdges(fine) - OpenEdges(plain)) < 0.002 * OpenEdges(plain));
+  CHECK(glm::distance(fine.boundsMin, plain.boundsMin) < 5e-4f && glm::distance(fine.boundsMax, plain.boundsMax) < 5e-4f);
+  bool skinned = true;
+  for (const auto &v : fine.vertices)
+    skinned &= std::abs(v.weights.x + v.weights.y + v.weights.z + v.weights.w - 1.0f) < 1e-3f;
+  CHECK(skinned && fine.morphTargets.size() == plain.morphTargets.size());
+  fine = Bake(json::array({still(2)}));
+  CHECK(fine.vertices.size() > once + 300 && Healthy(fine));
+  CHECK(std::abs(OpenEdges(fine) - OpenEdges(plain)) < 0.002 * OpenEdges(plain));
+
+  // Pinch gathers points around the center without leaving the surface.
+  const auto near = [&](const gltf::Model &m, const glm::vec3 &c, float r) {
+    int n = 0;
+    for (const auto &v : m.vertices)
+      n += glm::distance(v.pos, c) < r;
+    return n;
+  };
+  gltf::Model m = Bake(json::array({{{"tool", "pinch"}, {"anchor", "chin"}, {"radius", 0.03}, {"amount", 0.8}}}));
+  CHECK(Healthy(m) && Watertight(plain, m) && near(m, marks.at("chin"), 0.008f) > near(plain, marks.at("chin"), 0.008f));
+
+  // Crease along the jaw: raises an edge near the line only, on both sides,
+  // and is stronger there than a round brush of the same height.
+  const json crease = {{"tool", "crease"}, {"path", {"ear_l", "jaw_l", "chin"}}, {"radius", 0.014},
+                       {"amount", 0.004}, {"subdivide", 1}, {"surfaces", json::array({"face"})}};
+  m = Bake(json::array({crease}), &baked);
+  CHECK(Healthy(m) && baked.sculptTouched[0] > 100);
+  CHECK(std::abs(OpenEdges(m) - OpenEdges(plain)) < 0.02 * OpenEdges(plain));
+  CHECK(baked.landmarks["jaw_l"].x > marks.at("jaw_l").x + 0.001f &&
+        std::abs(baked.landmarks["jaw_l"].x + baked.landmarks["jaw_r"].x) < 1e-3f);
+  CHECK(glm::distance(baked.landmarks["nose_tip"], marks.at("nose_tip")) < 1e-5f);
+
+  // Flatten: the spread along the normal shrinks.
+  const auto spread = [&](const gltf::Model &model) {
+    float lo = INFINITY, hi = -INFINITY;
+    for (size_t i = 0; i < plain.vertices.size(); ++i)
+      if (const glm::vec3 &p = plain.vertices[i].pos;
+          glm::distance(p, marks.at("forehead")) < 0.012f && plain.vertices[i].normal.z > 0.5f && p.z > 0.06f) {
+        lo = std::min(lo, model.vertices[i].pos.z);
+        hi = std::max(hi, model.vertices[i].pos.z);
+      }
+    return hi - lo;
+  };
+  m = Bake(json::array({{{"tool", "flatten"}, {"anchor", "forehead"}, {"radius", 0.03}, {"amount", 1},
+                         {"normal", {0, 0, 1}}, {"falloff", "constant"}, {"surfaces", json::array({"face"})}}}));
+  CHECK(Healthy(m) && Watertight(plain, m) && spread(m) < spread(plain) * 0.4f);
+
+  // Falloff: same height at the center, narrower when sharp, wider when constant.
+  const auto volume = [&](const char *falloff) {
+    const gltf::Model b = Bake(json::array({{{"tool", "move"}, {"anchor", "forehead"}, {"radius", 0.04},
+                                             {"delta", {0, 0, 0.006}}, {"falloff", falloff}}}));
+    double sum = 0;
+    for (size_t i = 0; i < b.vertices.size(); ++i)
+      sum += glm::distance(b.vertices[i].pos, plain.vertices[i].pos);
+    return sum;
+  };
+  const double sharp = volume("sharp"), smooth = volume("smooth"), constant = volume("constant");
+  CHECK(sharp > 0 && sharp < smooth && smooth < constant);
+
+  // Landmarks: strokes that follow use the moved chin, older ones do not.
+  const json down = {{"tool", "move"}, {"anchor", "chin"}, {"radius", 0.05}, {"delta", {0, -0.02, 0}}};
+  Landmarks after = BakeOnly(json::array({down})).landmarks;
+  CHECK(std::abs(after["chin"].y - marks.at("chin").y + 0.02f) < 0.002f && after["chin"].x == 0.0f);
+  json again = {{"tool", "move"}, {"anchor", "chin"}, {"radius", 0.01}, {"delta", {0, 0, 0.004}}};
+  const float old = BakeOnly(json::array({down, again})).landmarks["chin"].z;
+  again["follow"] = true;
+  const float now = BakeOnly(json::array({down, again})).landmarks["chin"].z;
+  CHECK(now - after["chin"].z > 0.003f && old - after["chin"].z < 0.001f);
+  after = BakeOnly(json::array({{{"tool", "move"}, {"anchor", "hand_l"}, {"radius", 0.2}, {"delta", {0.03, 0, 0}}}})).landmarks;
+  CHECK(std::abs(after["hand_l"].x - marks.at("hand_l").x - 0.03f) < 1e-4f);
+
+  // JSON: strokes from the tool follow; everything survives a round trip.
+  const auto place = [](const SculptStroke &, const json &at) {
+    return glm::vec3(at[0].get<float>(), at[1].get<float>(), at[2].get<float>());
+  };
+  json mixed = crease;
+  mixed["path"] = json::array({"ear_l", json::array({0.05, 1.39, 0.03}), {{"anchor", "chin"}, {"offset", {0, 0.002, 0}}}});
+  const SculptStroke s = StrokeFromJson(mixed, &marks, place);
+  CHECK(s.follow && s.path.size() == 3 && s.falloff == "sharp" && s.path[1].offset != glm::vec3(0.0f));
+  CHECK(StrokeToJson(StrokeFromJson(StrokeToJson(s))) == StrokeToJson(s));
+  CHECK(!StrokeFromJson(down).follow && !StrokeToJson(StrokeFromJson(down)).contains("falloff"));
+
+  const auto rejects = [&](const json &base, const json &change) {
+    json bad = base;
+    bad.update(change);
+    CharacterRecipe x = g_recipe;
+    error.clear();
+    CHECK(!ApplyCharacterRecipePatch(x, {{"sculpt", json::array({bad})}}, &g_catalog, error) && !error.empty());
+  };
+  rejects(down, {{"falloff", "sharp"}, {"delta", {0, -0.025, 0}}});
+  rejects(down, {{"falloff", "spiky"}});
+  rejects(down, {{"subdivide", 5}});
+  rejects(down, {{"path", {"chin", "jaw_l"}}}); // and an anchor
+  rejects(crease, {{"path", json::array({"chin"})}});
+  rejects(crease, {{"path", {"chin", 3}}});
+  rejects(crease, {{"tool", "flatten"}, {"amount", 0.5}});
+  rejects(crease, {{"axis", {0, 1, 0}}});
+}
+
+int main(int argc, char **argv) {
+  const std::string mode = argc > 1 ? argv[1] : "";
+  if (mode == "bake" && argc == 4) {
+    CharacterRecipe r;
+    BakeResult b;
+    std::string why;
+    if (LoadCharacterCatalog(ILMEEE_TEST_TEMPLATES, g_catalog, why) && LoadCharacterRecipe(argv[2], r, why) &&
+        BakeCharacter(r, g_catalog, argv[3], b, why))
+      return 0;
+    std::fprintf(stderr, "%s\n", why.c_str());
+    return 1;
+  }
+  kOut += mode;
   fs::remove_all(kOut);
   std::string error;
   CHECK(LoadCharacterCatalog(ILMEEE_TEST_TEMPLATES, g_catalog, error));
@@ -95,6 +249,13 @@ int main() {
   CHECK(marks["eye_l"].x > 0 && marks["eye_r"].x == -marks["eye_l"].x);
   CHECK(marks["nose_tip"].z > marks["chin"].z && marks["nose_tip"].y > marks["mouth"].y &&
         marks["mouth"].y > marks["chin"].y && marks["knee_l"].y < marks["thigh_l"].y);
+
+  if (mode != "base")
+    TestSharp(marks);
+  if (mode == "sharp") {
+    std::printf("TestCharacterSculpt sharp: %d/%d checks passed\n", g_checks - g_failures, g_checks);
+    return g_failures ? 1 : 0;
+  }
 
   BakeResult plainBake;
   const gltf::Model plain = Bake(json::array(), &plainBake);

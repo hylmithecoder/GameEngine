@@ -1463,6 +1463,9 @@ Geometry BuildGeometry(const CharacterRecipe &recipe, const CharacterTemplate &t
       targets.push_back(std::move(t));
     }
     g.touched = ApplySculpt(recipe.sculpt, g.landmarks, targets, skeleton);
+    for (Surface &s : surfaces) // subdivision adds vertices
+      for (Expression &e : s.expressions)
+        e.normals.resize(e.positions.size(), glm::vec3(0.0f));
     toGround();
   }
   return g;
@@ -1478,6 +1481,7 @@ void Bake(const CharacterRecipe &input, const CharacterCatalog &catalog, const f
 
   BakeResult out;
   out.sculptTouched = std::move(geometry.touched);
+  out.landmarks = std::move(geometry.landmarks);
   out.boneCount = skeleton.size();
   for (const Surface &s : surfaces) {
     out.vertexCount += s.vertices.size();

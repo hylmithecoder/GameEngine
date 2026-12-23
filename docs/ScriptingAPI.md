@@ -970,7 +970,11 @@ referensi, kanan = karakter. Format model: .vrm, .glb, .gltf, .fbx, .pmx, .obj.
 
 Bentuk yang tidak terjangkau slider diubah dengan `sculpt_character`, mis.
 `{"index": i, "strokes": [{"tool": "move", "anchor": "jaw_l", "radius": 0.035,
-"delta": [-0.006, 0, 0]}]}`. Tool: `move`, `inflate`, `scale`, `rotate`, `smooth`.
+"delta": [-0.006, 0, 0]}]}`. Tool: `move`, `inflate`, `scale`, `rotate`, `smooth`,
+dan untuk bentuk tajam `pinch`, `crease`, `flatten`. Garis rahang, misalnya:
+`{"tool": "crease", "path": ["ear_l", "jaw_l", "chin"], "radius": 0.016, "amount": 0.0025,
+"subdivide": 1}` (`amount` positif = tepi menonjol, negatif = lipatan). `falloff`:
+`smooth`, `linear`, `sharp`, `constant`. `subdivide` 1-2 merapatkan mesh di bawah brush.
 Titik ditentukan dengan `anchor` (nama titik), `pick` (`{"view": "face", "x": 0.5,
 "y": 0.6}` pada gambar), atau `position`. Tanpa `strokes` tool ini hanya menampilkan
 karakter, termasuk `closeup`. Goresan tersimpan di recipe; hapus dengan `remove`/`clear`.

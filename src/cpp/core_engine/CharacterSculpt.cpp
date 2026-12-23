@@ -17,7 +17,18 @@ namespace {
 
 [[noreturn]] void Fail(const std::string &why) { throw std::runtime_error("sculpt: " + why); }
 
-const std::vector<std::string> kTools = {"move", "inflate", "scale", "rotate", "smooth"};
+const std::vector<std::string> kTools = {"move",   "inflate", "scale",  "rotate",
+                                         "smooth", "pinch",   "crease", "flatten"};
+const std::vector<std::string> kFalloffs = {"smooth", "linear", "sharp", "constant"};
+
+// How far (in radii) a point may be pushed before the surface folds: the
+// inverse of the steepest slope of each falloff, with some margin.
+float PushLimit(const std::string &falloff) {
+  return falloff == "linear" ? 0.9f : falloff == "sharp" ? 0.45f : falloff == "constant" ? 0.18f : 0.6f;
+}
+float GrowLimit(const std::string &falloff) {
+  return falloff == "linear" ? 1.9f : falloff == "constant" ? 1.2f : 2.0f;
+}
 
 bool Has(const std::vector<std::string> &list, const std::string &v) {
   return std::find(list.begin(), list.end(), v) != list.end();
@@ -53,65 +64,110 @@ glm::vec3 NumberOrVector(const json &v, const std::string &what, float lo, float
 double Tidy(float v) { return std::round((double)v * 1e5) / 1e5; }
 json ToJson(const glm::vec3 &v) { return {Tidy(v.x), Tidy(v.y), Tidy(v.z)}; }
 
-// 1 at the center, 0 with zero slope at the edge.
-float Falloff(const glm::vec3 &p, const glm::vec3 &center, const glm::vec3 &radius) {
-  const glm::vec3 q = (p - center) / radius;
-  const float t = 1.0f - glm::dot(q, q);
-  return t > 0.0f ? t * t : 0.0f;
+// 1 at the center, 0 at the edge (d = distance in radii).
+float Falloff(const std::string &kind, float d) {
+  if (d >= 1.0f)
+    return 0.0f;
+  if (kind == "linear")
+    return 1.0f - d;
+  if (kind == "sharp")
+    return (1.0f - d) * (1.0f - d);
+  if (kind == "constant") { // full strength with a short soft rim
+    const float t = glm::clamp((1.0f - d) / 0.3f, 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+  }
+  const float t = 1.0f - d * d;
+  return t * t;
 }
 
-// One stroke as a function of space.
+// One stroke as a function of space. `line` is its center: one point, or the
+// points of a path.
 class Brush {
 public:
-  Brush(const SculptStroke &s, const glm::vec3 &center) : s_(s) {
-    sides_[0] = {center, s.value, s.amount};
+  struct Reach { // where a point stands relative to one side of the brush
+    float weight = 0.0f;
+    glm::vec3 center{0.0f}; // closest point of the center line
+  };
+
+  Brush(const SculptStroke &s, const std::vector<glm::vec3> &line) : s_(s) {
+    sides_[0] = {line, s.value, s.amount};
     count_ = 1;
     if (!s.mirror)
       return;
     count_ = 2;
     sides_[1] = sides_[0];
-    sides_[1].center.x *= -1.0f;
-    if (s.tool == "move")
-      sides_[1].value.x *= -1.0f;
+    for (glm::vec3 &p : sides_[1].line)
+      p.x *= -1.0f;
     if (s.tool == "rotate") // a mirrored rotation
       sides_[1].value = {s.value.x, -s.value.y, -s.value.z};
+    else if (s.tool != "scale")
+      sides_[1].value.x *= -1.0f;
   }
 
-  bool Spatial() const { return s_.tool != "inflate" && s_.tool != "smooth"; }
+  bool Spatial() const { return s_.tool == "move" || s_.tool == "scale" || s_.tool == "rotate"; }
+  int Sides() const { return count_; }
+  const glm::vec3 &Value(int side) const { return sides_[side].value; }
+
+  Reach At(int side, const glm::vec3 &p) const {
+    const std::vector<glm::vec3> &line = sides_[side].line;
+    Reach out;
+    out.center = line[0];
+    glm::vec3 q = (p - line[0]) / s_.radius;
+    float best = glm::dot(q, q);
+    for (size_t i = 0; i + 1 < line.size(); ++i) {
+      const glm::vec3 a = (p - line[i]) / s_.radius, ab = (line[i + 1] - line[i]) / s_.radius;
+      const float len = glm::dot(ab, ab);
+      const float t = len > 0.0f ? glm::clamp(glm::dot(a, ab) / len, 0.0f, 1.0f) : 0.0f;
+      const glm::vec3 d = a - t * ab;
+      if (const float dist = glm::dot(d, d); dist < best) {
+        best = dist;
+        out.center = glm::mix(line[i], line[i + 1], t);
+      }
+    }
+    if (best < 1.0f)
+      out.weight = Falloff(s_.falloff, std::sqrt(best));
+    return out;
+  }
 
   float Weight(const glm::vec3 &p) const {
     float w = 0.0f;
     for (int i = 0; i < count_; ++i)
-      w = std::max(w, Falloff(p, sides_[i].center, s_.radius));
+      w = std::max(w, At(i, p).weight);
     return w;
   }
 
-  // Displacement of move / scale / rotate. Where both sides overlap they are
+  // Sums `move(side, reach)` over both sides. Where they overlap they are
   // averaged, so the middle neither tears nor moves twice.
-  glm::vec3 Offset(const glm::vec3 &p) const {
+  template <typename F> glm::vec3 Blend(const glm::vec3 &p, F move) const {
     glm::vec3 sum(0.0f);
     float total = 0.0f, top = 0.0f;
     for (int i = 0; i < count_; ++i) {
-      const Side &side = sides_[i];
-      const float w = Falloff(p, side.center, s_.radius);
-      if (w <= 0.0f)
+      const Reach at = At(i, p);
+      if (at.weight <= 0.0f)
         continue;
-      const glm::vec3 q = p - side.center;
-      glm::vec3 d = side.value;
-      if (s_.tool == "scale")
-        d = (side.value - 1.0f) * q;
-      else if (s_.tool == "rotate")
-        d = glm::angleAxis(glm::radians(side.amount), glm::normalize(side.value)) * q - q;
-      sum += w * d;
-      total += w;
-      top = std::max(top, w);
+      sum += at.weight * move(i, at);
+      total += at.weight;
+      top = std::max(top, at.weight);
     }
     return total > 0.0f ? sum * (top / total) : glm::vec3(0.0f);
   }
 
+  // Displacement of move / scale / rotate.
+  glm::vec3 Offset(const glm::vec3 &p) const {
+    return Blend(p, [&](int side, const Reach &at) {
+      const glm::vec3 q = p - at.center, &value = sides_[side].value;
+      if (s_.tool == "scale")
+        return (value - 1.0f) * q;
+      if (s_.tool == "rotate")
+        return glm::angleAxis(glm::radians(sides_[side].amount), glm::normalize(value)) * q - q;
+      return value;
+    });
+  }
+
 private:
   struct Side {
-    glm::vec3 center{0.0f}, value{0.0f};
+    std::vector<glm::vec3> line;
+    glm::vec3 value{0.0f};
     float amount = 0.0f;
   };
   const SculptStroke &s_;
@@ -129,6 +185,7 @@ struct Welded {
   std::vector<std::vector<Copy>> copies;
   std::vector<std::vector<uint32_t>> neighbors;
   std::vector<glm::uvec3> triangles;
+  std::vector<std::vector<uint32_t>> pointOf; // [target][vertex]
 
   explicit Welded(const std::vector<SculptTarget> &targets) {
     struct Hash {
@@ -137,7 +194,7 @@ struct Welded {
       }
     };
     std::unordered_map<glm::ivec3, uint32_t, Hash> index;
-    std::vector<std::vector<uint32_t>> pointOf(targets.size());
+    pointOf.resize(targets.size());
     for (uint32_t t = 0; t < targets.size(); ++t) {
       const auto &vertices = *targets[t].vertices;
       pointOf[t].resize(vertices.size());
@@ -185,7 +242,225 @@ struct Welded {
     }
     return out;
   }
+
+  bool On(uint32_t point, const std::vector<bool> &on) const {
+    return std::any_of(copies[point].begin(), copies[point].end(),
+                       [&](const Copy &c) { return on[c.target]; });
+  }
+
+  // Closest point on the triangles of the targets that are `on`.
+  glm::vec3 Project(const glm::vec3 &p, const std::vector<bool> &on, float &distance) const {
+    glm::vec3 best = p;
+    float bestSq = INFINITY;
+    for (const glm::uvec3 &t : triangles) {
+      if (!On(t.x, on) || !On(t.y, on) || !On(t.z, on))
+        continue;
+      const glm::vec3 q = ClosestOnTriangle(p, points[t.x], points[t.y], points[t.z]);
+      if (const float d = glm::dot(q - p, q - p); d < bestSq) {
+        bestSq = d;
+        best = q;
+      }
+    }
+    distance = std::sqrt(bestSq);
+    return best;
+  }
+
+private:
+  // Ericson, Real-Time Collision Detection, 5.1.5.
+  static glm::vec3 ClosestOnTriangle(const glm::vec3 &p, const glm::vec3 &a, const glm::vec3 &b,
+                                     const glm::vec3 &c) {
+    const glm::vec3 ab = b - a, ac = c - a, ap = p - a;
+    const float d1 = glm::dot(ab, ap), d2 = glm::dot(ac, ap);
+    if (d1 <= 0 && d2 <= 0)
+      return a;
+    const glm::vec3 bp = p - b;
+    const float d3 = glm::dot(ab, bp), d4 = glm::dot(ac, bp);
+    if (d3 >= 0 && d4 <= d3)
+      return b;
+    const float vc = d1 * d4 - d3 * d2;
+    if (vc <= 0 && d1 >= 0 && d3 <= 0)
+      return a + ab * (d1 / (d1 - d3));
+    const glm::vec3 cp = p - c;
+    const float d5 = glm::dot(ab, cp), d6 = glm::dot(ac, cp);
+    if (d6 >= 0 && d5 <= d6)
+      return c;
+    const float vb = d5 * d2 - d1 * d6;
+    if (vb <= 0 && d2 >= 0 && d6 <= 0)
+      return a + ac * (d2 / (d2 - d6));
+    const float va = d3 * d6 - d5 * d4;
+    if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0)
+      return b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6)));
+    const float sum = va + vb + vc;
+    return sum != 0.0f ? a + (ab * vb + ac * vc) / sum : a;
+  }
 };
+
+// Writes the welded points back. Normals turn with the surface instead of being
+// replaced, which keeps the hand-tuned toon shading of the template.
+void Commit(const Welded &mesh, const std::vector<glm::vec3> &before,
+            std::vector<SculptTarget> &targets) {
+  const std::vector<glm::vec3> after = mesh.Normals();
+  for (size_t i = 0; i < mesh.points.size(); ++i) {
+    const glm::vec3 &a = before[i], &b = after[i];
+    const bool turn = a != b && a != glm::vec3(0.0f) && b != glm::vec3(0.0f) && glm::dot(a, b) > -0.99f;
+    const glm::quat q = turn ? glm::rotation(a, b) : glm::quat(1, 0, 0, 0);
+    for (const Welded::Copy &c : mesh.copies[i]) {
+      gltf::Vertex &v = (*targets[c.target].vertices)[c.vertex];
+      v.pos = mesh.points[i];
+      if (turn)
+        v.normal = glm::normalize(q * v.normal);
+    }
+  }
+}
+
+// Splits the edges under the brush in half, following the curve of the
+// surface. An edge is split in every triangle that shares it, so no cracks
+// open, also across UV and material seams. False if there was nothing to split.
+bool Subdivide(const Welded &mesh, const Brush &brush, const std::vector<bool> &on,
+               std::vector<SculptTarget> &targets) {
+  constexpr float kShortest = 0.0012f; // metres; finer edges are left alone
+  const std::vector<glm::vec3> normals = mesh.Normals();
+  const auto key = [](uint32_t a, uint32_t b) { return ((uint64_t)std::min(a, b) << 32) | std::max(a, b); };
+  std::unordered_map<uint64_t, int> uses;
+  for (const glm::uvec3 &t : mesh.triangles)
+    for (int k = 0; k < 3; ++k)
+      ++uses[key(t[k], t[(k + 1) % 3])];
+  std::unordered_map<uint64_t, glm::vec3> middle; // split edges
+  for (const auto &[edge, count] : uses) {
+    const uint32_t a = (uint32_t)(edge >> 32), b = (uint32_t)edge;
+    const glm::vec3 &pa = mesh.points[a], &pb = mesh.points[b], ab = pb - pa;
+    const float len = glm::length(ab);
+    glm::vec3 m = (pa + pb) * 0.5f;
+    if (len < kShortest || !mesh.On(a, on) || !mesh.On(b, on) ||
+        (brush.Weight(m) <= 0.0f && brush.Weight(pa) <= 0.0f && brush.Weight(pb) <= 0.0f))
+      continue;
+    if (count == 2) { // hems and layered cloth stay straight
+      const glm::vec3 bend = (glm::dot(ab, normals[b]) * normals[b] - glm::dot(ab, normals[a]) * normals[a]) * 0.125f;
+      const float size = glm::length(bend), most = len * 0.12f;
+      m += size > most ? bend * (most / size) : bend;
+    }
+    middle.emplace(edge, m);
+  }
+  if (middle.empty())
+    return false;
+
+  size_t total = 0;
+  for (size_t t = 0; t < targets.size(); ++t) {
+    auto &vertices = *targets[t].vertices;
+    std::vector<uint32_t> out;
+    std::unordered_map<uint64_t, uint32_t> added; // by this target's own vertices
+    const auto split = [&](uint32_t a, uint32_t b) -> int64_t {
+      const auto it = middle.find(key(mesh.pointOf[t][a], mesh.pointOf[t][b]));
+      if (it == middle.end())
+        return -1;
+      const auto [slot, fresh] = added.try_emplace(key(a, b), (uint32_t)vertices.size());
+      if (fresh) {
+        const gltf::Vertex va = vertices[a], vb = vertices[b];
+        gltf::Vertex v = va;
+        v.pos = it->second;
+        const glm::vec3 n = va.normal + vb.normal;
+        v.normal = glm::length(n) > 1e-4f ? glm::normalize(n) : va.normal;
+        v.uv = (va.uv + vb.uv) * 0.5f;
+        // The four strongest of both ends' joints.
+        std::vector<std::pair<int, float>> joints;
+        for (const gltf::Vertex *end : {&va, &vb})
+          for (int k = 0; k < 4; ++k) {
+            if (end->weights[k] <= 0.0f)
+              continue;
+            const auto j = std::find_if(joints.begin(), joints.end(),
+                                        [&](const auto &x) { return x.first == end->joints[k]; });
+            if (j == joints.end())
+              joints.push_back({end->joints[k], end->weights[k]});
+            else
+              j->second += end->weights[k];
+          }
+        std::stable_sort(joints.begin(), joints.end(),
+                         [](const auto &x, const auto &y) { return x.second > y.second; });
+        v.joints = glm::ivec4(0);
+        v.weights = glm::vec4(0.0f);
+        float sum = 0.0f;
+        for (size_t k = 0; k < joints.size() && k < 4; ++k)
+          sum += joints[k].second;
+        for (size_t k = 0; k < joints.size() && k < 4; ++k) {
+          v.joints[(int)k] = joints[k].first;
+          v.weights[(int)k] = joints[k].second / sum;
+        }
+        for (auto *e : targets[t].expressions)
+          if (e->size() == vertices.size())
+            e->push_back(((*e)[a] + (*e)[b]) * 0.5f);
+        vertices.push_back(v);
+      }
+      return slot->second;
+    };
+    const std::vector<uint32_t> &ix = *targets[t].indices;
+    out.reserve(ix.size());
+    const auto tri = [&](int64_t a, int64_t b, int64_t c) {
+      out.insert(out.end(), {(uint32_t)a, (uint32_t)b, (uint32_t)c});
+    };
+    for (size_t i = 0; i + 2 < ix.size(); i += 3) {
+      int64_t v[3] = {ix[i], ix[i + 1], ix[i + 2]}, m[3];
+      for (int k = 0; k < 3; ++k)
+        m[k] = split((uint32_t)v[k], (uint32_t)v[(k + 1) % 3]);
+      const int cuts = (m[0] >= 0) + (m[1] >= 0) + (m[2] >= 0);
+      if (cuts == 0) {
+        tri(v[0], v[1], v[2]);
+      } else if (cuts == 3) {
+        tri(v[0], m[0], m[2]);
+        tri(m[0], v[1], m[1]);
+        tri(m[2], m[1], v[2]);
+        tri(m[0], m[1], m[2]);
+      } else {
+        // Turn the triangle so that edge 0 is cut and, of two cuts, edge 2 is not.
+        int k = 0;
+        while (m[k] < 0 || (cuts == 2 && m[(k + 1) % 3] < 0))
+          ++k;
+        const int64_t a = v[k], b = v[(k + 1) % 3], c = v[(k + 2) % 3], ab = m[k], bc = m[(k + 1) % 3];
+        if (cuts == 1) {
+          tri(a, ab, c);
+          tri(ab, b, c);
+        } else {
+          tri(ab, b, bc);
+          tri(a, ab, bc);
+          tri(a, bc, c);
+        }
+      }
+    }
+    *targets[t].indices = std::move(out);
+    total += vertices.size();
+  }
+  if (total > 150000)
+    Fail("the character would get more than 150000 vertices: subdivide a smaller area");
+  return true;
+}
+
+// Smooth curve through `knots`; sections between two points on the surface are
+// laid onto it (a straight line from ear to chin runs inside the head).
+std::vector<glm::vec3> TracePath(const std::vector<glm::vec3> &knots, const glm::vec3 &radius,
+                                 const Welded &mesh, const std::vector<bool> &on) {
+  std::vector<bool> outside;
+  for (const glm::vec3 &k : knots) {
+    float d = 0.0f;
+    mesh.Project(k, on, d);
+    outside.push_back(d < 0.008f);
+  }
+  const float step = std::max(0.002f, 0.35f * std::min({radius.x, radius.y, radius.z}));
+  std::vector<glm::vec3> line = {knots[0]};
+  for (size_t i = 0; i + 1 < knots.size(); ++i) {
+    const glm::vec3 &b = knots[i], &c = knots[i + 1];
+    const glm::vec3 a = i ? knots[i - 1] : b + (b - c), d = i + 2 < knots.size() ? knots[i + 2] : c + (c - b);
+    const int n = std::clamp((int)std::ceil(glm::distance(b, c) / step), 1, 64);
+    for (int k = 1; k <= n; ++k) {
+      const float t = (float)k / (float)n;
+      glm::vec3 p = 0.5f * (2.0f * b + (c - a) * t + (2.0f * a - 5.0f * b + 4.0f * c - d) * t * t +
+                            (3.0f * b - a - 3.0f * c + d) * t * t * t);
+      float distance = 0.0f;
+      if (outside[i] && outside[i + 1])
+        p = mesh.Project(p, on, distance);
+      line.push_back(k == n ? c : p);
+    }
+  }
+  return line;
+}
 
 } // namespace
 
@@ -213,9 +488,25 @@ bool StrokeTouchesSurface(const SculptStroke &s, const std::string &surface) {
 }
 
 json StrokeToJson(const SculptStroke &s) {
-  json j = {{"tool", s.tool}, {"anchor", s.anchor}, {"mirror", s.mirror}};
-  if (s.offset != glm::vec3(0.0f))
-    j["offset"] = ToJson(s.offset);
+  json j = {{"tool", s.tool}, {"mirror", s.mirror}};
+  const auto point = [](json &out, const std::string &anchor, const glm::vec3 &offset) {
+    out["anchor"] = anchor;
+    if (offset != glm::vec3(0.0f))
+      out["offset"] = ToJson(offset);
+  };
+  if (s.path.empty())
+    point(j, s.anchor, s.offset);
+  for (const SculptPoint &p : s.path) {
+    json knot = json::object();
+    point(knot, p.anchor, p.offset);
+    j["path"].push_back(std::move(knot));
+  }
+  if (s.falloff != "smooth" || s.tool == "crease")
+    j["falloff"] = s.falloff;
+  if (s.subdivide)
+    j["subdivide"] = s.subdivide;
+  if (s.follow)
+    j["follow"] = true;
   const bool round = s.radius.x == s.radius.y && s.radius.y == s.radius.z;
   j["radius"] = round ? json(Tidy(s.radius.x)) : ToJson(s.radius);
   if (s.tool == "move")
@@ -224,8 +515,10 @@ json StrokeToJson(const SculptStroke &s) {
     j["scale"] = ToJson(s.value);
   else
     j["amount"] = Tidy(s.amount);
-  if (s.tool == "rotate")
+  if (s.tool == "rotate" || (s.tool == "pinch" && s.value != glm::vec3(0.0f)))
     j["axis"] = ToJson(s.value);
+  if (s.tool == "flatten" && s.value != glm::vec3(0.0f))
+    j["normal"] = ToJson(s.value);
   if (!s.surfaces.empty())
     j["surfaces"] = s.surfaces;
   return j;
@@ -236,7 +529,7 @@ SculptStroke StrokeFromJson(const json &j, const Landmarks *landmarks, const Str
     Fail("each stroke must be an object");
   for (const auto &[key, v] : j.items())
     if (!Has({"tool", "anchor", "offset", "position", "pick", "radius", "delta", "scale", "axis",
-              "amount", "mirror", "surfaces"}, key))
+              "normal", "amount", "mirror", "surfaces", "falloff", "path", "subdivide", "follow"}, key))
       Fail("unknown stroke field '" + key + "'");
   const auto need = [&](const char *key) -> const json & {
     if (!j.contains(key))
@@ -262,20 +555,39 @@ SculptStroke StrokeFromJson(const json &j, const Landmarks *landmarks, const Str
   }
   s.radius = NumberOrVector(need("radius"), "radius", 0.004f, 1.0f);
 
+  if (s.tool == "crease")
+    s.falloff = "sharp";
+  if (j.contains("falloff") &&
+      (!j["falloff"].is_string() || !Has(kFalloffs, s.falloff = j["falloff"].get<std::string>())))
+    Fail("falloff must be one of " + Join(kFalloffs));
+  if (j.contains("subdivide"))
+    s.subdivide = (int)std::lround(Number(j["subdivide"], "subdivide", 0.0f, 2.0f));
+  s.follow = (bool)place;
+  if (j.contains("follow")) {
+    if (!j["follow"].is_boolean())
+      Fail("follow must be true or false");
+    s.follow = j["follow"].get<bool>();
+  }
+
   // The limits keep one stroke from folding the surface over itself.
   const char *own = s.tool == "move" ? "delta" : s.tool == "scale" ? "scale" : "amount";
-  for (const char *key : {"delta", "scale", "amount", "axis"})
-    if (j.contains(key) && std::string(key) != own && !(s.tool == "rotate" && std::string(key) == "axis"))
+  const auto extra = [&](const std::string &key) {
+    return key == "axis" ? s.tool == "rotate" || s.tool == "pinch"
+                         : key == "normal" && s.tool == "flatten";
+  };
+  for (const char *key : {"delta", "scale", "amount", "axis", "normal"})
+    if (j.contains(key) && std::string(key) != own && !extra(key))
       Fail(std::string("'") + key + "' does not belong to " + s.tool + " (it uses '" + own + "')");
   const json &value = need(own);
   if (s.tool == "move") {
     s.value = Vector(value, "delta", -1.0f, 1.0f);
-    if (glm::length(s.value / s.radius) > 0.6f)
-      Fail("delta is more than 0.6 x radius and would fold the mesh: use a larger radius or "
-           "several smaller strokes");
+    if (glm::length(s.value / s.radius) > PushLimit(s.falloff))
+      Fail("delta is more than " + json(Tidy(PushLimit(s.falloff))).dump() +
+           " x radius and would fold the mesh (" + s.falloff +
+           " falloff): use a larger radius or several smaller strokes");
   } else if (s.tool == "scale") {
-    s.value = NumberOrVector(value, "scale", 0.3f, 2.0f);
-  } else if (s.tool == "inflate") {
+    s.value = NumberOrVector(value, "scale", 0.3f, GrowLimit(s.falloff));
+  } else if (s.tool == "inflate" || s.tool == "crease") {
     s.amount = Number(value, "amount", -0.2f, 0.2f);
     if (std::abs(s.amount) > 0.6f * std::min({s.radius.x, s.radius.y, s.radius.z}))
       Fail("amount is more than 0.6 x radius: use a larger radius or several strokes");
@@ -287,46 +599,87 @@ SculptStroke StrokeFromJson(const json &j, const Landmarks *landmarks, const Str
     s.value = glm::normalize(s.value);
   } else {
     s.amount = Number(value, "amount", 0.0f, 1.0f);
+    const char *direction = s.tool == "pinch" ? "axis" : "normal";
+    if (j.contains(direction)) {
+      s.value = Vector(j[direction], direction, -1000.0f, 1000.0f);
+      if (glm::length(s.value) < 1e-4f)
+        Fail(std::string(direction) + " must not be zero");
+      s.value = glm::normalize(s.value);
+    }
   }
 
-  const int ways = (int)j.contains("anchor") + (int)j.contains("position") + (int)j.contains("pick");
-  if (ways != 1)
-    Fail("place each stroke with exactly one of anchor, position or pick");
-  if (j.contains("offset"))
-    s.offset = Vector(j["offset"], "offset", -3.0f, 3.0f);
-  if (j.contains("anchor")) {
-    if (!j["anchor"].is_string())
-      Fail("anchor must be a landmark name");
-    s.anchor = j["anchor"].get<std::string>();
-    if (landmarks && !landmarks->count(s.anchor)) {
-      std::vector<std::string> names;
-      for (const auto &[name, at] : *landmarks)
-        names.push_back(name);
-      Fail("unknown anchor '" + s.anchor + "' (use " + Join(names) + ")");
+  // Reads one place: {anchor | position | pick, offset}.
+  const auto locate = [&](const json &at) {
+    const int ways = (int)at.contains("anchor") + (int)at.contains("position") + (int)at.contains("pick");
+    if (ways != 1)
+      Fail("place each stroke with exactly one of anchor, position, pick or path");
+    SculptPoint p;
+    if (at.contains("offset"))
+      p.offset = Vector(at["offset"], "offset", -3.0f, 3.0f);
+    if (at.contains("anchor")) {
+      if (!at["anchor"].is_string())
+        Fail("anchor must be a landmark name");
+      p.anchor = at["anchor"].get<std::string>();
+      if (landmarks && !landmarks->count(p.anchor)) {
+        std::vector<std::string> names;
+        for (const auto &[name, spot] : *landmarks)
+          names.push_back(name);
+        Fail("unknown anchor '" + p.anchor + "' (use " + Join(names) + ")");
+      }
+      return p;
     }
+    if (!place || !landmarks || landmarks->empty())
+      Fail("position and pick cannot be stored in a recipe: use anchor + offset");
+    if (at.contains("position"))
+      Vector(at["position"], "position", -100.0f, 100.0f);
+    const glm::vec3 center = place(s, at.contains("position") ? at["position"] : at["pick"]) + p.offset;
+    float best = INFINITY;
+    for (const auto &[name, spot] : *landmarks)
+      if (const float d = glm::length(center - spot); d < best) {
+        best = d;
+        p.anchor = name;
+        p.offset = center - spot;
+      }
+    return p;
+  };
+  if (!j.contains("path")) {
+    const SculptPoint p = locate(j);
+    s.anchor = p.anchor;
+    s.offset = p.offset;
     return s;
   }
-  if (!place || !landmarks || landmarks->empty())
-    Fail("position and pick cannot be stored in a recipe: use anchor + offset");
-  const glm::vec3 center = place(s, j.contains("position") ? j["position"] : j["pick"]) + s.offset;
-  float best = INFINITY;
-  for (const auto &[name, at] : *landmarks)
-    if (const float d = glm::length(center - at); d < best) {
-      best = d;
-      s.anchor = name;
-      s.offset = center - at;
+  if (j.contains("anchor") || j.contains("position") || j.contains("pick") || j.contains("offset"))
+    Fail("a path replaces anchor, position, pick and offset");
+  if (s.tool == "rotate" || s.tool == "flatten" || (s.tool == "pinch" && s.value != glm::vec3(0.0f)))
+    Fail(s.tool == "pinch" ? "a pinch along a path takes no axis" : s.tool + " works at one spot, not along a path");
+  if (!j["path"].is_array() || j["path"].size() < 2 || j["path"].size() > 16)
+    Fail("path must be a list of 2 to 16 points");
+  for (const json &knot : j["path"]) {
+    if (knot.is_string()) {
+      s.path.push_back(locate(json{{"anchor", knot}}));
+    } else if (knot.is_array()) {
+      s.path.push_back(locate(json{{"position", knot}}));
+    } else if (knot.is_object()) {
+      for (const auto &[key, v] : knot.items())
+        if (!Has({"anchor", "position", "pick", "offset"}, key))
+          Fail("unknown path point field '" + key + "'");
+      s.path.push_back(locate(knot));
+    } else {
+      Fail("a path point is a landmark name, [x, y, z] or {anchor | position | pick, offset}");
     }
+  }
   return s;
 }
 
-std::vector<size_t> ApplySculpt(const std::vector<SculptStroke> &strokes,
-                                const Landmarks &landmarks, std::vector<SculptTarget> &targets,
+std::vector<size_t> ApplySculpt(const std::vector<SculptStroke> &strokes, Landmarks &landmarks,
+                                std::vector<SculptTarget> &targets,
                                 std::vector<SkeletonBone> &skeleton) {
   std::vector<size_t> touched;
   if (strokes.empty())
     return touched;
+  const Landmarks original = landmarks;
   Welded mesh(targets);
-  const std::vector<glm::vec3> normalsBefore = mesh.Normals();
+  std::vector<glm::vec3> normalsBefore = mesh.Normals();
 
   // Which surfaces hang on which joint.
   std::vector<std::vector<bool>> jointOn(skeleton.size(), std::vector<bool>(targets.size()));
@@ -336,23 +689,66 @@ std::vector<size_t> ApplySculpt(const std::vector<SculptStroke> &strokes,
         if (v.weights[k] > 0.05f)
           jointOn[(size_t)v.joints[k]][t] = true;
 
+  // Landmarks on the body ride on their nearest point; those inside the limbs
+  // follow the brush like joints do.
+  std::vector<bool> body(targets.size());
+  for (size_t t = 0; t < targets.size(); ++t)
+    body[t] = targets[t].surface == "face" || targets[t].surface == "eyes" || targets[t].surface == "skin";
+  std::map<std::string, uint32_t> rides;
+  const auto attach = [&](bool first) {
+    for (const auto &[name, at] : landmarks) {
+      if (!first && !rides.count(name))
+        continue;
+      float best = INFINITY;
+      uint32_t nearest = 0;
+      for (uint32_t i = 0; i < mesh.points.size(); ++i)
+        if (const float d = glm::distance(mesh.points[i], at); d < best && mesh.On(i, body)) {
+          best = d;
+          nearest = i;
+        }
+      if (!first || best < 0.006f)
+        rides[name] = nearest;
+    }
+  };
+  attach(true);
+
   for (const SculptStroke &s : strokes) {
-    const auto at = landmarks.find(s.anchor);
-    if (at == landmarks.end())
-      Fail("unknown anchor '" + s.anchor + "'");
-    const Brush brush(s, at->second + s.offset);
+    const Landmarks &marks = s.follow ? landmarks : original;
+    const auto locate = [&](const std::string &anchor, const glm::vec3 &offset) {
+      const auto at = marks.find(anchor);
+      if (at == marks.end())
+        Fail("unknown anchor '" + anchor + "'");
+      return at->second + offset;
+    };
     std::vector<bool> on(targets.size());
     for (size_t t = 0; t < targets.size(); ++t)
       on[t] = StrokeTouchesSurface(s, targets[t].surface);
+    std::vector<glm::vec3> line;
+    if (s.path.empty())
+      line.push_back(locate(s.anchor, s.offset));
+    for (const SculptPoint &p : s.path)
+      line.push_back(locate(p.anchor, p.offset));
+    if (line.size() > 1)
+      line = TracePath(line, s.radius, mesh, on);
+    const Brush brush(s, line);
+
+    for (int level = 0; level < s.subdivide; ++level) {
+      Commit(mesh, normalsBefore, targets);
+      if (!Subdivide(mesh, brush, on, targets))
+        break;
+      mesh = Welded(targets);
+      normalsBefore = mesh.Normals();
+      attach(false);
+    }
 
     std::vector<std::pair<uint32_t, float>> hit;
-    for (uint32_t i = 0; i < mesh.points.size(); ++i) {
-      const float w = brush.Weight(mesh.points[i]);
-      if (w > 0.0f && std::any_of(mesh.copies[i].begin(), mesh.copies[i].end(),
-                                  [&](const Welded::Copy &c) { return on[c.target]; }))
+    for (uint32_t i = 0; i < mesh.points.size(); ++i)
+      if (const float w = brush.Weight(mesh.points[i]); w > 0.0f && mesh.On(i, on))
         hit.push_back({i, w});
-    }
     touched.push_back(hit.size());
+    std::map<std::string, glm::vec3> ridden;
+    for (const auto &[name, i] : rides)
+      ridden[name] = mesh.points[i];
 
     if (brush.Spatial()) {
       for (const auto &[i, w] : hit) {
@@ -371,11 +767,10 @@ std::vector<size_t> ApplySculpt(const std::vector<SculptStroke> &strokes,
             skeleton[b].bindPosition += brush.Offset(skeleton[b].bindPosition);
             break;
           }
-    } else if (s.tool == "inflate") {
-      const std::vector<glm::vec3> normals = mesh.Normals();
-      for (const auto &[i, w] : hit)
-        mesh.points[i] += w * s.amount * normals[i];
-    } else {
+      for (auto &[name, at] : landmarks)
+        if (!rides.count(name))
+          at += brush.Offset(at);
+    } else if (s.tool == "smooth") {
       const int rounds = 1 + (int)std::lround(s.amount * 9.0f);
       std::vector<glm::vec3> next(hit.size());
       for (int r = 0; r < rounds && s.amount > 0.0f; ++r) {
@@ -393,23 +788,72 @@ std::vector<size_t> ApplySculpt(const std::vector<SculptStroke> &strokes,
         for (size_t k = 0; k < hit.size(); ++k)
           mesh.points[hit[k].first] = next[k];
       }
+    } else {
+      const std::vector<glm::vec3> normals = mesh.Normals();
+      struct Plane {
+        glm::vec3 center{0.0f}, normal{0.0f};
+      } planes[2];
+      if (s.tool == "flatten")
+        for (int side = 0; side < brush.Sides(); ++side) {
+          Plane &plane = planes[side];
+          // Points facing away (the inside of the mouth, the back of a thin
+          // part) belong to another layer.
+          glm::vec3 facing = brush.Value(side);
+          if (facing == glm::vec3(0.0f)) {
+            float best = INFINITY;
+            for (const auto &[i, w] : hit)
+              if (const float d = glm::distance(mesh.points[i], brush.At(side, mesh.points[i]).center); d < best) {
+                best = d;
+                facing = normals[i];
+              }
+          }
+          float total = 0.0f;
+          for (const auto &[i, w] : hit)
+            if (const float k = brush.At(side, mesh.points[i]).weight; k > 0.0f && glm::dot(normals[i], facing) > 0.0f) {
+              plane.center += k * mesh.points[i];
+              plane.normal += k * normals[i];
+              total += k;
+            }
+          if (total > 0.0f)
+            plane.center /= total;
+          if (brush.Value(side) != glm::vec3(0.0f))
+            plane.normal = brush.Value(side);
+          const float len = glm::length(plane.normal);
+          plane.normal = len > 1e-6f ? plane.normal / len : glm::vec3(0.0f);
+        }
+      std::vector<glm::vec3> moved(hit.size());
+      for (size_t k = 0; k < hit.size(); ++k) {
+        const auto &[i, w] = hit[k];
+        const glm::vec3 p = mesh.points[i], n = normals[i];
+        if (s.tool == "inflate") {
+          moved[k] = w * s.amount * n;
+          continue;
+        }
+        moved[k] = brush.Blend(p, [&](int side, const Brush::Reach &at) {
+          if (s.tool == "flatten") {
+            const Plane &plane = planes[side];
+            const float same = glm::clamp(glm::dot(n, plane.normal) * 4.0f, 0.0f, 1.0f);
+            return -s.amount * same * glm::dot(p - plane.center, plane.normal) * plane.normal;
+          }
+          glm::vec3 pull = at.center - p;
+          if (s.tool == "pinch" && s.value != glm::vec3(0.0f)) // towards a line, not a spot
+            pull -= glm::dot(pull, brush.Value(side)) * brush.Value(side);
+          pull -= glm::dot(pull, n) * n; // along the surface: gather, do not dent
+          return s.tool == "pinch" ? 0.9f * s.amount * pull : 0.5f * pull + s.amount * n;
+        });
+      }
+      for (size_t k = 0; k < hit.size(); ++k)
+        mesh.points[hit[k].first] += moved[k];
     }
-  }
 
-  // Normals turn with the surface instead of being replaced, which keeps the
-  // hand-tuned toon shading of the template.
-  const std::vector<glm::vec3> normalsAfter = mesh.Normals();
-  for (size_t i = 0; i < mesh.points.size(); ++i) {
-    const glm::vec3 &a = normalsBefore[i], &b = normalsAfter[i];
-    const bool turn = a != b && a != glm::vec3(0.0f) && b != glm::vec3(0.0f) && glm::dot(a, b) > -0.99f;
-    const glm::quat q = turn ? glm::rotation(a, b) : glm::quat(1, 0, 0, 0);
-    for (const Welded::Copy &c : mesh.copies[i]) {
-      gltf::Vertex &v = (*targets[c.target].vertices)[c.vertex];
-      v.pos = mesh.points[i];
-      if (turn)
-        v.normal = glm::normalize(q * v.normal);
+    for (const auto &[name, i] : rides) {
+      glm::vec3 d = mesh.points[i] - ridden[name];
+      if (s.mirror && landmarks[name].x == 0.0f)
+        d.x = 0.0f; // the point may sit beside the middle
+      landmarks[name] += d;
     }
   }
+  Commit(mesh, normalsBefore, targets);
   return touched;
 }
 
