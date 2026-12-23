@@ -50,6 +50,50 @@ def compute_normals(pos, keys, faces):
     return normals
 
 
+# Face normal transfer: the skin of the face is shaded like a smooth egg, so cel shading shows no
+# creases around the nose, cheeks and eye sockets.
+FACE_NORMAL_CENTRE = (0.0, B.CHIN + 0.088, -0.018)
+FACE_NORMAL_SCALE = (1.0, 1.18, 0.92)
+FACE_NORMAL_BLEND = 0.72
+
+
+def face_normal_weights(sub):
+    """Blend weight per vertex, or None if `sub` has no face skin. Only the largest smoothing group
+    counts (not lashes, eye rims, mouth cavity, ears). It fades out where the jaw turns into the
+    neck, which has to keep the shading of the body it continues into."""
+    if sub.mat != "Face" or not sub.key:
+        return None
+    count = {}
+    for k in sub.key:
+        count[k[3]] = count.get(k[3], 0) + 1
+    skin = max(count, key=count.get)
+    ears = getattr(sub, "ears", set())
+    weights = []
+    for i, (p, k) in enumerate(zip(sub.pos, sub.key)):
+        if k[3] != skin or i in ears:
+            weights.append(0.0)
+            continue
+        radius = math.hypot(p[0], p[2] - FACE_NORMAL_CENTRE[2])
+        neck = (1 - B.smooth(radius, .046, .064)) * (1 - B.smooth(p[1] - B.CHIN, .010, .040))
+        weights.append(FACE_NORMAL_BLEND * (1 - neck))
+    return weights
+
+
+def sub_normals(sub, pos, weights=None, centre=FACE_NORMAL_CENTRE):
+    """Smooth normals of `sub` with its vertices at `pos`, face skin blended towards the ellipsoid."""
+    normals = compute_normals(pos, sub.key, sub.faces)
+    if weights is None:
+        weights = face_normal_weights(sub)
+    if weights is None:
+        return normals
+    for i, k in enumerate(weights):
+        if k > 0.0:
+            d = B.sub(pos[i], centre)
+            egg = B.norm(tuple(c / (r * r) for c, r in zip(d, FACE_NORMAL_SCALE)))
+            normals[i] = B.norm(B.vmix(normals[i], egg, k), normals[i])
+    return normals
+
+
 def merge_subs_by_material(subs):
     """Merge Sub objects that share the same material name into one Sub per material."""
     merged = {}
@@ -104,7 +148,8 @@ def compute_sub_morphs(sub, morph_specs):
     Returns list of (pos_deltas, norm_deltas) aligned with morph_specs.
     """
     n_verts = len(sub.pos)
-    base_normals = compute_normals(sub.pos, sub.key, sub.faces)
+    face_weights = face_normal_weights(sub)
+    base_normals = sub_normals(sub, sub.pos, face_weights)
     ears = getattr(sub, "ears", set())
     results = []
     for name, mkind, fn in morph_specs:
@@ -134,7 +179,10 @@ def compute_sub_morphs(sub, morph_specs):
                         any_nz = True
         if any_nz:
             morphed_pos = [B.add(sub.pos[i], deltas[i]) for i in range(n_verts)]
-            morphed_normals = compute_normals(morphed_pos, sub.key, sub.faces)
+            centre = FACE_NORMAL_CENTRE
+            if mkind == "body":  # the ellipsoid moves with the head
+                centre = B.add(centre, fn(centre, {"Head": 1.0}))
+            morphed_normals = sub_normals(sub, morphed_pos, face_weights, centre)
             ndeltas = [B.sub(morphed_normals[i], base_normals[i]) for i in range(n_verts)]
         else:
             ndeltas = [(0.0, 0.0, 0.0)] * n_verts

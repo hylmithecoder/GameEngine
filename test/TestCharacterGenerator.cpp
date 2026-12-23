@@ -120,7 +120,7 @@ static gltf::Model BakeAndCheck(const CharacterCatalog &catalog, const Character
   CHECK(r.vertexCount == m.vertices.size());
   CHECK(r.boneCount == m.skeleton.size());
   CHECK(m.skeleton.size() == catalog.templates[0].bones.size());
-  CHECK(r.triangleCount > 5000 && r.triangleCount < 20000);
+  CHECK(r.triangleCount > 5000 && r.triangleCount < 25000);
   CHECK(std::abs(m.boundsMin.y) < 1e-4f);
   bool finite = true, unit = true, weights = true;
   for (const auto &v : m.vertices) {

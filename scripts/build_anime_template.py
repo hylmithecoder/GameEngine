@@ -479,19 +479,22 @@ def arm_ring(s, rz, ru=None, up=0.0, bend=0.0):
 
 
 # Body rows, top to bottom. Row 4..6 hold the arm loops, the last row the leg loops.
-BODY = [row(1.388, .0320, .0230, .042, -.004), row(1.352, .0338, .0285, .0440, -.005),
-        row(1.322, .043, .032, .054, -.008, -.010, .008), row(1.304, .076, .048, .064, -.008, -.018, .006),
-        row(1.286, .124, .070, .076, -.008, -.026, .0), row(1.243, .142, .089, .083, -.006, -.010, 0, .006),
-        row(1.196, .128, .092, .080, -.003, 0, 0, .020), row(1.163, .118, .090, .075, 0, 0, 0, .024),
-        row(1.118, .107, .080, .069, .001, 0, 0, .007), row(1.048, .093, .071, .062, .001),
-        row(.990, .110, .076, .073, 0), row(.930, .141, .083, .094, -.002), row(.872, .152, .080, .098, -.004)]
+BODY = [row(1.388, .0300, .0215, .0390, -.004), row(1.352, .0318, .0262, .0415, -.005),
+        row(1.322, .0420, .0310, .0520, -.008, -.010, .008), row(1.307, .0800, .0475, .0630, -.008, -.018, .006),
+        row(1.290, .1225, .0690, .0750, -.008, -.026, .0), row(1.243, .1410, .0885, .0825, -.006, -.010, 0, .006),
+        row(1.196, .1275, .0920, .0795, -.003, 0, 0, .020), row(1.163, .1165, .0895, .0740, 0, 0, 0, .024),
+        row(1.118, .1045, .0790, .0675, .001, 0, 0, .007), row(1.048, .0900, .0695, .0595, .002),
+        row(.990, .1090, .0755, .0730, .001), row(.930, .1425, .0825, .0960, -.002),
+        row(.872, .1530, .0800, .0990, -.004)]
 ARM_AT = 4
-ARM = [(.022, .047, .046), (.070, .0425, .0425), (.150, .0355, .036), (.205, .0315, .032),
-       (.240, .0310, .0315), (.285, .0325, .032), (.350, .0285, .027), (.415, .0225, .021), (.447, .0205, .0185)]
-LEG = [(.800, .081, .079, .082, .082, -.004), (.700, .082, .070, .074, .072, 0), (.590, .082, .0575, .061, .060, .002),
-       (.520, .082, .050, .053, .052, .003), (.478, .082, .0465, .051, .046, .004), (.430, .083, .0450, .046, .048, 0),
-       (.350, .084, .0475, .044, .056, -.004), (.240, .084, .0385, .037, .045, -.007),
-       (.140, .084, .0275, .028, .032, -.012)]
+# Low, rounded deltoid; slim elbow; forearm belly; narrow wrist.
+ARM = [(.022, .0455, .0325), (.070, .0425, .0395), (.150, .0350, .0355), (.205, .0305, .0312),
+       (.240, .0300, .0308), (.285, .0322, .0315), (.350, .0280, .0262), (.415, .0215, .0198), (.447, .0195, .0172)]
+# Full thigh, knee cap to the front, calf belly high and to the back, slender ankle.
+LEG = [(.800, .081, .079, .082, .082, -.004), (.700, .082, .0705, .0745, .0730, 0), (.590, .082, .0570, .0610, .0600, .002),
+       (.520, .082, .0490, .0530, .0510, .003), (.478, .082, .0455, .0515, .0445, .004),
+       (.430, .083, .0440, .0445, .0490, 0), (.350, .084, .0475, .0425, .0585, -.004),
+       (.240, .084, .0375, .0360, .0450, -.007), (.140, .084, .0262, .0265, .0335, -.0135)]
 
 
 def leg_ring(k, grow=0.0):
@@ -557,35 +560,40 @@ HEAD_ROWS = [
     (.1640, .1640, .1640, .0815, .0845, .1030, 2.15),
     (.1340, .1340, .1360, .0835, .0875, .1040, 2.25),
     (.1060, .1060, .1100, .0825, .0865, .0985, 2.25),
-    (.0800, .0820, .0880, .0800, .0865, .0890, 2.2),
-    (.0560, .0610, .0720, .0755, .0870, .0790, 2.1),
-    (.0340, .0440, .0600, .0685, .0865, .0690, 2.0),
-    (.0180, .0310, .0500, .0600, .0855, .0610, 1.95),
-    (.0050, .0200, .0410, .0510, .0820, .0550, 1.9),
-    (-.0030, .0120, .0320, .0430, .0690, .0520, 1.95),
-    (.0020, .0060, .0220, .0385, .0450, .0500, 2.0),
-    (-.0080, -.0060, .0020, .0360, .0265, .0490, 2.0),
-    (-.0300, -.0300, -.0300, .0350, .0238, .0500, 2.0)]
+    (.0800, .0820, .0880, .0806, .0865, .0890, 2.2),
+    (.0560, .0610, .0720, .0772, .0872, .0790, 2.12),
+    (.0340, .0440, .0600, .0706, .0866, .0690, 2.02),
+    (.0180, .0310, .0500, .0602, .0852, .0610, 1.86),
+    (.0050, .0195, .0410, .0474, .0815, .0550, 1.70),
+    (-.0028, .0115, .0320, .0388, .0690, .0520, 1.70),
+    (.0020, .0060, .0220, .0368, .0450, .0500, 2.0),
+    (-.0080, -.0060, .0020, .0352, .0265, .0500, 2.0),
+    (-.0300, -.0300, -.0300, .0378, .0275, .0600, 2.0)]
 
-EYE_X, EYE_Y, EYE_HX, EYE_HT, EYE_HB = .0365, .0970, .0215, .0190, .0185
+EYE_X, EYE_Y, EYE_HX, EYE_HT, EYE_HB = .0365, .0970, .0215, .0160, .0166
 MOUTH_Y, MOUTH_W = .0325, .0150
 
 
-def mouth_y(x): return MOUTH_Y + .0016 * min(1.6, (x / MOUTH_W) ** 2)
+def mouth_y(x):
+    """Resting lip line: a small dip under the Cupid's bow, corners lifted into a hint of a smile."""
+    return MOUTH_Y + .0021 * min(1.6, (x / MOUTH_W) ** 2) - .0003 * gauss(x, 0, .0032)
 
 
 def bumps(x, y):
     """Sculpted relief added along +z on the front of the face."""
     ax = abs(x)
-    d = .0115 * gauss(x, 0, .0058) * gauss(y, .0600, .0085 if y < .060 else .0140)   # nose tip
-    d += .0040 * gauss(x, 0, .0070) * gauss(y, .0880, .0180)                          # bridge
-    d -= .0050 * gauss(ax, EYE_X, .0200) * gauss(y, EYE_Y, .0170)                     # eye sockets
+    d = .0090 * gauss(x, 0, .0044) * gauss(y, .0612, .0058 if y < .0612 else .0120)  # small upturned nose tip
+    d += .0026 * gauss(x, 0, .0085) * gauss(y, .0610, .0080)                          # soft base of the nose
+    d += .0032 * gauss(x, 0, .0056) * gauss(y, .0860, .0170)                          # fine bridge
+    d -= .0046 * gauss(ax, EYE_X, .0200) * gauss(y, EYE_Y, .0160)                     # eye sockets
     d += .0015 * gauss(ax, .034, .022) * gauss(y, .1300, .0110)                       # brow ridge
-    d += .0022 * gauss(x, 0, .0110) * gauss(y, .0375, .0042)                          # upper lip
-    d += .0024 * gauss(x, 0, .0095) * gauss(y, .0275, .0042)                          # lower lip
-    d -= .0022 * gauss(x, 0, .0130) * gauss(y, .0200, .0040)                          # under the lip
-    d += .0022 * gauss(x, 0, .0120) * gauss(y, .0080, .0070)                          # chin
-    d += .0020 * gauss(ax, .042, .020) * gauss(y, .0560, .0180)                       # cheeks
+    d -= .0007 * gauss(x, 0, .0022) * gauss(y, .0455, .0050)                          # philtrum
+    d += .0021 * gauss(ax, .0036, .0046) * gauss(y, .0368, .0034)                     # Cupid's bow: two peaks
+    d += .0026 * gauss(x, 0, .0084) * gauss(y, .0278, .0038)                          # lower lip
+    d -= .0009 * gauss(ax, MOUTH_W + .0014, .0032) * gauss(y, MOUTH_Y + .0026, .0036)  # mouth corners
+    d -= .0020 * gauss(x, 0, .0120) * gauss(y, .0205, .0038)                          # under the lip
+    d += .0022 * gauss(x, 0, .0110) * gauss(y, .0085, .0070)                          # chin
+    d += .0028 * gauss(ax, .043, .021) * gauss(y, .0540, .0190)                       # cheeks
     return d
 
 
@@ -664,11 +672,14 @@ LASH_UV, CAVITY_RECT, EAR_RECT = (.05, .05), (.12, .01, .30, .10), (.34, .01, .4
 
 
 def eye_outline(alpha):
-    """Eye opening, eye-local for the left eye (x towards the temple)."""
+    """Eye opening, eye-local for the left eye (x towards the temple): an almond with a pointed inner
+    corner, the upper lid arching highest outside the pupil and a flat sweep along the lower lid."""
     c, s = math.cos(alpha), math.sin(alpha)
     x = EYE_HX * spow(c, .86)
-    y = (EYE_HT if s > 0 else EYE_HB) * spow(s, .84)
-    y += .0022 * (x / EYE_HX) - .0010 * (x / EYE_HX) ** 2   # outer corner slightly higher
+    out = smooth(c, -1.0, 1.0)
+    y = EYE_HT * spow(s, mix(1.16, .80, out)) if s > 0 else EYE_HB * spow(s, mix(1.10, .82, out))
+    k = x / EYE_HX
+    y += .0026 * k - .0008 * k * k   # the outer corner sits higher than the inner one
     return x, y
 
 
@@ -726,17 +737,86 @@ def eye_surface_z(x, y):
     """Depth of the recessed eye surface at frontal position (x, y)."""
     ex = abs(x) - EYE_X
     r2 = (ex ** 2 + (y - EYE_Y) ** 2) / EYE_PATCH ** 2
-    return front_z(EYE_X, EYE_Y) - .0052 + .0008 * (1 - r2) - .20 * max(0, ex) - 10.0 * max(0, ex) ** 2 \
-        - .02 * min(0, ex)
+    return front_z(EYE_X, EYE_Y) - .0050 + .0008 * (1 - r2) - .22 * max(0, ex) - 12.0 * max(0, ex) ** 2 \
+        - .22 * min(0, ex)
+
+
+def bezier(a, b, c, t):
+    """Quadratic Bezier through 2D points a..c with control point b."""
+    return tuple(mix(mix(a[k], b[k], t), mix(b[k], c[k], t), t) for k in (0, 1))
+
+
+def lash_strip(face, s, sections, lifts):
+    """Ridge of three-point sections ((root, tip), blink delta) in eye-local xy. lifts: height above
+    the skin of root, crest and tip. Returns the vertices."""
+    gg = new_group()
+    rows = []
+    for (a, b), blink in sections:
+        ids = []
+        for t, dz in zip((0, .58, 1), lifts):
+            x, y = mix(a[0], b[0], t), mix(a[1], b[1], t)
+            over = max(0, x - EYE_HX)
+            z = front_z(EYE_X + min(x, EYE_HX + .006), EYE_Y + y) + dz - .10 * max(0, over - .006)
+            v = face.vert((s * (EYE_X + x), CHIN + EYE_Y + y, z), LASH_UV, {"Head": 1.0}, gg)
+            if blink: face.expr.setdefault("blink", {})[v] = blink
+            ids.append(v)
+        rows.append(ids)
+    for p, q in zip(rows, rows[1:]):
+        for a in (0, 1):
+            f = (p[a], q[a], q[a + 1], p[a + 1])
+            face.faces.append(f if s > 0 else tuple(reversed(f)))
+    return [v for r in rows for v in r]
+
+
+def upper_lash(face, s):
+    """Follows the lid from the inner corner, thickens outwards and ends in a wing that flicks up."""
+    a0, a1, lid_n, wing_n = 169, 48, 10, 7
+    sections = []
+    for k in range(lid_n + 1):
+        f = k / lid_n
+        al = rad(mix(a0, a1, f))
+        (x, y), (x2, y2) = eye_outline(al), eye_outline(al - .02)
+        n = norm((y - y2, x2 - x, 0))
+        w = mix(.0007, .0033, smooth(f, 0, .75))
+        d = blink_delta((EYE_X + x, CHIN + EYE_Y + y, .08))
+        sections.append((((x - n[0] * .0005, y - n[1] * .0005), (x + n[0] * w, y + n[1] * w)),
+                         (0, d[1] * .97, d[2])))
+    (r0, t0), d0 = sections[-1]
+    corner = eye_outline(0)
+    tip = (EYE_HX + .0080, corner[1] + .0104)
+    ctl_r, ctl_t = (EYE_HX + .0022, corner[1] - .0014), (EYE_HX + .0006, corner[1] + .0074)
+    # Closed eye: the same wing hanging from the lower lid, its tip lowered with it.
+    drop = (tip[0], tip[1] - .0082)
+    low = (r0[0], r0[1] + d0[1])
+    for k in range(1, wing_n + 1):
+        f = k / wing_n
+        r, t = bezier(r0, ctl_r, tip, f), bezier(t0, ctl_t, tip, f)
+        shut = bezier(low, ctl_r, drop, f)
+        sections.append(((r, t), (0, shut[1] - r[1], d0[2] * (1 - f))))
+    lash_strip(face, s, sections, (.0003, .0032, .0010))
+
+
+def lower_lash(face, s):
+    """Fine accent under the outer 55% of the lower lid, fading out towards the pupil."""
+    n, a0, a1 = 8, 357, 266
+    sections = []
+    for k in range(n + 1):
+        f = k / n
+        al = rad(mix(a0, a1, f))
+        (x, y), (x2, y2) = eye_outline(al), eye_outline(al - .02)
+        q = norm((y - y2, x2 - x, 0))
+        w = mix(.0003, .0014, smooth(f, -.15, .30)) * (1 - .85 * smooth(f, .30, 1.0))
+        sections.append((((x - q[0] * .0002, y - q[1] * .0002), (x + q[0] * w, y + q[1] * w)), None))
+    return lash_strip(face, s, sections, (.0004, .0017, .0007))
 
 
 def build_head(face, eyes):
     """Fills the Face and Eyes submeshes."""
-    half = [0, 3.4, 6.8] + [10.2 + 4.75 * i for i in range(9)] + [55.5, 64, 74, 87, 103, 124, 151, 180]
-    eye_c0, eye_nc, eye_nr = 3, 8, 6
+    half = [0, 2.0, 4.2, 6.8] + [10.2 + 3.8 * i for i in range(11)] + [55.5, 64, 74, 87, 103, 124, 151, 180]
+    eye_c0, eye_nc, eye_nr = 4, 10, 6
     nh = len(half) - 1
     rows_y = [.236, .216, .192, .168, .149, .134] + [.1185 - i * .0072 for i in range(7)] + \
-             [.0655, .0560, .0470, .0395, MOUTH_Y, .0265, .0195, .0115]
+             [.0665, .0612, .0555, .0470, .0395, MOUTH_Y, .0265, .0195, .0115]
     eye_r0 = 7  # row index including the crown row
     ts = [.35] + [front_param(0, y)[1] for y in rows_y] + [11.05, 11.6, 12.2, 12.8, 13.3, 14.0, 15.0]
     mouth_r = 1 + rows_y.index(MOUTH_Y)
@@ -757,7 +837,7 @@ def build_head(face, eyes):
         f = k / eye_nr
         eye_pin(eye_c0, eye_r0 + k, mix(PI - corner, PI + corner, f))
         eye_pin(eye_c0 + eye_nc, eye_r0 + k, mix(corner, -corner, f))
-    for i, x in enumerate((0, .0040, .0079, .0116, MOUTH_W)):
+    for i, x in enumerate((0, .0030, .0061, .0092, .0122, MOUTH_W)):
         pin(i, mouth_r, x, mouth_y(x))
     inside = {(i, j) for i in range(eye_c0 + 1, eye_c0 + eye_nc) for j in range(eye_r0 + 1, eye_r0 + eye_nr)}
     disp = {k: (0.0, 0.0) for k in grid}
@@ -787,7 +867,7 @@ def build_head(face, eyes):
         info.append((v, low))
         return v
 
-    split = set(range(-3, 4))
+    split = set(range(-4, 5))
     for j in range(nr):
         for i in range(-nh, nh + 1):
             if (abs(i), j) in inside: continue
@@ -828,35 +908,8 @@ def build_head(face, eyes):
             f = (front[k], back[k], back[(k + 1) % n], front[(k + 1) % n])
             face.faces.append(f if s > 0 else tuple(reversed(f)))
 
-        # Upper lash: a thin ridge that follows the lid and ends in a wing.
-        gg = new_group()
-        prev = None
-        steps = 13
-        for k in range(steps + 1):
-            f = k / steps
-            al = rad(mix(166, 4, f))
-            x, y = eye_outline(al)
-            x2, y2 = eye_outline(al - .02)
-            tx, ty = x2 - x, y2 - y
-            tl = math.hypot(tx, ty)
-            nx, ny = -ty / tl, tx / tl
-            w = mix(.0010, .0036, smooth(f, 0, .55)) + .0016 * smooth(f, .6, .92)
-            if k == steps: w = .0004
-            wing = .0062 * smooth(f, .74, .95)
-            pts = []
-            for a, dz in ((-.0006, .0002), (w * .62, .0030), (w, .0008)):
-                px, py = x + nx * a + wing * .95, y + ny * a + wing * .50
-                z = front_z(EYE_X + min(px, EYE_HX + .004), EYE_Y + py)
-                pts.append((s * (EYE_X + px), CHIN + EYE_Y + py, z + dz - .10 * max(0, px - EYE_HX)))
-            row_ = [face.vert(p, LASH_UV, {"Head": 1.0}, gg) for p in pts]
-            root = (s * (EYE_X + x), CHIN + EYE_Y + y, .08)
-            d = blink_delta(root)
-            for v in row_: face.expr.setdefault("blink", {})[v] = (0, d[1] * .97, d[2])
-            if prev:
-                for a in (0, 1):
-                    q = (prev[a], row_[a], row_[a + 1], prev[a + 1])
-                    face.faces.append(q if s > 0 else tuple(reversed(q)))
-            prev = row_
+        upper_lash(face, s)
+        info.extend((v, False) for v in lower_lash(face, s))
 
         # Eye surface: one patch with its own full 0..1 uv, not mirrored so that both eyes
         # catch the light on the same side.
@@ -1102,38 +1155,78 @@ EXPRESSIONS = ["blink", "smile", "mouth_a"]
 
 
 # ---------------------------------------------------------------- base body
-def finger(cage_sub, base, d, bend, len_, r, uv):
-    """Tapered finger curling towards the palm (-ARM_UP)."""
-    path, p = [], base
-    down = mul(ARM_UP, -1)
-    for k in range(5):
-        path.append(p)
-        a = bend * (k + .6)
-        p = add(p, mul(norm(add(mul(d, math.cos(a)), mul(down, math.sin(a)))), len_ / 4))
-    prof = [1.0, 1.03, .96, .86, .52]
-    fr = frames(path, lambda _: ARM_UP)
-    return path, prof, fr, r, uv
+# Hand space: distance s along the arm, `up` towards the back of the hand, z towards the thumb.
+# Palm sections: s, half width thumb side / little-finger side, height of the back at the index,
+# middle and little finger, depth of the palm at the little finger, centre and thumb (thenar), and
+# how far the little-finger edge lags behind.
+PALM = [(.472, .0232, .0224, (.0112, .0148, .0104), (.0102, .0136, .0118), .000),
+        (.501, .0318, .0286, (.0108, .0140, .0092), (.0116, .0112, .0178), .002),
+        (.529, .0326, .0304, (.0118, .0140, .0080), (.0104, .0092, .0120), .006),
+        (.542, .0274, .0250, (.0050, .0064, .0026), (.0054, .0052, .0058), .009)]
+# base (s, up, z), fan angle towards the thumb, curl per joint, length, radius.
+FINGERS = [((.533, .0020, .0232), 6.5, 14, .0640, .0076), ((.538, .0036, .0078), 1.5, 20, .0710, .0078),
+           ((.534, .0020, -.0076), -4.0, 26, .0660, .0074), ((.525, -.0014, -.0218), -10.5, 32, .0530, .0065)]
+# Fraction of the finger length and thickness of each ring: buried base, proximal phalanx, middle
+# joint, middle phalanx, end joint, finger pad, start of the rounded tip.
+PHALANX = [(-.14, .98), (.23, .97), (.46, 1.03), (.61, .91), (.75, .93), (.895, .85), (.970, .56)]
+JOINTS = (.46, .75)
+
+
+def palm_ring(k):
+    s, zf, zb, back, palm, lag = k
+    g = GROW8
+    prof = [(.0010, zf), (back[0], zf * .72), (back[1], .0), (back[2], -zb * .74), (-.0008, -zb),
+            (-palm[0], -zb * .72), (-palm[1], .0), (-palm[2], zf * .70)]
+    return [arm_point(s - lag * smooth(-z, -zf, zb), up * g, z * g) for up, z in prof]
+
+
+def finger(skin, s, base, d, palmar, curl, len_, r, rect, n=7):
+    """Three phalanges bending towards `palmar`, with a domed tip. curl: angle per joint."""
+    side = norm(cross(d, palmar))
+    palmar = cross(side, d)
+    angle = (curl * .85, curl * 1.95, curl * 2.85)   # direction of each phalanx
+    turn = lambda a: add(mul(d, math.cos(a)), mul(palmar, math.sin(a)))
+    def centre(f):
+        if f < 0: return add(mad(base, d, f * len_), mul(palmar, .0030))   # sunk into the palm
+        p, at = base, 0.0
+        for a, end in zip(angle, JOINTS + (9.0,)):
+            stop = min(f, end)
+            p = mad(p, turn(a), (stop - at) * len_)
+            at = stop
+            if f <= end: return p
+    def bend(f):
+        return mix(angle[0], angle[1], smooth(f, JOINTS[0] - .09, JOINTS[0] + .09)) + \
+            (angle[2] - angle[1]) * smooth(f, JOINTS[1] - .08, JOINTS[1] + .08)
+    place = mirror if s < 0 else (lambda p: p)
+    rings = []
+    for f, k in PHALANX:
+        a = bend(f)
+        up = mad(mul(palmar, -math.cos(a)), d, math.sin(a))   # back of the finger
+        ring = []
+        for i in range(n):
+            t = 2 * PI * i / n
+            h = math.cos(t)
+            ring.append(place(mad(mad(centre(f), side, r * k * math.sin(t)), up, r * k * h * (.90 if h > 0 else .96))))
+        rings.append(ring)
+    uv = lambda a, b: (mix(rect[0], rect[2], a), mix(.93, .995, b))
+    g = loft(skin, rings, body_weights, uv)
+    tip = place(centre(1.0))
+    c = skin.vert(tip, uv(.5, 1), body_weights(tip), g)
+    ring = [skin.vert(p, uv(i / n, 1), body_weights(p), g) for i, p in enumerate(rings[-1])]
+    inner = centroid(rings[-2])
+    skin.faces += orient(skin.pos, [(c, ring[i], ring[(i + 1) % n]) for i in range(n)], lambda _: inner)
 
 
 def hand_subs(skin, rect):
+    """Relaxed fingers: curl grows from index to little finger, the thumb rests in front of the palm."""
+    down = mul(ARM_UP, -1)
     for s in (1, -1):
-        def wf(p): return body_weights(p)
-        fingers = []
-        for z, l, r, spread, start in ((.0255, .062, .0080, .10, .533), (.0085, .070, .0083, .02, .537),
-                                       (-.0085, .066, .0080, -.05, .535), (-.0245, .052, .0071, -.13, .528)):
-            fingers.append(finger(skin, arm_point(start, .000, z), norm(add(ARM_DIR, (0, 0, spread))), .17, l, r, 0))
-        fingers.append(finger(skin, arm_point(.478, -.003, .020), norm(add(mul(ARM_DIR, .74), (0, -.10, .72))),
-                              .10, .060, .0092, 0))
-        for path, prof, fr, r, _ in fingers:
-            rings = []
-            for i, p in enumerate(path):
-                q = [mad(mad(p, fr[i][1], r * prof[i] * math.cos(PI * k / 3)), fr[i][2],
-                         r * prof[i] * .92 * math.sin(PI * k / 3)) for k in range(6)]
-                rings.append([mirror(a) for a in q] if s < 0 else q)
-            tip = centroid(rings[-1])
-            tip = add(tip, mul(norm(sub(tip, centroid(rings[-2]))), r * .55))
-            rings.append([vmix(tip, a, .10) for a in rings[-1]])
-            loft(skin, rings, wf, lambda a, b: (mix(rect[0], rect[2], a), mix(.93, .995, b)))
+        for (at, up, z), fan, curl, l, r in FINGERS:
+            d = add(mul(ARM_DIR, math.cos(rad(fan))), (0, 0, math.sin(rad(fan))))
+            finger(skin, s, arm_point(at, up, z), d, down, rad(curl), l, r, rect)
+        d = norm(add(add(mul(ARM_DIR, .74), (0, 0, .63)), mul(down, .32)))
+        palmar = norm(add(add(mul(ARM_DIR, .45), (0, 0, -.70)), mul(down, .55)))
+        finger(skin, s, arm_point(.490, -.0050, .0190), d, palmar, rad(11), .0600, .0088, rect)
 
 
 def foot_rings(grow=0.0, toe=0.0, lift=0.0):
@@ -1159,8 +1252,7 @@ def build_base():
     face, eyes, skin = Sub("Face", "face"), Sub("Eyes", "face"), Sub("Skin", "body")
     build_head(face, eyes)
     arms = [arm_ring(s, rz, ru) for s, rz, ru in ARM]
-    arms += [arm_ring(.472, .0250, .0165), arm_ring(.500, .0335, .0155, -.001), arm_ring(.528, .0350, .0140, -.001),
-             arm_ring(.546, .0315, .0110, -.001)]
+    arms += [palm_ring(k) for k in PALM]
     legs = [leg_ring(k) for k in LEG] + foot_rings()
     c = body_cage(BODY, arms, legs, hand=True, foot=True, torso_rect=SKIN_TORSO, arm_rect=SKIN_ARM,
                   leg_rect=SKIN_LEG, vfn=torso_v)

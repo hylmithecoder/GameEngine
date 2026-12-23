@@ -308,6 +308,9 @@ void Blend(Color &c, const Color &over, float alpha) {
   c = glm::mix(c, over, std::clamp(alpha, 0.0f, 1.0f));
 }
 float Luma(const Color &c) { return glm::dot(c, Color(0.299f, 0.587f, 0.114f)); }
+Color Saturate(const Color &c, float amount) {
+  return glm::clamp(glm::mix(Color(Luma(c)), c, amount), Color(0.0f), Color(1.0f));
+}
 
 Color Hex(const std::string &text) {
   const unsigned v = (unsigned)std::stoul(text.substr(1), nullptr, 16);
@@ -325,6 +328,17 @@ float Noise(float x, int period, int seed) {
   const int i = (int)f;
   const float t = f - (float)i;
   return glm::mix(Hash(i % period, seed), Hash((i + 1) % period, seed), t * t * (3 - 2 * t));
+}
+// Smooth 2D noise, `px` x `py` cells, seamless in both directions. Very unequal
+// periods give streaks: hair strands, threads, folds.
+float Noise2(float x, float y, int px, int py, int seed) {
+  const float fx = (x - std::floor(x)) * (float)px, fy = (y - std::floor(y)) * (float)py;
+  const int i = (int)fx, j = (int)fy;
+  float tx = fx - (float)i, ty = fy - (float)j;
+  tx *= tx * (3 - 2 * tx);
+  ty *= ty * (3 - 2 * ty);
+  const auto at = [&](int a, int b) { return Hash(a % px + 1009 * seed, b % py); };
+  return glm::mix(glm::mix(at(i, j), at(i + 1, j), tx), glm::mix(at(i, j + 1), at(i + 1, j + 1), tx), ty);
 }
 float SegmentDistance(glm::vec2 p, glm::vec2 a, glm::vec2 b) {
   const glm::vec2 ab = b - a;
@@ -364,11 +378,15 @@ Color SkinShade(const Color &skin) { return skin * Color(0.88f, 0.73f, 0.72f); }
 // The UV landmarks below come from scripts/build_anime_template.py.
 std::string PaintFace(const CharacterRecipe &r, const Palette &pal) {
   const Color skin = pal["skin"], blush = pal["blush"], shade = SkinShade(skin);
+  const Color warmWhite(1.0f, 0.985f, 0.965f);
+  const Color warmShade = glm::mix(shade, skin * Color(0.97f, 0.79f, 0.70f), 0.45f);
   const Color warmDark = glm::mix(skin * Color(0.50f, 0.27f, 0.25f), pal["hairRoot"], 0.15f);
-  const Color lash = glm::mix(Color(0.085f, 0.055f, 0.065f), pal["hairRoot"] * 0.45f, 0.35f);
-  const Color brow = glm::mix(pal["hairRoot"] * 0.62f, warmDark, 0.18f);
-  const Color lipLine = glm::mix(skin * Color(0.58f, 0.28f, 0.28f), blush * 0.55f, 0.35f);
-  const Color lip = glm::mix(blush, Color(0.88f, 0.36f, 0.40f), 0.45f);
+  const Color crease = glm::mix(skin * Color(0.66f, 0.42f, 0.36f), pal["hairRoot"], 0.08f);
+  const Color lash = glm::mix(Color(0.105f, 0.060f, 0.064f), pal["hairRoot"] * 0.45f, 0.35f);
+  const Color brow = glm::mix(pal["hairRoot"] * 0.68f, warmDark, 0.28f);
+  const Color peach = skin * Color(0.97f, 0.76f, 0.66f);
+  const Color lip = glm::mix(blush, Color(0.93f, 0.42f, 0.40f), 0.50f);
+  const Color lipLine = glm::mix(skin * Color(0.72f, 0.38f, 0.36f), lip * 0.72f, 0.40f);
   const auto morph = [&](const char *id) { return r.faceMorphs.at(id); };
   const float browAngle = morph("brow_angle"), browThickness = morph("brow_thickness");
   const float liner = r.eyeliner, px = 1.0f / 1024.0f;
@@ -400,27 +418,29 @@ std::string PaintFace(const CharacterRecipe &r, const Palette &pal) {
     // Everything else is symmetric: x runs from the nose to the temple.
     const float x = 0.5f + std::abs(u - 0.5f);
     Color c = skin;
-    // Soft cel shading: hair shadow, temples, jaw, under the chin.
-    Blend(c, shade, 0.34f * Fade(0.205f, 0.285f, v + 0.10f * (x - 0.5f)));
-    Blend(c, shade, 0.42f * Smooth(0.79f, 0.90f, x + 0.05f * Smooth(0.45f, 0.75f, v)));
+    // Warm ambient tint: hairline, temples, jaw. It ends above the lower edge,
+    // where the neck has to meet the tone of the skin texture.
+    const float head = Fade(0.925f, 0.980f, v);
+    Blend(c, warmShade, 0.34f * Fade(0.165f, 0.315f, v + 0.10f * (x - 0.5f)));
+    Blend(c, warmShade, 0.40f * head * Smooth(0.745f, 0.925f, x + 0.05f * Smooth(0.45f, 0.75f, v)));
     const float jaw = v + 0.42f * std::max(0.0f, x - 0.58f);
-    Blend(c, shade, 0.30f * Smooth(0.865f, 0.915f, jaw));
-    if (v > 0.90f) // the neck continues in the skin texture with the same tone
-      Blend(c, shade, 0.62f * Smooth(0.900f, 0.925f, v) * glm::mix(1.0f, 0.55f, Smooth(0.93f, 0.985f, v)));
+    Blend(c, warmShade, 0.28f * head * Smooth(0.845f, 0.925f, jaw));
+    if (v > 0.88f)
+      Blend(c, shade, 0.56f * Smooth(0.892f, 0.930f, v) * glm::mix(1.0f, 0.607f, Smooth(0.93f, 0.985f, v)));
     // Light on the forehead and the chin.
-    Blend(c, Color(1.0f, 0.985f, 0.965f), 0.20f * Gauss(x, 0.5f, 0.11f) * Gauss(v, 0.30f, 0.055f));
-    Blend(c, Color(1.0f, 0.985f, 0.965f), 0.16f * Gauss(x, 0.5f, 0.05f) * Gauss(v, 0.855f, 0.022f));
+    Blend(c, warmWhite, 0.20f * Gauss(x, 0.5f, 0.12f) * Gauss(v, 0.31f, 0.060f));
+    Blend(c, warmWhite, 0.14f * Gauss(x, 0.5f, 0.05f) * Gauss(v, 0.855f, 0.024f));
 
-    // Cheeks.
-    const float cheek = Ellipse(x, v, 0.7334f, 0.6470f, 0.088f, 0.046f);
-    Blend(c, blush, r.blushIntensity * 0.95f * std::exp(-cheek * cheek * 1.35f));
+    // Cheeks: an airy radial blush and three barely visible diagonal strokes.
+    const float cheek = Ellipse(x, v, 0.7334f, 0.6450f, 0.100f, 0.054f);
+    Blend(c, blush, r.blushIntensity * 0.66f * std::exp(-cheek * cheek * 1.25f));
     for (int k = -1; k <= 1; ++k) {
-      const float cu = 0.7334f + 0.021f * (float)k, cv = 0.6470f - 0.002f * (float)k;
-      const float d = SegmentDistance({x, v}, {cu - 0.0055f, cv + 0.0125f}, {cu + 0.0055f, cv - 0.0125f});
-      Blend(c, glm::mix(blush, blush * Color(0.86f, 0.42f, 0.46f), 0.6f),
-            r.blushIntensity * 1.1f * Fade(0.0010f, 0.0010f + 2 * px, d));
-      const float shine = SegmentDistance({x, v}, {cu + 0.0015f, cv + 0.0115f}, {cu + 0.0105f, cv - 0.0095f});
-      Blend(c, Color(1.0f, 0.97f, 0.95f), r.blushIntensity * 0.55f * Fade(0.0004f, 0.0004f + 2 * px, shine));
+      const float cu = 0.7334f + 0.020f * (float)k, cv = 0.6455f - 0.002f * (float)k;
+      const glm::vec2 a(cu - 0.0055f, cv + 0.0115f), b(cu + 0.0055f, cv - 0.0115f);
+      const float along = glm::dot(glm::vec2(x, v) - a, b - a) / glm::dot(b - a, b - a);
+      Blend(c, glm::mix(blush, blush * Color(0.92f, 0.58f, 0.60f), 0.6f),
+            r.blushIntensity * 0.50f * Gauss(along, 0.5f, 0.45f) *
+                Fade(0.0004f, 0.0004f + 3.0f * px, SegmentDistance({x, v}, a, b)));
     }
     if (r.freckles > 0.0f) { // one candidate per cell, over the nose and upper cheeks
       const float cell = 0.0145f;
@@ -439,63 +459,68 @@ std::string PaintFace(const CharacterRecipe &r, const Palette &pal) {
     }
 
     // Eye: superellipse outline of the opening; q = 1 on the lid edge.
-    const float ex = x - 0.67095f, ey = v - 0.4879f;
-    const float ry = ey < 0 ? 0.0817f : 0.0795f;
+    const float ex = x - 0.6695f, ey = v - 0.4879f;
+    const float ry = ey < 0 ? 0.0688f : 0.0714f;
     const float q = std::pow(std::pow(std::abs(ex) / 0.10225f, 2.0f / 0.86f) +
                              std::pow(std::abs(ey) / ry, 2.0f / 0.84f), 0.425f);
-    Blend(c, shade, 0.38f * Fade(1.0f, 1.42f, q) * Fade(-0.04f, 0.05f, ey)); // socket
+    Blend(c, warmShade, 0.40f * Fade(1.0f, 1.48f, q) * Fade(-0.04f, 0.06f, ey)); // socket
     const float outer = Smooth(-0.09f, 0.09f, ex);
     if (ey < 0.02f) {
-      const float width = (0.020f + 0.075f * liner) * glm::mix(0.55f, 1.25f, outer);
-      const float upper = Fade(-0.030f, 0.020f, ey);
-      Blend(c, warmDark, (0.30f + 0.35f * liner) * upper * Fade(1.0f, 1.0f + 2.4f * width, q));
-      Blend(c, lash, (0.55f + 0.45f * liner) * upper * Fade(1.0f + 0.55f * width, 1.0f + width, q));
+      const float width = (0.020f + 0.075f * liner) * glm::mix(0.50f, 1.25f, outer);
+      const float upper = Fade(-0.034f, 0.020f, ey);
+      Blend(c, crease, (0.30f + 0.30f * liner) * upper * Fade(1.0f, 1.0f + 3.2f * width, q));
+      Blend(c, lash, (0.55f + 0.45f * liner) * upper * Fade(1.0f + 0.35f * width, 1.0f + 1.15f * width, q));
     }
     if (ey > 0.0f) { // lower lid, stronger towards the outer corner
-      const float a = Smooth(0.020f, 0.060f, ey) * glm::mix(0.35f, 0.85f, outer);
-      Blend(c, glm::mix(warmDark, blush, 0.35f), a * (0.45f + 0.3f * liner) * Fade(1.012f, 1.050f, q));
+      const float a = Smooth(0.020f, 0.060f, ey) * glm::mix(0.22f, 0.80f, outer);
+      Blend(c, glm::mix(crease, blush, 0.30f), a * (0.45f + 0.3f * liner) * Fade(1.005f, 1.060f, q));
     }
-    const float ct = (x - 0.6720f) / 0.082f; // crease arc
+    const float ct = (x - 0.6720f) / 0.084f; // double eyelid: thins out at both ends
     if (std::abs(ct) < 1.0f) {
-      const float d = std::abs(v - (0.3800f + 0.030f * ct * ct));
-      Blend(c, warmDark, 0.50f * (1 - ct * ct * ct * ct) * Fade(0.0010f, 0.0036f, d));
+      const float body = 1.0f - ct * ct;
+      const float d = std::abs(v - (0.3940f + 0.028f * ct * ct));
+      Blend(c, crease, 0.62f * std::pow(body, 0.8f) * Fade(0.0014f * body, 0.0014f * body + 2.6f * px, d));
+      Blend(c, warmShade, 0.22f * body * Gauss(v, 0.4000f + 0.028f * ct * ct, 0.010f)); // soft fold below
     }
 
-    // Eyebrow: parabola through its three landmarks, blunt inside, tapered outside.
+    // Eyebrow: parabola through its three landmarks, soft inside, tapered outside.
     const float bt = (x - 0.5785f) / (0.7781f - 0.5785f);
-    if (bt > -0.05f && bt < 1.05f) {
+    if (bt > -0.06f && bt < 1.05f) {
       const float a = 0.5785f, m = 0.6600f, b = 0.7781f;
-      const float curve = 0.3288f * (x - m) * (x - b) / ((a - m) * (a - b)) +
-                          0.3116f * (x - a) * (x - b) / ((m - a) * (m - b)) +
-                          0.3331f * (x - a) * (x - m) / ((b - a) * (b - m));
+      const float curve = 0.3390f * (x - m) * (x - b) / ((a - m) * (a - b)) +
+                          0.3230f * (x - a) * (x - b) / ((m - a) * (m - b)) +
+                          0.3420f * (x - a) * (x - m) / ((b - a) * (b - m));
       const float centre = curve - 0.016f * browAngle * (bt - 0.45f) * 2.0f;
-      const float width = 0.0082f * (1.0f + 0.55f * browThickness) *
-                          std::sqrt(Smooth(-0.03f, 0.16f, bt)) * (1.0f - 0.88f * Smooth(0.35f, 1.0f, bt));
-      const float ends = Smooth(-0.02f, 0.01f, bt) * Fade(0.985f, 1.01f, bt);
-      Blend(c, brow, 0.94f * ends * Fade(width - px, width + 1.5f * px, std::abs(v - centre)));
+      const float width = 0.0088f * (1.0f + 0.55f * browThickness) *
+                          std::sqrt(Smooth(-0.06f, 0.20f, bt)) * (1.0f - 0.90f * Smooth(0.32f, 1.0f, bt));
+      const float ends = glm::mix(0.52f, 1.0f, Smooth(0.0f, 0.26f, bt)) * Smooth(-0.05f, 0.04f, bt) *
+                         Fade(0.93f, 1.02f, bt);
+      const float hairs = 0.88f + 0.12f * Noise(x + 0.9f * (v - centre), 190, 41); // slanted strokes
+      const float feather = px * glm::mix(3.6f, 2.0f, Smooth(0.0f, 0.35f, bt));
+      Blend(c, brow, 0.92f * ends * hairs *
+                         Fade(std::max(0.0f, width - feather), width + feather, std::abs(v - centre)));
     }
 
-    // Nose: a wedge of shadow on one side only, and a glint.
-    const float nose = Ellipse(u + 0.35f * (v - 0.6384f), v, 0.5055f, 0.6410f, 0.0095f, 0.0062f);
-    Blend(c, glm::mix(shade, warmDark, 0.45f), 0.70f * Fade(0.45f, 1.15f, nose));
-    Blend(c, shade, 0.22f * Gauss(u, 0.516f, 0.010f) * Gauss(v, 0.612f, 0.028f));
-    Blend(c, Color(1.0f, 0.99f, 0.97f), 0.62f * Fade(0.35f, 1.0f, Ellipse(u, v, 0.4965f, 0.6200f, 0.0052f, 0.0058f)));
+    // Nose: a breath of peach on one side of the tip, a hint of light on the other.
+    const float nose = Ellipse(u, v, 0.5105f, 0.6370f, 0.0125f, 0.0090f);
+    Blend(c, peach, 0.42f * std::exp(-nose * nose));
+    Blend(c, peach, 0.16f * Gauss(u, 0.5165f, 0.0100f) * Gauss(v, 0.605f, 0.030f));
+    Blend(c, warmWhite, 0.16f * Gauss(u, 0.4985f, 0.0055f) * Gauss(v, 0.580f, 0.034f));
+    Blend(c, warmWhite, 0.55f * std::exp(-std::pow(Ellipse(u, v, 0.4970f, 0.6225f, 0.0040f, 0.0048f), 2.0f)));
 
-    // Lips: tint, line with a slight upward curve, gloss.
+    // Lips: coral gathered in the middle, a thin rose line, a small gloss.
     const float mt = (x - 0.5f) / 0.0662f;
-    if (mt < 1.25f) {
-      const float line = 0.7652f - 0.0069f * std::min(1.6f, mt * mt);
-      const float half = std::sqrt(std::max(0.0f, 1.0f - mt * mt));
-      const float up = (line - v) / (0.0150f * half + 1e-4f), low = (v - line) / (0.0235f * half + 1e-4f);
-      if (v < line)
-        Blend(c, glm::mix(lip, warmDark, 0.18f), r.lipTint * 0.70f * Fade(0.35f, 1.0f, up));
-      else
-        Blend(c, lip, r.lipTint * 0.80f * Fade(0.30f, 1.0f, low));
-      const float width = 0.0023f * (1.0f - 0.72f * std::min(1.0f, mt * mt)) + 0.0002f;
-      Blend(c, lipLine, 0.90f * Fade(0.985f, 1.03f, mt) * Fade(width, width + 1.8f * px, std::abs(v - line)));
-      Blend(c, shade, 0.42f * Fade(0.4f, 1.0f, Ellipse(x, v, 0.5f, 0.7960f, 0.030f, 0.0055f)));
-      Blend(c, Color(1.0f, 0.985f, 0.975f), (0.18f + 0.55f * r.lipTint) *
-            Fade(0.35f, 1.0f, Ellipse(u, v, 0.493f, 0.7775f, 0.0150f, 0.0034f)));
+    if (mt < 1.6f) {
+      const float line = 0.7652f - 0.0069f * std::min(1.6f, mt * mt) - 0.0022f * Smooth(0.75f, 1.15f, mt);
+      const float tint = (0.10f + 0.85f * r.lipTint) * std::exp(-mt * mt * 2.1f);
+      Blend(c, lip, tint * (v < line ? 0.62f * Gauss(v, line, 0.0085f) : 0.95f * Gauss(v, line + 0.003f, 0.0145f)));
+      const float width = 0.0015f * (1.0f - 0.65f * std::min(1.0f, mt * mt));
+      const float weight = glm::mix(0.78f, 0.46f, Smooth(0.15f, 0.95f, mt)) * Fade(0.90f, 1.10f, mt);
+      Blend(c, lipLine, weight * Fade(width, width + 2.6f * px, std::abs(v - line)));
+      Blend(c, peach, 0.40f * std::exp(-std::pow(Ellipse(x, v, 0.5700f, 0.7560f, 0.0075f, 0.0060f), 2.0f))); // corner
+      Blend(c, warmShade, 0.34f * std::exp(-std::pow(Ellipse(x, v, 0.5f, 0.7960f, 0.026f, 0.0060f), 2.0f)));
+      Blend(c, warmWhite, (0.20f + 0.60f * r.lipTint) *
+            std::exp(-std::pow(Ellipse(u, v, 0.4950f, 0.7755f, 0.0085f, 0.0020f), 2.0f)));
     }
     return c;
   });
@@ -503,78 +528,106 @@ std::string PaintFace(const CharacterRecipe &r, const Palette &pal) {
 
 std::string PaintEyes(const CharacterRecipe &r, const Palette &pal) {
   const Color primary = pal["eyePrimary"], secondary = pal["eyeSecondary"];
-  const Color limbal = glm::mix(primary * 0.30f, Color(0.06f, 0.04f, 0.09f), 0.35f);
-  const Color white(1.0f);
-  const float cx = 0.50f, cy = 0.52f, rx = 0.29f, ry = 0.33f;
+  const Color rich = Saturate(primary, 1.15f), white(1.0f);
+  const Color limbal = glm::mix(rich * 0.34f, Color(0.10f, 0.06f, 0.14f), 0.25f);
+  // The top of the iris sits under the lid, so no white shows above it.
+  const float cx = 0.50f, cy = 0.505f, rx = 0.305f, ry = 0.350f;
   const auto star = [](float u, float v, float cu, float cv, float size) {
     const float d = std::sqrt(std::abs(u - cu) / size) + std::sqrt(std::abs(v - cv) / size);
-    return Fade(0.88f, 1.06f, d);
+    return Fade(0.86f, 1.08f, d);
   };
   return PaintPng(512, [&](float u, float v) {
-    Color c(0.985f, 0.985f, 0.995f);
-    Blend(c, Color(0.80f, 0.82f, 0.90f), 0.55f * Smooth(0.30f, 0.52f, std::abs(u - 0.5f)));
+    const float side = std::abs(u - 0.5f);
+    Color c(0.982f, 0.978f, 0.985f);
+    Blend(c, Color(0.80f, 0.80f, 0.89f), 0.55f * Smooth(0.24f, 0.52f, side));      // round eyeball
+    Blend(c, Color(0.93f, 0.78f, 0.79f), 0.28f * Smooth(0.38f, 0.50f, side));      // warm corners
     const float q = Ellipse(u, v, cx, cy, rx, ry);
+    Blend(c, glm::mix(Color(0.72f, 0.72f, 0.84f), primary, 0.25f), 0.30f * Fade(0.98f, 1.16f, q));
     if (q < 1.05f) {
       const float t = (v - (cy - ry)) / (2.0f * ry), angle = std::atan2(v - cy, u - cx);
-      Color iris = primary * 0.36f;
-      Blend(iris, primary, Smooth(0.05f, 0.50f, t));
-      Blend(iris, secondary, 0.85f * Smooth(0.48f, 0.98f, t));
-      // Fibers run from the pupil to the rim.
+      const float low = Smooth(-0.10f, 0.95f, std::sin(angle)); // 1 at the bottom
+      Color iris = rich * 0.34f;
+      Blend(iris, rich, Smooth(0.10f, 0.52f, t));
+      Blend(iris, secondary, 0.80f * Smooth(0.50f, 0.95f, t));
+      // Silky fibers from the pupil to the rim.
       const float a = angle / (2 * kPi) + 0.5f;
-      const float fiber = 0.6f * Noise(a, 72, 5) + 0.4f * Noise(a, 160, 9);
-      iris *= 1.0f + 0.30f * (fiber - 0.5f) * Smooth(0.25f, 0.55f, q);
-      // Luminous crescent in the lower half.
-      const float glow = Fade(0.10f, 0.32f, std::abs(q - 0.66f)) * Smooth(0.15f, 0.95f, std::sin(angle));
-      Blend(iris, glm::mix(secondary, white, 0.38f), 0.72f * glow);
-      Blend(iris, limbal, 0.92f * Smooth(0.82f, 0.95f, q));
-      const float pupil = Ellipse(u, v, cx, cy - 0.005f, 0.105f, 0.140f);
-      Blend(iris, primary * 0.30f, 0.60f * Fade(0.9f, 1.5f, pupil));
-      Blend(iris, limbal * 0.55f, Disc(pupil, 0.07f));
-      Blend(c, iris, Fade(0.985f, 1.010f, q));
+      const float fiber = 0.40f * Noise(a, 58, 5) + 0.35f * Noise(a, 132, 9) + 0.25f * Noise(a, 230, 13);
+      const float ring = Smooth(0.30f, 0.52f, q) * Fade(0.80f, 0.97f, q);
+      iris *= 1.0f + 0.34f * (fiber - 0.5f) * ring;
+      Blend(iris, glm::mix(secondary, white, 0.20f),
+            0.34f * Smooth(0.58f, 0.86f, fiber) * ring * glm::mix(0.35f, 1.0f, low));
+      // Light gathering in the lower half, like through a gem.
+      Blend(iris, glm::mix(secondary, white, 0.42f), 0.66f * low * low * Gauss(q, 0.68f, 0.17f));
+      Blend(iris, limbal, 0.86f * Smooth(0.80f, 0.98f, q));
+      Blend(iris, glm::mix(rich, secondary, 0.65f), 0.34f * Gauss(q, 0.835f, 0.045f) * glm::mix(0.30f, 1.0f, low));
+      const float pupil = Ellipse(u, v, cx, cy - 0.002f, 0.098f, 0.132f);
+      Blend(iris, rich * 0.34f, 0.62f * Fade(0.85f, 1.45f, pupil));
+      Blend(iris, glm::mix(rich, secondary, 0.55f), 0.36f * Gauss(pupil, 1.42f, 0.20f) * glm::mix(0.35f, 1.0f, low));
+      Blend(iris, limbal * 0.42f, Disc(pupil, 0.10f));
+      Blend(c, iris, Fade(0.975f, 1.015f, q));
     }
-    // Cast shadow of the upper lid, over the white and the iris.
-    const float lid = v - 0.05f * (u - 0.5f) * (u - 0.5f) * 4.0f;
-    c *= glm::mix(Color(1.0f), Color(0.66f, 0.68f, 0.80f), 0.80f * Fade(0.20f, 0.33f, lid));
+    // Cast shadow of the upper lid over the white and the iris: a soft grade
+    // with a slightly denser core right below the lashes.
+    const float lid = v - 0.20f * (u - 0.5f) * (u - 0.5f);
+    c *= glm::mix(Color(1.0f), Color(0.66f, 0.63f, 0.78f), 0.88f * Fade(0.13f, 0.40f, lid));
+    c *= glm::mix(Color(1.0f), Color(0.74f, 0.69f, 0.76f), 0.70f * Fade(0.12f, 0.27f, lid));
 
+    // Catchlights sit on the cornea, above the shadow.
+    const float crescent = Disc(Ellipse(u, v, 0.590f, 0.640f, 0.108f, 0.118f), 0.24f) *
+                           (1.0f - Disc(Ellipse(u, v, 0.560f, 0.605f, 0.108f, 0.118f), 0.24f));
+    const Color glow = glm::mix(secondary, white, 0.68f);
     if (r.eyeStyle == "classic") {
-      Blend(c, white, Disc(Ellipse(u, v, 0.395f, 0.370f, 0.078f, 0.092f), 0.05f));
-      Blend(c, white, 0.92f * Disc(Ellipse(u, v, 0.612f, 0.672f, 0.034f, 0.038f), 0.09f));
+      Blend(c, glow, 0.55f * crescent);
+      Blend(c, white, 0.98f * Disc(Ellipse(u, v, 0.405f, 0.372f, 0.058f, 0.072f), 0.06f));
+      Blend(c, white, 0.88f * Disc(Ellipse(u, v, 0.606f, 0.634f, 0.021f, 0.025f), 0.14f));
     } else if (r.eyeStyle == "soft") {
-      Blend(c, white, 0.88f * Disc(Ellipse(u, v, 0.410f, 0.385f, 0.100f, 0.095f), 0.45f));
-      Blend(c, glm::mix(white, secondary, 0.25f), 0.70f * Disc(Ellipse(u, v, 0.590f, 0.680f, 0.080f, 0.056f), 0.55f));
+      Blend(c, glow, 0.60f * crescent);
+      Blend(c, white, 0.30f * Fade(0.6f, 1.6f, Ellipse(u, v, 0.412f, 0.380f, 0.070f, 0.074f)));
+      Blend(c, white, 0.96f * Disc(Ellipse(u, v, 0.412f, 0.380f, 0.060f, 0.066f), 0.22f));
+      Blend(c, white, 0.62f * Disc(Ellipse(u, v, 0.604f, 0.640f, 0.026f, 0.026f), 0.36f));
     } else {
-      Blend(c, white, Disc(Ellipse(u, v, 0.392f, 0.372f, 0.086f, 0.102f), 0.05f));
-      const float crescent = Disc(Ellipse(u, v, 0.585f, 0.655f, 0.092f, 0.098f), 0.06f) *
-                             (1.0f - Disc(Ellipse(u, v, 0.560f, 0.628f, 0.092f, 0.098f), 0.06f));
-      Blend(c, white, 0.95f * crescent);
-      Blend(c, white, star(u, v, 0.622f, 0.415f, 0.062f));
-      Blend(c, white, 0.95f * star(u, v, 0.395f, 0.640f, 0.044f));
-      Blend(c, white, 0.90f * star(u, v, 0.500f, 0.742f, 0.030f));
+      Blend(c, glow, 0.62f * crescent);
+      Blend(c, white, 0.98f * Disc(Ellipse(u, v, 0.402f, 0.372f, 0.056f, 0.070f), 0.06f));
+      Blend(c, white, 0.80f * Disc(Ellipse(u, v, 0.452f, 0.462f, 0.013f, 0.016f), 0.16f));
+      Blend(c, white, 0.96f * star(u, v, 0.622f, 0.420f, 0.050f));
+      Blend(c, white, 0.90f * star(u, v, 0.398f, 0.640f, 0.034f));
+      Blend(c, white, 0.85f * star(u, v, 0.512f, 0.738f, 0.026f));
     }
     return c;
   });
 }
 
 std::string PaintHair(const Palette &pal) {
-  const Color root = pal["hairRoot"], tip = pal["hairTip"];
-  const Color shine = glm::mix(glm::mix(root, tip, 0.6f), Color(1.0f, 0.985f, 0.97f), 0.62f);
+  const Color root = pal["hairRoot"], tip = pal["hairTip"], warmWhite(1.0f, 0.975f, 0.945f);
+  const Color mid = glm::mix(root, tip, 0.55f) * 1.08f + Color(0.012f);
+  const Color ends = tip * Color(1.13f, 1.07f, 1.02f) + Color(0.022f, 0.014f, 0.006f);
+  const Color light = glm::mix(tip, warmWhite, 0.30f);
+  const Color groove = glm::mix(root, tip, 0.25f) * Color(0.70f, 0.66f, 0.74f);
   return PaintPng(512, [&](float u, float v) { // seamless in u: back hair repeats it
-    const float w = u + 0.004f * std::sin(2 * kPi * (1.3f * v + u));
-    const float wide = Noise(w, 26, 21), fine = Noise(w, 90, 22);
-    const float wave = 0.5f + 0.5f * std::sin(2 * kPi * (11.0f * w) + 3.0f * wide);
-    const float strand = 0.45f * wide + 0.35f * fine + 0.20f * wave;
-    Color c = glm::mix(root, tip, Smooth(0.04f, 0.96f, v + 0.14f * (wide - 0.5f)));
-    c *= 0.82f + 0.36f * strand;
-    c *= 1.0f - 0.24f * Fade(0.10f, 0.24f, fine);          // gaps between strands
-    c += Color(0.05f) * Smooth(0.78f, 0.95f, fine);        // fine light strands
-    c *= 1.0f - 0.16f * Fade(0.0f, 0.14f, v);              // roots
-    c *= 1.0f - 0.20f * Smooth(0.80f, 1.0f, v);            // tips
-    // Angel ring: a curved band broken up by the strands.
-    const float centre = 0.340f + 0.022f * std::cos(4 * kPi * u) + 0.026f * (wide - 0.5f);
-    const float half = 0.030f + 0.034f * fine;
-    const float d = (v - centre) / half;
-    Blend(c, shine, (0.45f + 0.45f * strand) * Fade(0.55f, 1.0f, std::abs(d)));
-    Blend(c, shine, 0.22f * Gauss(v, centre, 0.075f));
+    const float w = u + 0.0045f * std::sin(2 * kPi * (1.1f * v + u)) + 0.002f * std::sin(2 * kPi * (2.3f * v + 3.0f * u));
+    // Strands at four scales; the finer ones also come and go along their length.
+    const float lock = Noise(w, 11, 21), broad = Noise2(w, 0.5f * v, 27, 3, 22);
+    const float fine = Noise2(w, 0.5f * v, 74, 5, 23), silk = Noise2(w, 0.5f * v, 150, 7, 24);
+    const float strand = 0.30f * lock + 0.30f * broad + 0.25f * fine + 0.15f * silk;
+
+    const float t = v + 0.10f * (lock - 0.5f) * Smooth(0.0f, 0.3f, v);
+    Color c = root;
+    Blend(c, mid, Smooth(0.05f, 0.50f, t));
+    Blend(c, tip, Smooth(0.42f, 0.82f, t));
+    Blend(c, ends, Smooth(0.76f, 1.0f, t));
+    c *= 0.86f + 0.28f * strand;
+    Blend(c, groove, 0.30f * Smooth(0.60f, 0.95f, 1.0f - broad));
+    Blend(c, groove, 0.24f * Smooth(0.58f, 0.95f, 1.0f - fine));
+    Blend(c, light, 0.15f * Smooth(0.55f, 0.95f, fine) + 0.10f * Smooth(0.60f, 0.95f, silk));
+    c *= 1.0f - 0.20f * Fade(0.0f, 0.10f, v); // scalp
+
+    // Angel ring: a wide tinted halo, then a thin shimmer carried by the strands.
+    const float centre = 0.308f + 0.016f * std::cos(4 * kPi * u) + 0.010f * std::sin(6 * kPi * u + 1.0f) +
+                         0.014f * (lock - 0.5f);
+    Blend(c, glm::mix(tip, warmWhite, 0.50f), (0.20f + 0.10f * broad) * Gauss(v, centre, 0.066f));
+    const float threads = Smooth(0.36f, 0.70f, 0.40f * broad + 0.35f * fine + 0.25f * silk);
+    const float shimmer = Gauss(v, centre + 0.030f * (fine - 0.5f), 0.016f + 0.022f * broad);
+    Blend(c, glm::mix(tip, warmWhite, 0.72f), 0.44f * threads * shimmer);
     return c;
   });
 }
@@ -613,34 +666,74 @@ Color Tone(const Color &c, float amount) {
   return Luma(c) < 0.16f ? glm::mix(c, Color(0.62f, 0.64f, 0.72f), amount * 0.55f) : c * (1.0f - amount);
 }
 
+// Woven cloth: crossing threads of uneven thickness, a fine tooth and a slow
+// mottling that keeps large areas from looking like flat plastic.
 float Weave(float u, float v) {
   const int x = (int)(u * 512.0f), y = (int)(v * 512.0f);
-  return 1.0f + 0.030f * (((x / 2 + y / 2) & 1) ? 0.5f : -0.5f) + 0.045f * (Hash(x, y) - 0.5f);
+  return 1.0f + 0.026f * (((x / 2 + y / 2) & 1) ? 0.5f : -0.5f) + 0.034f * (Hash(x, y) - 0.5f) +
+         0.028f * (Noise2(u, v, 170, 30, 51) - 0.5f) + 0.024f * (Noise2(u, v, 30, 170, 52) - 0.5f) +
+         0.026f * (Noise2(u, v, 19, 19, 53) - 0.5f);
 }
 
-// `cu` x `cv` pattern repeats over the texture.
-Color Fabric(const std::string &pattern, const Color &main, const Color &second, float u, float v,
-             float cu, float cv) {
-  const auto cell = [](float x) { return x - std::floor(x); };
-  const auto line = [&](float x, float centre, float half, float cells) {
-    const float soft = cells / 512.0f;
-    return Fade(half - soft, half + soft, std::abs(cell(x) - centre));
+// `light` below 1 darkens with a cool, saturated shadow instead of plain grey.
+Color Shaded(const Color &c, float light) {
+  return light >= 1.0f ? c * light : c * (Color(1.0f) - (1.0f - light) * Color(1.02f, 1.07f, 0.88f));
+}
+
+// Soft folds hanging down: valleys darken, ridges catch a little light. `s`
+// runs once around the garment, seamless.
+float Drape(float s, float v, int folds, int seed) {
+  const float n = Noise2(s + 0.012f * std::sin(2 * kPi * (1.3f * v + s)), 0.5f * v, folds, 3, seed);
+  return 0.05f * Smooth(0.55f, 0.95f, n) - 0.17f * Smooth(0.50f, 0.98f, 1.0f - n);
+}
+// Bunched cloth at elbows, knees and the waist: short sideways creases.
+float Creases(float s, float v, int seed) {
+  const float n = Noise2(s, v + 0.018f * std::sin(2 * kPi * s) + 0.010f * std::sin(4 * kPi * s + 1.7f), 4, 23, seed);
+  return 0.04f * Smooth(0.55f, 0.95f, n) - 0.17f * Smooth(0.48f, 0.95f, 1.0f - n);
+}
+
+// A dashed seam: `d` is the distance to it, `along` counts stitches.
+float Stitch(float d, float along) {
+  const float dash = std::abs(along - std::floor(along) - 0.5f);
+  return Fade(0.0010f, 0.0034f, std::abs(d)) * Fade(0.24f, 0.42f, dash);
+}
+
+// Mixes dyes: complementary colors keep their chroma instead of turning to mud.
+Color DyeMix(const Color &a, const Color &b, float t) {
+  const Color c = glm::mix(a, b, t);
+  const float want = glm::mix(glm::length(a - Color(Luma(a))), glm::length(b - Color(Luma(b))), t);
+  const float have = glm::length(c - Color(Luma(c)));
+  return Saturate(c, std::clamp(want / (have + 0.02f), 1.0f, 1.55f));
+}
+
+// `s` runs once around the garment island, which is `width` of the texture
+// wide; the pattern repeats `cu` times over it and `cv` times over v.
+Color Fabric(const std::string &pattern, const Color &main, const Color &second, float s, float v,
+             float width, float cu, float cv) {
+  const auto line = [](float x, float centre, float half, float soft) {
+    return Fade(half - soft, half + soft, std::abs(x - std::floor(x) - centre));
   };
+  const float su = 1.1f * cu / (512.0f * width), sv = 1.1f * cv / 512.0f;
   Color c = main;
   if (pattern == "plaid") {
-    const float x = u * cu, y = v * cv;
-    const Color band = Tone(main, 0.30f);
-    Blend(c, band, 0.62f * line(x, 0.5f, 0.21f, cu));
-    Blend(c, band, 0.62f * line(y, 0.5f, 0.21f, cv));
-    Blend(c, second, 0.72f * std::max(line(x, 0.5f, 0.035f, cu), line(y, 0.5f, 0.035f, cv)));
-    const float thin = std::max(std::max(line(x, 0.13f, 0.020f, cu), line(x, 0.87f, 0.020f, cu)),
-                                std::max(line(y, 0.13f, 0.020f, cv), line(y, 0.87f, 0.020f, cv)));
-    Blend(c, second, 0.38f * thin);
+    const Color deep = Saturate(Tone(main, 0.42f), 1.12f), accent = glm::mix(second, main, 0.20f);
+    // Warp and weft are laid one after the other, so crossings get denser; the
+    // twill lets the other thread through along diagonals.
+    const int twill = ((int)(s * width * 512.0f) + (int)(v * 512.0f)) & 3;
+    for (const bool weft : {false, true}) {
+      const float t = weft ? v * cv : s * cu, soft = weft ? sv : su;
+      const float over = ((twill < 2) == weft) ? 1.0f : 0.74f, w = weft ? 0.7f : 1.5f;
+      Blend(c, deep, 0.50f * over * line(t, 0.5f, 0.23f, 0.035f + soft));
+      Blend(c, accent, 0.46f * over * line(t, 0.5f, 0.026f * w, soft));
+      Blend(c, accent, 0.20f * over * std::max(line(t, 0.36f, 0.012f * w, soft), line(t, 0.64f, 0.012f * w, soft)));
+      Blend(c, deep, 0.36f * over * std::max(line(t, 0.08f, 0.022f, soft), line(t, 0.92f, 0.022f, soft)));
+    }
   } else if (pattern == "stripe") {
-    Blend(c, second, 0.85f * line(u * cu, 0.5f, 0.10f, cu));
-    Blend(c, Tone(main, 0.28f), 0.60f * line(u * cu, 0.24f, 0.035f, cu));
-  } else if (pattern == "gradient") {
-    Blend(c, second, 0.62f * Smooth(0.25f, 1.0f, v));
+    Blend(c, second, 0.78f * line(s * cu, 0.5f, 0.10f, su));
+    Blend(c, Tone(main, 0.28f), 0.50f * line(s * cu, 0.24f, 0.035f, su));
+  } else if (pattern == "gradient") { // brushed dye, uneven like watercolor
+    const float t = v + 0.06f * (Noise2(s, v, 4, 4, 61) - 0.5f) + 0.025f * (Noise2(s, v, 11, 9, 62) - 0.5f);
+    c = DyeMix(main, second, 0.66f * Smooth(0.16f, 1.06f, t));
   }
   return c;
 }
@@ -656,42 +749,51 @@ std::string PaintGarment(const std::string &pattern, const Color &main, const Co
     if (skirt) { // waistband 0.01..0.08, sixteen pleats below, hem at 0.98
       if (v < 0.09f) {
         c = Tone(main, 0.10f);
-        ao -= 0.18f * Smooth(0.055f, 0.085f, v);
+        ao -= 0.20f * Smooth(0.050f, 0.088f, v) + 0.08f * Fade(0.008f, 0.030f, v);
+        ao -= 0.11f * (Stitch(v - 0.022f, u * 84.0f) + Stitch(v - 0.066f, u * 84.0f));
       } else {
-        c = Fabric(pattern, main, second, u, v, 16.0f, 7.0f);
-        ao -= 0.22f * Fade(0.10f, 0.24f, v);
-        const float pleat = u * 16.0f - std::floor(u * 16.0f);
-        ao -= 0.20f * Smooth(0.62f, 0.95f, pleat) * Smooth(0.10f, 0.35f, v);
-        ao -= 0.16f * Fade(0.0020f, 0.0045f, std::abs(v - 0.950f)); // hem stitching
-        ao -= 0.10f * Smooth(0.955f, 0.985f, v);
+        c = Fabric(pattern, main, second, u, v, 1.0f, 16.0f, 5.0f);
+        ao -= 0.24f * Fade(0.09f, 0.26f, v);
+        const float p = u * 16.0f, pleat = p - std::floor(p), open = Smooth(0.10f, 0.40f, v);
+        ao -= (0.27f + 0.08f * (Hash((int)p, 71) - 0.5f)) * Smooth(0.52f, 0.98f, pleat) * glm::mix(0.35f, 1.0f, open);
+        ao += 0.06f * Gauss(pleat, 0.20f, 0.14f) * open;
+        ao += 0.35f * Drape(u, v, 16, 72) * open;
+        ao -= 0.11f * Stitch(v - 0.950f, u * 96.0f);
+        ao -= 0.13f * Smooth(0.935f, 0.985f, v);
       }
     } else if (v > 0.910f) {
-      c = pattern == "gradient" ? Fabric(pattern, main, second, u, 0.90f, 1, 1) : main;
+      c = pattern == "gradient" ? Fabric(pattern, main, second, u, 0.90f, 1, 1, 1) : main;
       c = Tone(c, 0.07f);
-      ao -= 0.14f * Smooth(0.970f, 0.992f, v);
-      ao -= 0.10f * Fade(0.0010f, 0.0030f, std::abs(v - 0.930f));
+      ao -= 0.15f * Smooth(0.962f, 0.992f, v);
+      ao -= 0.10f * Stitch(v - 0.930f, u * 90.0f);
     } else {
-      c = Fabric(pattern, main, second, u, v, 18.0f, 8.0f);
-      const float ripple = 0.5f + 0.5f * std::sin(2 * kPi * (v * 21.0f + 1.4f * std::sin(u * 26.0f)));
       if (u < 0.615f) {
-        const float x = std::abs(u - 0.30f) / 0.30f; // 0 front, 0.5 side, 1 back
-        ao -= 0.14f * Gauss(x, 0.5f, 0.10f);
-        ao -= 0.10f * Fade(0.02f, 0.10f, v);
-        ao -= 0.13f * ripple * Gauss(v, 0.60f, 0.09f) * Smooth(0.10f, 0.45f, x);
-        ao -= 0.05f * Fade(0.0015f, 0.0040f, std::abs(x - 0.5f)); // side seam
+        const float s = u / 0.60f, x = std::abs(u - 0.30f) / 0.30f; // x: 0 front, 0.5 side, 1 back
+        c = Fabric(pattern, main, second, s, v, 0.60f, 11.0f, 8.0f);
+        ao -= 0.13f * Gauss(x, 0.5f, 0.13f);
+        ao -= 0.13f * Fade(0.01f, 0.11f, v);
+        ao += Drape(s, v, 13, 73) * glm::mix(0.25f, 1.0f, Smooth(0.40f, 0.80f, v));
+        ao += 0.75f * Creases(s, v, 74) * Gauss(v, 0.57f, 0.10f) * Smooth(0.10f, 0.45f, x);
+        ao -= 0.05f * Fade(0.0015f, 0.0045f, std::abs(x - 0.5f)); // side seam
       } else if (u < 0.815f) {
-        const float a = 2 * kPi * (u - 0.63f) / 0.17f;
-        ao -= 0.17f * Smooth(0.1f, 1.0f, -std::sin(a));
-        ao -= 0.13f * ripple * (Gauss(v, 0.46f, 0.08f) + 0.7f * Gauss(v, 0.82f, 0.06f));
+        const float s = (u - 0.63f) / 0.17f;
+        c = Fabric(pattern, main, second, s, v, 0.17f, 3.0f, 8.0f);
+        ao -= 0.16f * Smooth(0.0f, 1.0f, -std::sin(2 * kPi * s));
+        ao += 0.45f * Drape(s, v, 5, 75);
+        ao += Creases(s, v, 76) * (Gauss(v, 0.46f, 0.10f) + 0.8f * Gauss(v, 0.80f, 0.07f));
       } else {
-        const float a = 2 * kPi * (u - 0.83f) / 0.17f;
-        ao -= 0.17f * Smooth(0.1f, 1.0f, -std::sin(a));
-        ao -= 0.13f * ripple * (Gauss(v, 0.52f, 0.06f) + 0.8f * Gauss(v, 0.84f, 0.05f) + 0.6f * Fade(0.02f, 0.12f, v));
+        const float s = (u - 0.83f) / 0.17f;
+        c = Fabric(pattern, main, second, s, v, 0.17f, 3.0f, 8.0f);
+        ao -= 0.16f * Smooth(0.0f, 1.0f, -std::sin(2 * kPi * s));
+        ao += 0.60f * Drape(s, v, 5, 77);
+        ao += Creases(s, v, 78) * (Gauss(v, 0.52f, 0.08f) + 0.8f * Gauss(v, 0.83f, 0.06f) + 0.6f * Fade(0.02f, 0.13f, v));
       }
-      ao -= 0.13f * Smooth(0.855f, 0.900f, v);
-      ao -= 0.12f * Fade(0.0012f, 0.0032f, std::abs(v - 0.868f)); // hem stitching
+      if (pattern == "gradient") // a thin tone-on-tone trim above the hem
+        Blend(c, glm::mix(second, main, 0.30f), 0.42f * Fade(0.0022f, 0.0052f, std::abs(v - 0.842f)));
+      ao -= 0.15f * Smooth(0.835f, 0.900f, v);
+      ao -= 0.12f * Stitch(v - 0.868f, u * 90.0f);
     }
-    return c * ao * Weave(u, v);
+    return Shaded(c, ao) * Weave(u, v);
   });
 }
 
@@ -705,30 +807,35 @@ std::string PaintTopAccent(const Palette &pal) {
     float ao = 1.0f;
     if (v < 0.50f && u < 0.50f) { // shirt front, centre at 0.25
       c = second;
-      ao -= 0.12f * Smooth(0.10f, 0.24f, std::abs(u - 0.25f));
-      ao -= 0.16f * Fade(0.0010f, 0.0035f, std::abs(u - 0.272f));
-      ao -= 0.10f * Fade(0.02f, 0.12f, v);
-    } else if (v < 0.25f) {
+      ao -= 0.14f * Smooth(0.08f, 0.24f, std::abs(u - 0.25f));
+      ao -= 0.11f * Fade(0.0010f, 0.0038f, std::abs(u - 0.272f)); // placket
+      ao -= 0.09f * Stitch(u - 0.232f, v * 90.0f);
+      ao -= 0.12f * Fade(0.01f, 0.13f, v);
+      ao += 0.60f * Drape(2.0f * u, 2.0f * v, 9, 81);
+    } else if (v < 0.25f) { // collar
       c = second;
-      ao -= 0.12f * Smooth(0.17f, 0.24f, v);
-      ao -= 0.10f * Fade(0.0010f, 0.0032f, std::abs(v - 0.205f));
-    } else if (v < 0.50f) {
+      ao -= 0.13f * Smooth(0.16f, 0.245f, v) + 0.06f * Fade(0.0f, 0.05f, v);
+      ao -= 0.11f * Stitch(v - 0.205f, u * 90.0f);
+    } else if (v < 0.50f) { // tie: matte satin
       c = tie;
       const float t = (v - 0.26f) / 0.23f;
-      ao -= 0.18f * Fade(0.0f, 0.35f, t);
-      c = glm::mix(c, glm::mix(c, Color(1.0f), 0.30f), 0.6f * Gauss(t, 0.62f, 0.16f));
-    } else if (v < 0.75f) {
+      ao -= 0.18f * Fade(0.0f, 0.38f, t) + 0.09f * Smooth(0.86f, 1.0f, t);
+      Blend(c, glm::mix(tie, Color(1.0f, 0.97f, 0.94f), 0.35f), 0.32f * Gauss(t, 0.60f, 0.20f));
+      ao += 0.45f * Drape(2.0f * u, 2.0f * v, 9, 82);
+    } else if (v < 0.75f) { // trim
       c = Tone(second, 0.05f);
       const float t = (v - 0.51f) / 0.23f;
-      ao -= 0.13f * Smooth(0.30f, 0.50f, std::abs(t - 0.5f));
+      ao -= 0.15f * Smooth(0.26f, 0.50f, std::abs(t - 0.5f));
+      ao -= 0.09f * (Stitch(v - 0.545f, u * 90.0f) + Stitch(v - 0.705f, u * 90.0f));
     } else if (u < 0.50f) {
       c = lining;
-      ao -= 0.18f * Fade(0.77f, 0.90f, v);
-    } else {
+      ao -= 0.18f * Fade(0.77f, 0.92f, v);
+      ao += 0.50f * Drape(2.0f * u, 2.0f * v, 9, 83);
+    } else { // cord
       c = glm::mix(second, Color(0.93f, 0.90f, 0.84f), 0.35f);
-      ao -= 0.10f * (0.5f + 0.5f * std::sin(2 * kPi * (u + v) * 40.0f));
+      ao -= 0.12f * (0.5f + 0.5f * std::sin(2 * kPi * (u + v) * 40.0f));
     }
-    return c * ao * Weave(u, v);
+    return Shaded(c, ao) * Weave(u, v);
   });
 }
 
@@ -740,19 +847,24 @@ std::string PaintShoes(const Palette &pal) {
     Color c = main;
     float ao = 1.0f;
     if (u < 0.71f) {
-      const float a = std::cos(2 * kPi * u / 0.70f); // 1 instep, -1 sole side
-      ao -= 0.24f * Smooth(0.2f, 1.0f, -a);
-      ao -= 0.22f * Fade(0.0f, 0.10f, v);
-      ao -= 0.14f * Fade(0.0018f, 0.0042f, std::abs(v - 0.80f)) * Smooth(-0.4f, 0.0f, a);
-      Blend(c, Color(1.0f), 0.24f * Smooth(0.45f, 1.0f, a) * Gauss(v, 0.90f, 0.045f)); // toe
+      const float s = u / 0.70f, a = std::cos(2 * kPi * s); // 1 instep, -1 sole side
+      ao -= 0.25f * Smooth(0.1f, 1.0f, -a);
+      ao -= 0.22f * Fade(0.0f, 0.11f, v);
+      ao -= 0.12f * Stitch(v - 0.030f, u * 80.0f);
+      ao -= 0.12f * Fade(0.0014f, 0.0044f, std::abs(v - 0.80f)) * Smooth(-0.4f, 0.0f, a); // toe cap
+      ao -= 0.10f * Stitch(v - 0.815f, u * 80.0f) * Smooth(-0.4f, 0.0f, a);
+      ao += 0.60f * Creases(s, v, 91) * (Gauss(v, 0.70f, 0.07f) + 0.5f * Gauss(v, 0.40f, 0.12f)); // worn-in folds
+      Blend(c, Color(1.0f, 0.975f, 0.95f), 0.17f * Smooth(0.35f, 1.0f, a) * Gauss(v, 0.90f, 0.055f)); // toe
+      Blend(c, Color(1.0f, 0.975f, 0.95f), 0.06f * Smooth(0.35f, 1.0f, a) * Gauss(v, 0.52f, 0.120f));
     } else if (v < 0.50f) {
       c = sole;
       ao -= 0.12f * Fade(0.0020f, 0.0050f, std::abs(v - 0.16f));
+      ao -= 0.10f * Smooth(0.30f, 0.48f, v);
     } else {
       c = Tone(main, 0.18f);
     }
-    ao += 0.035f * (Hash((int)(u * 256), (int)(v * 256)) - 0.5f);
-    return c * ao;
+    ao += 0.040f * (Noise2(u, v, 128, 128, 92) - 0.5f) + 0.045f * (Noise2(u, v, 17, 17, 93) - 0.5f); // leather
+    return Shaded(c, ao);
   });
 }
 
@@ -766,18 +878,19 @@ std::string PaintAccessory(const std::string &part, const Palette &pal) {
     float ao = 1.0f;
     if (ears) {
       const float x = std::abs(u - 0.77f);
-      Blend(c, inner, Fade(0.13f, 0.19f, x) * Fade(0.78f, 0.95f, v));
+      Blend(c, inner, Fade(0.12f, 0.20f, x) * Fade(0.76f, 0.96f, v));
       ao -= 0.16f * Fade(0.0f, 0.25f, v);
-      ao += 0.16f * (Noise(u, 90, 31) - 0.5f);
-      return c * ao;
+      ao += 0.13f * (Noise2(u, v, 90, 9, 31) - 0.5f) + 0.07f * (Noise2(u, v, 180, 16, 32) - 0.5f);
+      return Shaded(c, ao);
     }
-    Blend(c, Color(1.0f), (hard ? 0.30f : 0.14f) * Gauss(std::fmod(u + 0.25f, 1.0f), 0.5f, 0.10f));
-    ao -= 0.16f * Smooth(0.35f, 0.50f, std::abs(v - 0.5f));
+    Blend(c, Color(1.0f, 0.985f, 0.97f), (hard ? 0.28f : 0.09f) * Gauss(std::fmod(u + 0.25f, 1.0f), 0.5f, 0.12f));
+    ao -= (hard ? 0.16f : 0.20f) * Smooth(0.30f, 0.50f, std::abs(v - 0.5f));
     if (!hard) {
-      ao -= 0.10f * (0.5f + 0.5f * std::sin(2 * kPi * (6.0f * u + 0.3f * std::sin(9.0f * v))));
-      ao *= Weave(u, v);
+      ao += Drape(u, v, 9, 33);
+      ao -= 0.09f * (Stitch(v - 0.045f, u * 90.0f) + Stitch(v - 0.955f, u * 90.0f));
+      return Shaded(c, ao) * Weave(u, v);
     }
-    return c * ao;
+    return Shaded(c, ao);
   });
 }
 
@@ -915,6 +1028,7 @@ struct Surface { // one output material
   const char *material;
   const char *texture; // file suffix
   bool doubleSided;
+  double roughness;
   std::vector<gltf::Vertex> vertices;
   std::vector<uint32_t> indices;
   std::vector<Expression> expressions; // aligned with the template's list
@@ -922,18 +1036,18 @@ struct Surface { // one output material
 
 std::vector<Surface> MakeSurfaces() {
   std::vector<Surface> out;
-  const auto add = [&](const char *material, const char *texture, bool doubleSided) {
-    out.push_back({material, texture, doubleSided, {}, {}, {}});
+  const auto add = [&](const char *material, const char *texture, bool doubleSided, double roughness) {
+    out.push_back({material, texture, doubleSided, roughness, {}, {}, {}});
   };
-  add("Face", "face", false);
-  add("Eyes", "eyes", false);
-  add("Skin", "skin", false);
-  add("Hair", "hair", true);
-  add("Top", "top", true);
-  add("TopAccent", "top_accent", true);
-  add("Bottom", "bottom", true);
-  add("Shoes", "shoes", false);
-  add("Accessory", "accessory", true);
+  add("Face", "face", false, 0.92);
+  add("Eyes", "eyes", false, 0.45);
+  add("Skin", "skin", false, 0.92);
+  add("Hair", "hair", true, 0.88);
+  add("Top", "top", true, 0.95);
+  add("TopAccent", "top_accent", true, 0.92);
+  add("Bottom", "bottom", true, 0.95);
+  add("Shoes", "shoes", false, 0.45);
+  add("Accessory", "accessory", true, 0.45);
   return out;
 }
 
@@ -1131,7 +1245,7 @@ std::string BuildGltf(const std::string &stem, const std::string &name,
     materials.push_back({{"name", s.material},
                          {"doubleSided", s.doubleSided},
                          {"pbrMetallicRoughness",
-                          {{"baseColorTexture", {{"index", m}}}, {"metallicFactor", 0.0}, {"roughnessFactor", 0.85}}}});
+                          {{"baseColorTexture", {{"index", m}}}, {"metallicFactor", 0.0}, {"roughnessFactor", s.roughness}}}});
   }
 
   // Node 0 is the mesh, node i + 1 is bone i.
