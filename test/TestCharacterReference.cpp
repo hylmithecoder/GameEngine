@@ -92,8 +92,8 @@ int main(int argc, char **argv) {
   // A model fills all views; compared with itself it is the same picture.
   ReferenceInput self;
   self.model = girl;
-  CHECK(SetCharacterReference(dir, self, ref, error) && ref.views.size() == 4);
-  CHECK(CompareCharacterReference(girl, dir, {}, pics, error) && pics.size() == 4);
+  CHECK(SetCharacterReference(dir, self, ref, error) && ref.views.size() == 5);
+  CHECK(CompareCharacterReference(girl, dir, {}, pics, error) && pics.size() == 5);
   for (const auto &p : pics)
     CHECK(p.width == 2 * p.height - 2 && HalfDifference(p) >= 0 && HalfDifference(p) < 0.5);
   // Turned around, the front no longer matches.

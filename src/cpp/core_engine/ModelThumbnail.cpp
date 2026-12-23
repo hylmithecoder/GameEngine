@@ -282,14 +282,17 @@ bool LoadGltfThumb(const std::string &path, PreviewMesh &out, std::string &error
     part.first = (uint32_t)out.positions.size();
     part.color = p.baseColor;
     part.texture = p.texturePath;
+    part.alphaCutoff = p.alphaCutoff;
     for (uint32_t i = p.indexOffset; i < p.indexOffset + p.indexCount; ++i) {
       const gltf::Vertex &v = model.vertices[model.indices[i]];
       out.positions.push_back(v.pos);
       out.uvs.push_back(v.uv);
     }
     part.count = (uint32_t)out.positions.size() - part.first;
-    if (part.count)
+    if (part.count) {
       out.parts.push_back(std::move(part));
+      out.partNames.push_back(p.name);
+    }
   }
   return !out.positions.empty();
 }

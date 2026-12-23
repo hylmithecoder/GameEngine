@@ -56,6 +56,7 @@ set(MAIN_PROJECT_SOURCE
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/AnimationRuntime.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/SpringBone.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/CharacterGenerator.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/CharacterSculpt.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/AnimationController.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/AudioEngine.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/VoiceCodec.cpp

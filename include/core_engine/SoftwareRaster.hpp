@@ -29,6 +29,7 @@ struct Part {
   uint32_t first = 0, count = 0;
   glm::vec4 color{0.8f, 0.8f, 0.8f, 1.0f};
   std::string texture; // resolved path, "" = untextured
+  float alphaCutoff = 0.4f; // less alpha is a hole: cut-out hair, lashes, shells
 };
 
 // Orthographic camera looking at the model from `toCamera`.

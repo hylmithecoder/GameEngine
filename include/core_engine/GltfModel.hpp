@@ -47,6 +47,9 @@ struct Part {
   std::string name;          // material name ("" if none)
   glm::vec4 baseColor{1.0f}; // base color factor (linear)
   std::string texturePath;   // absolute path of the base color image, "" = none
+  // Texels with less alpha are holes; 0 = opaque. MASK uses the file's value;
+  // BLEND is drawn as a cut-out too, which needs no sorting.
+  float alphaCutoff = 0.0f;
   uint32_t indexOffset = 0;
   uint32_t indexCount = 0;
 };

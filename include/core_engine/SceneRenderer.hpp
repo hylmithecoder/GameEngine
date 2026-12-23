@@ -198,6 +198,7 @@ private:
   VkPipeline worldTextPipeline = VK_NULL_HANDLE;
   // NPR ink outline: inverted hull, same layout/descriptors as meshPipeline.
   VkPipeline outlinePipeline = VK_NULL_HANDLE;
+  VkPipeline cutoutPipeline = VK_NULL_HANDLE; // meshPipeline with alpha test
   // meshPipeline as lines; null unless AllowWireframe(true).
   VkPipeline wirePipeline = VK_NULL_HANDLE;
   int worldTextFontTexture = 0;
@@ -271,6 +272,7 @@ public:
     VkDescriptorSet textureDescriptor =
         VK_NULL_HANDLE; // owned by TextureManager
     bool hasTexture = false;
+    float alphaCutoff = 0.0f; // > 0: texels with less alpha are not drawn
   };
 
   struct Mesh3D {

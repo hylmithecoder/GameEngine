@@ -516,6 +516,20 @@ void CharacterCreatorPanel::RenderBodyTab() {
       recipe_.bodyMorphs[spec.id] = spec.defaultVal;
     changed = true;
   }
+  if (!recipe_.sculpt.empty()) {
+    // Made through the MCP sculpt_character tool; kept when editing here.
+    Separator();
+    Text("Sculpt strokes: %zu", recipe_.sculpt.size());
+    if (Button("Undo Last Stroke")) {
+      recipe_.sculpt.pop_back();
+      changed = true;
+    }
+    SameLine();
+    if (Button("Clear Sculpt")) {
+      recipe_.sculpt.clear();
+      changed = true;
+    }
+  }
   if (changed)
     Touch();
 }

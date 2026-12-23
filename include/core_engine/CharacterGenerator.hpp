@@ -11,6 +11,7 @@
 //
 // Renderer-independent; no Vulkan or UI dependency.
 #include "../../vendor/nlohmann/json.hpp"
+#include "CharacterSculpt.hpp"
 #include <map>
 #include <string>
 #include <vector>
@@ -33,6 +34,7 @@ struct CharacterRecipe {
   float lipTint = 0.30f;
   std::string topPattern = "solid"; // solid | plaid | stripe | gradient
   std::string bottomPattern = "solid";
+  std::vector<SculptStroke> sculpt; // applied after the morphs, in order
 };
 
 struct PartOption {
@@ -107,11 +109,17 @@ struct BakeResult {
   std::string gltfPath, recipePath;
   size_t vertexCount = 0, triangleCount = 0, boneCount = 0;
   std::vector<std::string> generatedFiles; // everything belonging to the asset
+  std::vector<size_t> sculptTouched;       // points reached, per stroke
 };
 
 // Files whose content did not change are left alone, so re-baking a color edit
 // only touches the textures concerned.
 bool BakeCharacter(const CharacterRecipe &recipe, const CharacterCatalog &catalog,
                    const std::string &outputDir, BakeResult &outResult, std::string &error);
+
+// Named spots of the character this recipe makes, in the space of the baked
+// model: where sculpt strokes are anchored. Strokes do not move them.
+bool CharacterLandmarks(const CharacterRecipe &recipe, const CharacterCatalog &catalog,
+                        Landmarks &out, std::string &error);
 
 } // namespace ilmeee::chargen

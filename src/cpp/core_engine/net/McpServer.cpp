@@ -724,18 +724,46 @@ json ToolList() {
                    {"index"}));
   const json referenceImage = {{"type", "string"}, {"description", "PNG or JPG path (project-relative or absolute)"}};
   add("set_character_reference",
-      "Give a generated character a visual reference to follow: concept art images and/or a 3D model (.vrm/.glb/.gltf/.fbx/.pmx/.obj), which is rendered from the front, side, back and face. Returns each reference view next to the current character so you can see them. They are stored in the character's reference/ folder; the 3D model itself is not copied. New views replace old ones, use clear when switching to another design. Does not change the character. Workflow: generate_character from the closest preset -> set_character_reference -> compare_character_reference -> edit_character -> compare again until it is as close as the catalog allows, then tell the user which features have no matching part.",
+      "Give a generated character a visual reference to follow: concept art images and/or a 3D model (.vrm/.glb/.gltf/.fbx/.pmx/.obj), which is rendered from the front, side, back, face and face profile. Returns each reference view next to the current character so you can see them. They are stored in the character's reference/ folder; the 3D model itself is not copied. New views replace old ones, use clear when switching to another design. Does not change the character. Workflow: generate_character from the closest preset -> set_character_reference -> compare_character_reference -> edit_character -> compare again until parts, colors and sliders are as close as they get -> sculpt_character for the shapes they cannot reach, then tell the user which features have no matching part.",
       ObjectSchema({{"index", index},
-                    {"model", {{"type", "string"}, {"description", "3D model path (project-relative or absolute); fills all four views"}}},
+                    {"model", {{"type", "string"}, {"description", "3D model path (project-relative or absolute); fills every view"}}},
                     {"frontYaw", {{"type", "number"}, {"minimum", -360}, {"maximum", 360}, {"description", "Turn the camera around the model in degrees if its front view shows the wrong side, e.g. 180 (default 0)"}}},
-                    {"images", ObjectSchema({{"front", referenceImage}, {"side", referenceImage}, {"back", referenceImage}, {"face", referenceImage}})},
+                    {"images", ObjectSchema({{"front", referenceImage}, {"side", referenceImage}, {"back", referenceImage}, {"face", referenceImage}, {"face_side", referenceImage}})},
                     {"faceCrop", {{"type", "array"}, {"items", unit}, {"minItems", 4}, {"maxItems", 4}, {"description", "[x, y, width, height] of the face in the front image, as fractions 0..1 from the top left; used as the face view"}}},
                     {"clear", {{"type", "boolean"}, {"description", "Forget the previous reference first (alone: just remove it)"}}}},
                    {"index"}));
   add("compare_character_reference",
       "See a generated character next to its reference: one picture per view, reference on the left and the character on the right, body and face at matching scale. The character is drawn in its rest pose with plain shading, so compare proportions, hair shape, outfit and palette rather than lighting; use spectate_world for the final look. Read-only.",
       ObjectSchema({{"index", index},
-                    {"views", {{"type", "array"}, {"items", {{"type", "string"}, {"enum", {"front", "side", "back", "face"}}}}, {"description", "Only these views (default: all that have a reference)"}}}},
+                    {"views", {{"type", "array"}, {"items", {{"type", "string"}, {"enum", {"front", "side", "back", "face", "face_side"}}}}, {"description", "Only these views (default: all that have a reference)"}}}},
+                   {"index"}));
+  const json number = {{"type", "number"}};
+  const json xyz = {{"type", "array"}, {"items", number}, {"minItems", 3}, {"maxItems", 3}};
+  const json numberOrXyz = {{"oneOf", json::array({number, xyz})}};
+  const json surfaceIds = {{"type", "array"}, {"items", {{"type", "string"}, {"enum", {"face", "eyes", "skin", "hair", "top", "top_accent", "bottom", "shoes", "accessory"}}}}};
+  json stroke = ObjectSchema(
+      {{"tool", {{"type", "string"}, {"enum", {"move", "inflate", "scale", "rotate", "smooth"}}, {"description", "move: push by delta. inflate: grow (+) or carve (-) along the surface by amount metres. scale: resize around the center. rotate: turn amount degrees around axis. smooth: relax bumps, amount 0..1"}}},
+       {"anchor", {{"type", "string"}, {"description", "Landmark name as the brush center (see landmarks in the result), e.g. nose_tip, chin, jaw_l, cheek_l, eye_l, thigh_l"}}},
+       {"pick", ObjectSchema({{"view", {{"type", "string"}, {"enum", {"front", "side", "back", "face", "face_side", "face_quarter", "closeup"}}}}, {"x", unit}, {"y", unit}}, {"view", "x", "y"})},
+       {"position", xyz},
+       {"offset", xyz},
+       {"radius", numberOrXyz},
+       {"delta", xyz},
+       {"scale", numberOrXyz},
+       {"axis", xyz},
+       {"amount", number},
+       {"mirror", {{"type", "boolean"}, {"description", "Do the same on the other side (default true)"}}},
+       {"surfaces", surfaceIds}},
+      {"tool", "radius"});
+  stroke["description"] = "Center: exactly one of anchor, pick (x, y as 0..1 fractions of ONE panel of the picture, from its top left, on the current character) or position; offset is added. radius in metres (number or [x, y, z]); the effect fades to zero at its edge.";
+  add("sculpt_character",
+      "Freely reshape a generated character's mesh, face or body, beyond the sliders: brush strokes like a sculpting tool (stopped editor). Units are metres, feet at y 0, facing +Z, the character's left is +X; the head is about 0.25 m tall, so face strokes use radius 0.01-0.05 and moves of 1-8 mm, body strokes radius 0.05-0.25. Strokes are stored in the recipe, run in order after the sliders and survive edit_character (except a preset change). Clothes, eyes, joints and the blink follow; hair and accessory only when listed in surfaces. Returns pictures (reference if set | before | after), the landmarks and the stroke list. Without strokes, remove or clear it changes nothing and just shows the views: do that first, using closeup to inspect any spot. Work from large forms to small ones, a few strokes per call, check face_side as well as face, and undo what does not help with remove.",
+      ObjectSchema({{"index", index},
+                    {"strokes", {{"type", "array"}, {"items", stroke}, {"maxItems", 64}, {"description", "Appended to the existing strokes"}}},
+                    {"remove", {{"type", "array"}, {"items", {{"type", "integer"}, {"minimum", 0}}}, {"description", "Stroke numbers (as listed before this call) to delete"}}},
+                    {"clear", {{"type", "boolean"}, {"description", "Delete all existing strokes first"}}},
+                    {"views", {{"type", "array"}, {"items", {{"type", "string"}, {"enum", {"front", "side", "back", "face", "face_side", "face_quarter", "closeup"}}}}, {"maxItems", 4}, {"description", "Pictures to return (default face and face_side, or closeup if given)"}}},
+                    {"closeup", ObjectSchema({{"anchor", {{"type", "string"}}}, {"position", xyz}, {"size", {{"type", "number"}, {"minimum", 0.02}, {"maximum", 3}, {"description", "Metres across the picture (default 0.3)"}}}, {"yaw", {{"type", "number"}, {"description", "0 = front, 90 = the character's left, 180 = back"}}}, {"pitch", {{"type", "number"}, {"minimum", -89}, {"maximum", 89}}}})}},
                    {"index"}));
   return tools;
 }
@@ -995,7 +1023,8 @@ bool McpServer::Start(int port, std::string token, std::string &error,
                name == "create_object" || name == "set_surface_texture" ||
                name == "generate_character" || name == "edit_character" ||
                name == "set_character_reference" ||
-               name == "compare_character_reference")
+               name == "compare_character_reference" ||
+               name == "sculpt_character")
                 ? 60
                 : 20;
         if (future.wait_for(std::chrono::seconds(waitSec)) !=

@@ -16,8 +16,138 @@ using json = nlohmann::json;
 
 namespace ilmeee::chargen {
 namespace {
+[[noreturn]] void Fail(const std::string &why) { throw std::runtime_error(why); }
+} // namespace
 
-constexpr int kCell = 640;           // one side of a comparison
+struct CharacterViewer::Impl {
+  struct Camera {
+    raster::View view;
+    glm::vec2 center{0.0f};
+    float extent = 1.0f; // metres across
+  };
+
+  Impl(const std::string &path, float yaw) : frontYaw(yaw) {
+    std::string why;
+    if (!LoadPreviewMesh(path, mesh, why))
+      Fail("cannot load model " + path + ": " + why);
+    lo = glm::vec3(INFINITY);
+    hi = glm::vec3(-INFINITY);
+    for (const auto &p : mesh.positions) {
+      lo = glm::min(lo, p);
+      hi = glm::max(hi, p);
+    }
+    const glm::vec3 size = hi - lo;
+    if (!(size.y > 1e-6f) || !std::isfinite(size.x + size.y + size.z))
+      Fail("the model has no usable size: " + path);
+    // Sharper than the raster default: eyes are the point of the face view.
+    for (const auto &part : mesh.parts)
+      if (!part.texture.empty() && !textures.count(part.texture)) {
+        raster::Texture tex;
+        raster::LoadTexture(part.texture, tex, 1024);
+        textures.emplace(part.texture, std::move(tex));
+      }
+  }
+
+  Camera CameraFor(const std::string &view, const Closeup *closeup) const {
+    Camera cam;
+    if (view == "closeup") {
+      if (!closeup)
+        Fail("view 'closeup' needs a closeup camera");
+      cam.view = raster::MakeView(closeup->yaw + frontYaw, closeup->pitch);
+      cam.center = {glm::dot(closeup->center, cam.view.right), glm::dot(closeup->center, cam.view.up)};
+      cam.extent = closeup->size;
+      return cam;
+    }
+    const float yaw = view == "side" || view == "face_side" ? 90.0f
+                      : view == "back"                      ? 180.0f
+                      : view == "face_quarter"              ? 40.0f
+                                                            : 0.0f;
+    cam.view = raster::MakeView(yaw + frontYaw, 0.0f);
+    const glm::vec3 size = hi - lo;
+    glm::vec3 center = (lo + hi) * 0.5f;
+    // One scale for every body view, so they can be compared to each other.
+    cam.extent = std::max({size.x, size.y, size.z}) / 0.94f;
+    if (view.rfind("face", 0) == 0) {
+      float head = size.y / 6.5f; // typical anime proportions
+      center.y = hi.y - head * 0.55f;
+      if (mesh.hasHead && mesh.head.y > lo.y && mesh.head.y < hi.y) {
+        head = std::clamp(hi.y - mesh.head.y, size.y * 0.08f, size.y * 0.3f);
+        center = mesh.head + glm::vec3(0, head * 0.42f, 0);
+      }
+      cam.extent = head * 1.5f;
+    }
+    cam.center = {glm::dot(center, cam.view.right), glm::dot(center, cam.view.up)};
+    return cam;
+  }
+
+  PreviewMesh mesh;
+  float frontYaw;
+  glm::vec3 lo, hi;
+  std::unordered_map<std::string, raster::Texture> textures;
+};
+
+CharacterViewer::CharacterViewer() = default;
+CharacterViewer::~CharacterViewer() = default;
+
+const std::vector<std::string> &CharacterViewer::Views() {
+  static const std::vector<std::string> views = {"front", "side",      "back",         "face",
+                                                 "face_side", "face_quarter", "closeup"};
+  return views;
+}
+
+bool CharacterViewer::Load(const std::string &path, float frontYaw, std::string &error) {
+  try {
+    impl_ = std::make_unique<Impl>(path, frontYaw);
+    return true;
+  } catch (const std::exception &e) {
+    error = e.what();
+    return false;
+  }
+}
+
+std::vector<unsigned char> CharacterViewer::Render(const std::string &view, const Closeup *closeup) {
+  const Impl::Camera cam = impl_->CameraFor(view, closeup);
+  raster::Canvas canvas(kSize, 2);
+  canvas.Draw(impl_->mesh.positions, impl_->mesh.uvs, impl_->mesh.parts, cam.view, cam.center,
+              kSize / cam.extent, impl_->textures);
+  return canvas.Resolve({0.82f, 0.84f, 0.87f, 1.0f});
+}
+
+bool CharacterViewer::Pick(const std::string &view, const Closeup *closeup, float x, float y,
+                           const std::vector<std::string> &materials, glm::vec3 &out) const {
+  const Impl::Camera cam = impl_->CameraFor(view, closeup);
+  const PreviewMesh &mesh = impl_->mesh;
+  const glm::vec2 at = cam.center + glm::vec2(x - 0.5f, 0.5f - y) * cam.extent;
+  float best = -INFINITY;
+  for (size_t p = 0; p < mesh.parts.size(); ++p) {
+    if (!materials.empty() &&
+        (p >= mesh.partNames.size() ||
+         std::find(materials.begin(), materials.end(), mesh.partNames[p]) == materials.end()))
+      continue;
+    const raster::Part &part = mesh.parts[p];
+    for (size_t t = part.first; t + 2 < (size_t)part.first + part.count; t += 3) {
+      const glm::vec3 *v = &mesh.positions[t];
+      glm::vec2 q[3];
+      for (int k = 0; k < 3; ++k)
+        q[k] = glm::vec2(glm::dot(v[k], cam.view.right), glm::dot(v[k], cam.view.up)) - at;
+      const auto cross = [](glm::vec2 a, glm::vec2 b) { return a.x * b.y - a.y * b.x; };
+      const float w0 = cross(q[1], q[2]), w1 = cross(q[2], q[0]), w2 = cross(q[0], q[1]);
+      const float area = w0 + w1 + w2;
+      if (std::abs(area) < 1e-14f || w0 * area < 0 || w1 * area < 0 || w2 * area < 0)
+        continue;
+      const glm::vec3 point = (w0 * v[0] + w1 * v[1] + w2 * v[2]) / area;
+      if (const float depth = glm::dot(point, cam.view.toCamera); depth > best) {
+        best = depth;
+        out = point;
+      }
+    }
+  }
+  return std::isfinite(best);
+}
+
+namespace {
+
+constexpr int kCell = CharacterViewer::kSize; // one side of a comparison
 constexpr int kMaxStored = 2048;     // stored pictures are at most this large
 constexpr int kMaxImageSide = 16384; // refuse to decode anything larger
 constexpr const char *kIndexFile = "reference.json";
@@ -29,8 +159,6 @@ struct Image {
   int width = 0, height = 0;
   Pixels rgba;
 };
-
-[[noreturn]] void Fail(const std::string &why) { throw std::runtime_error(why); }
 
 std::string PictureFile(const std::string &dir, const std::string &view) {
   return (fs::path(dir) / (view + ".png")).string();
@@ -94,59 +222,11 @@ Pixels FitCell(const Image &in) {
   return out;
 }
 
-class ModelViews {
-public:
-  ModelViews(const std::string &path, float frontYaw) : frontYaw_(frontYaw) {
-    std::string why;
-    if (!LoadPreviewMesh(path, mesh_, why))
-      Fail("cannot load model " + path + ": " + why);
-    lo_ = glm::vec3(INFINITY);
-    hi_ = glm::vec3(-INFINITY);
-    for (const auto &p : mesh_.positions) {
-      lo_ = glm::min(lo_, p);
-      hi_ = glm::max(hi_, p);
-    }
-    const glm::vec3 size = hi_ - lo_;
-    if (!(size.y > 1e-6f) || !std::isfinite(size.x + size.y + size.z))
-      Fail("the model has no usable size: " + path);
-    // Sharper than the raster default: eyes are the point of the face view.
-    for (const auto &part : mesh_.parts)
-      if (!part.texture.empty() && !textures_.count(part.texture)) {
-        raster::Texture tex;
-        raster::LoadTexture(part.texture, tex, 1024);
-        textures_.emplace(part.texture, std::move(tex));
-      }
-  }
-
-  Pixels Render(const std::string &view) {
-    const float yaw = view == "side" ? 90.0f : view == "back" ? 180.0f : 0.0f;
-    const raster::View cam = raster::MakeView(yaw + frontYaw_, 0.0f);
-    const glm::vec3 size = hi_ - lo_, mid = (lo_ + hi_) * 0.5f;
-    glm::vec3 center = mid;
-    // One scale for every body view, so they can be compared to each other.
-    float extent = std::max({size.x, size.y, size.z}) / 0.94f;
-    if (view == "face") {
-      float head = size.y / 6.5f; // typical anime proportions
-      center = {mid.x, hi_.y - head * 0.55f, mid.z};
-      if (mesh_.hasHead && mesh_.head.y > lo_.y && mesh_.head.y < hi_.y) {
-        head = std::clamp(hi_.y - mesh_.head.y, size.y * 0.08f, size.y * 0.3f);
-        center = mesh_.head + glm::vec3(0, head * 0.42f, 0);
-      }
-      extent = head * 1.5f;
-    }
-    raster::Canvas canvas(kCell, 2);
-    canvas.Draw(mesh_.positions, mesh_.uvs, mesh_.parts, cam,
-                {glm::dot(center, cam.right), glm::dot(center, cam.up)}, kCell / extent,
-                textures_);
-    return canvas.Resolve(kBackground);
-  }
-
-private:
-  PreviewMesh mesh_;
-  float frontYaw_;
-  glm::vec3 lo_, hi_;
-  std::unordered_map<std::string, raster::Texture> textures_;
-};
+void LoadViewer(CharacterViewer &viewer, const std::string &path, float frontYaw) {
+  std::string why;
+  if (!viewer.Load(path, frontYaw, why))
+    Fail(why);
+}
 
 bool KnownView(const std::string &view) {
   const auto &all = ReferenceViews();
@@ -163,7 +243,8 @@ void Set(const std::string &dir, const ReferenceInput &in, CharacterReference &o
   if (!in.model.empty()) {
     if (!IsModelPath(in.model))
       Fail(std::string("the model must be ") + ModelFormatList());
-    ModelViews model(in.model, in.frontYaw);
+    CharacterViewer model;
+    LoadViewer(model, in.model, in.frontYaw);
     for (const std::string &view : ReferenceViews()) {
       pictures[view] = {kCell, kCell, model.Render(view)};
       ref.views[view] = {"model", name(in.model)};
@@ -171,7 +252,7 @@ void Set(const std::string &dir, const ReferenceInput &in, CharacterReference &o
   }
   for (const auto &[view, path] : in.images) {
     if (!KnownView(view))
-      Fail("unknown view '" + view + "' (front, side, back, face)");
+      Fail("unknown view '" + view + "' (front, side, back, face, face_side)");
     pictures[view] = ReadImage(path);
     ref.views[view] = {"image", name(path)};
   }
@@ -231,7 +312,7 @@ void Set(const std::string &dir, const ReferenceInput &in, CharacterReference &o
 } // namespace
 
 const std::vector<std::string> &ReferenceViews() {
-  static const std::vector<std::string> views = {"front", "side", "back", "face"};
+  static const std::vector<std::string> views = {"front", "side", "back", "face", "face_side"};
   return views;
 }
 
@@ -268,6 +349,31 @@ bool SetCharacterReference(const std::string &dir, const ReferenceInput &input,
   }
 }
 
+ReferencePicture JoinPictures(
+    const std::string &view,
+    const std::vector<std::pair<std::string, std::vector<unsigned char>>> &cells) {
+  ReferencePicture sheet;
+  sheet.view = view;
+  std::vector<Pixels> frames;
+  std::vector<std::string> labels;
+  for (const auto &[label, pixels] : cells) {
+    frames.push_back(pixels);
+    labels.push_back(label + " " + view);
+  }
+  const Pixels rgba = raster::BuildContactSheet(frames, kCell, kCell, (int)frames.size(), labels,
+                                                sheet.width, sheet.height);
+  sheet.png = raster::EncodePng(rgba, sheet.width, sheet.height);
+  if (sheet.png.empty())
+    Fail("cannot encode the pictures");
+  return sheet;
+}
+
+std::vector<unsigned char> ReferenceCell(const std::string &dir, const std::string &view) {
+  if (!LoadCharacterReference(dir).views.count(view))
+    return {};
+  return FitCell(ReadImage(PictureFile(dir, view)));
+}
+
 bool CompareCharacterReference(const std::string &modelPath, const std::string &dir,
                                const std::vector<std::string> &wanted,
                                std::vector<ReferencePicture> &out, std::string &error) {
@@ -278,21 +384,15 @@ bool CompareCharacterReference(const std::string &modelPath, const std::string &
     for (const std::string &view : wanted)
       if (!ref.views.count(view))
         Fail("no reference for view '" + view + "'");
-    ModelViews model(modelPath, 0.0f);
+    CharacterViewer model;
+    LoadViewer(model, modelPath, 0.0f);
     std::vector<ReferencePicture> sheets;
     for (const std::string &view : ReferenceViews()) {
       if (!ref.views.count(view) ||
           (!wanted.empty() && std::find(wanted.begin(), wanted.end(), view) == wanted.end()))
         continue;
-      ReferencePicture sheet;
-      sheet.view = view;
-      const Pixels rgba = raster::BuildContactSheet(
-          {FitCell(ReadImage(PictureFile(dir, view))), model.Render(view)}, kCell, kCell, 2,
-          {"REFERENCE " + view, "CHARACTER " + view}, sheet.width, sheet.height);
-      sheet.png = raster::EncodePng(rgba, sheet.width, sheet.height);
-      if (sheet.png.empty())
-        Fail("cannot encode the comparison");
-      sheets.push_back(std::move(sheet));
+      sheets.push_back(JoinPictures(view, {{"REFERENCE", ReferenceCell(dir, view)},
+                                           {"CHARACTER", model.Render(view)}}));
     }
     out = std::move(sheets);
     return true;

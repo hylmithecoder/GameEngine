@@ -212,6 +212,12 @@ void Patch(CharacterRecipe &r, const json &p, const CharacterCatalog *catalog) {
         CheckOneOf(ColorIds(), id, "color");
         r.colors[id] = NormalizeColor(Str(color, "colors." + id), id);
       }
+    } else if (key == "sculpt") {
+      if (!v.is_array() || v.size() > kMaxSculptStrokes)
+        Fail("sculpt must be a list of at most " + std::to_string(kMaxSculptStrokes) + " strokes");
+      r.sculpt.clear();
+      for (const json &stroke : v)
+        r.sculpt.push_back(StrokeFromJson(stroke));
     } else if (key == "details") {
       if (!v.is_object())
         Fail("details must be an object");
@@ -1032,12 +1038,13 @@ struct Surface { // one output material
   std::vector<gltf::Vertex> vertices;
   std::vector<uint32_t> indices;
   std::vector<Expression> expressions; // aligned with the template's list
+  std::vector<glm::vec3> neutral;      // positions before any morph
 };
 
 std::vector<Surface> MakeSurfaces() {
   std::vector<Surface> out;
   const auto add = [&](const char *material, const char *texture, bool doubleSided, double roughness) {
-    out.push_back({material, texture, doubleSided, roughness, {}, {}, {}});
+    out.push_back({material, texture, doubleSided, roughness, {}, {}, {}, {}});
   };
   add("Face", "face", false, 0.92);
   add("Eyes", "eyes", false, 0.45);
@@ -1123,6 +1130,7 @@ void AddModel(const gltf::Model &model, const std::string &file, const std::stri
         for (int j = 0; j < 4; ++j)
           v.joints[j] = v.weights[j] > 0.0f ? bones[(size_t)v.joints[j]] : 0;
         s.vertices.push_back(v);
+        s.neutral.push_back(base);
         for (size_t e = 0; e < targets.size(); ++e) {
           glm::vec3 dp(0.0f), dn(0.0f);
           if (targets[e]) {
@@ -1333,16 +1341,66 @@ CharacterRecipe Resolve(const CharacterRecipe &recipe, const CharacterCatalog &c
   return r;
 }
 
-void Bake(const CharacterRecipe &input, const CharacterCatalog &catalog, const fs::path &dir,
-          BakeResult &result) {
-  const CharacterRecipe recipe = Resolve(input, catalog);
-  const CharacterTemplate &tpl = *catalog.FindTemplate(recipe.templateId);
+// Spots on the neutral base mesh; each is tied to the nearest vertex and
+// follows it through the morphs.
+struct SurfaceMark {
+  const char *name;
+  const char *material;
+  glm::vec3 at;
+};
+constexpr SurfaceMark kSurfaceMarks[] = {
+    {"head_top", "Face", {0.0f, 1.615f, -0.010f}},  {"forehead", "Face", {0.0f, 1.525f, 0.086f}},
+    {"brow_l", "Face", {0.036f, 1.500f, 0.080f}},   {"eye_l", "Eyes", {0.0365f, 1.467f, 0.074f}},
+    {"nose_bridge", "Face", {0.0f, 1.460f, 0.089f}}, {"nose_tip", "Face", {0.0f, 1.432f, 0.099f}},
+    {"cheek_l", "Face", {0.048f, 1.425f, 0.066f}},  {"mouth", "Face", {0.0f, 1.4025f, 0.088f}},
+    {"mouth_corner_l", "Face", {0.016f, 1.4035f, 0.084f}},
+    {"chin", "Face", {0.0f, 1.378f, 0.084f}},       {"jaw_l", "Face", {0.060f, 1.400f, 0.020f}},
+    {"ear_l", "Face", {0.092f, 1.4675f, -0.022f}},
+    {"chest_l", "Skin", {0.060f, 1.172f, 0.100f}},  {"belly", "Skin", {0.0f, 1.000f, 0.090f}},
+    {"waist_l", "Skin", {0.110f, 1.045f, 0.0f}},    {"hip_l", "Skin", {0.150f, 0.905f, 0.0f}},
+    {"buttock_l", "Skin", {0.070f, 0.880f, -0.110f}}, {"back", "Skin", {0.0f, 1.180f, -0.090f}}};
+// Inside the limbs, between two joints: natural centers for thickness.
+struct LimbMark {
+  const char *name, *from, *to;
+  float t;
+};
+constexpr LimbMark kLimbMarks[] = {
+    {"neck", "Neck", "Head", 0.5f},
+    {"shoulder_l", "LeftArm", "LeftForeArm", 0.0f}, {"upper_arm_l", "LeftArm", "LeftForeArm", 0.5f},
+    {"elbow_l", "LeftForeArm", "LeftHand", 0.0f},   {"forearm_l", "LeftForeArm", "LeftHand", 0.5f},
+    {"hand_l", "LeftForeArm", "LeftHand", 1.0f},    {"thigh_l", "LeftUpLeg", "LeftLeg", 0.5f},
+    {"knee_l", "LeftLeg", "LeftFoot", 0.0f},        {"calf_l", "LeftLeg", "LeftFoot", 0.4f},
+    {"foot_l", "LeftLeg", "LeftFoot", 1.0f}};
 
-  // Geometry.
-  std::vector<Surface> surfaces = MakeSurfaces();
+struct Geometry {
+  std::vector<Surface> surfaces;
+  std::vector<SkeletonBone> skeleton;
+  Landmarks landmarks;
+  std::vector<size_t> touched;
+};
+
+Geometry BuildGeometry(const CharacterRecipe &recipe, const CharacterTemplate &tpl) {
+  Geometry g;
+  std::vector<Surface> &surfaces = g.surfaces;
+  std::vector<SkeletonBone> &skeleton = g.skeleton;
+  surfaces = MakeSurfaces();
   const gltf::Model base = LoadModel(tpl.baseMeshPath);
-  std::vector<SkeletonBone> skeleton = base.skeleton;
+  skeleton = base.skeleton;
   AddModel(base, tpl.baseMeshPath, "", recipe, tpl.expressions, skeleton, surfaces);
+  std::vector<std::pair<const Surface *, size_t>> marks;
+  for (const SurfaceMark &m : kSurfaceMarks) {
+    const Surface *surface = nullptr;
+    size_t best = 0;
+    for (const Surface &s : surfaces)
+      if (std::string(s.material) == m.material)
+        surface = &s;
+    if (!surface || surface->neutral.empty())
+      Fail(std::string("the base mesh has no ") + m.material);
+    for (size_t i = 1; i < surface->neutral.size(); ++i)
+      if (glm::distance(surface->neutral[i], m.at) < glm::distance(surface->neutral[best], m.at))
+        best = i;
+    marks.push_back({surface, best});
+  }
   for (const std::string &slot : PartSlots()) {
     const PartOption *part = tpl.FindPart(slot, recipe.parts.at(slot));
     if (part->relPath.empty())
@@ -1355,19 +1413,71 @@ void Bake(const CharacterRecipe &input, const CharacterCatalog &catalog, const f
     b.bindPosition += morpher.Offset(b.name, b.bindPosition, recipe);
 
   // Feet on the ground.
-  float ground = std::numeric_limits<float>::max();
-  for (const Surface &s : surfaces)
-    for (const gltf::Vertex &v : s.vertices)
-      ground = std::min(ground, v.pos.y);
-  if (!std::isfinite(ground))
-    Fail("the morphed mesh is not finite");
-  for (Surface &s : surfaces)
-    for (gltf::Vertex &v : s.vertices)
-      v.pos.y -= ground;
-  for (SkeletonBone &b : skeleton)
-    b.bindPosition.y -= ground;
+  const auto toGround = [&] {
+    float ground = std::numeric_limits<float>::max();
+    for (const Surface &s : surfaces)
+      for (const gltf::Vertex &v : s.vertices)
+        ground = std::min(ground, v.pos.y);
+    if (!std::isfinite(ground))
+      Fail("the morphed mesh is not finite");
+    for (Surface &s : surfaces)
+      for (gltf::Vertex &v : s.vertices)
+        v.pos.y -= ground;
+    for (SkeletonBone &b : skeleton)
+      b.bindPosition.y -= ground;
+    for (auto &[name, at] : g.landmarks)
+      at.y -= ground;
+  };
+  toGround();
+
+  const auto mark = [&](const std::string &name, glm::vec3 at) {
+    g.landmarks[name] = at;
+    if (name.size() > 2 && name.ends_with("_l")) {
+      at.x = -at.x;
+      g.landmarks[name.substr(0, name.size() - 1) + "r"] = at;
+    }
+  };
+  for (size_t i = 0; i < marks.size(); ++i) {
+    glm::vec3 at = marks[i].first->vertices[marks[i].second].pos;
+    if (kSurfaceMarks[i].at.x == 0.0f)
+      at.x = 0.0f; // the nearest vertex may sit beside the middle
+    mark(kSurfaceMarks[i].name, at);
+  }
+  const auto joint = [&](const char *name) {
+    for (const SkeletonBone &b : skeleton)
+      if (b.name == name)
+        return b.bindPosition;
+    Fail(std::string("the base mesh has no bone ") + name);
+  };
+  for (const LimbMark &m : kLimbMarks)
+    mark(m.name, glm::mix(joint(m.from), joint(m.to), m.t));
+
+  if (!recipe.sculpt.empty()) {
+    std::vector<SculptTarget> targets;
+    for (Surface &s : surfaces) {
+      if (s.vertices.empty())
+        continue;
+      SculptTarget t{s.texture, &s.vertices, &s.indices, {}};
+      for (Expression &e : s.expressions)
+        t.expressions.push_back(&e.positions);
+      targets.push_back(std::move(t));
+    }
+    g.touched = ApplySculpt(recipe.sculpt, g.landmarks, targets, skeleton);
+    toGround();
+  }
+  return g;
+}
+
+void Bake(const CharacterRecipe &input, const CharacterCatalog &catalog, const fs::path &dir,
+          BakeResult &result) {
+  const CharacterRecipe recipe = Resolve(input, catalog);
+  const CharacterTemplate &tpl = *catalog.FindTemplate(recipe.templateId);
+  Geometry geometry = BuildGeometry(recipe, tpl);
+  const std::vector<Surface> &surfaces = geometry.surfaces;
+  const std::vector<SkeletonBone> &skeleton = geometry.skeleton;
 
   BakeResult out;
+  out.sculptTouched = std::move(geometry.touched);
   out.boneCount = skeleton.size();
   for (const Surface &s : surfaces) {
     out.vertexCount += s.vertices.size();
@@ -1462,7 +1572,7 @@ json RecipeToJson(const CharacterRecipe &r) {
       out[id] = Tidy(v);
     return out;
   };
-  return {{"version", 1},
+  json out = {{"version", 1},
           {"templateId", r.templateId},
           {"presetId", r.presetId},
           {"name", r.name},
@@ -1478,6 +1588,13 @@ json RecipeToJson(const CharacterRecipe &r) {
             {"lipTint", Tidy(r.lipTint)},
             {"topPattern", r.topPattern},
             {"bottomPattern", r.bottomPattern}}}};
+  if (!r.sculpt.empty()) {
+    json strokes = json::array();
+    for (const SculptStroke &s : r.sculpt)
+      strokes.push_back(StrokeToJson(s));
+    out["sculpt"] = std::move(strokes);
+  }
+  return out;
 }
 
 bool RecipeFromJson(const json &j, CharacterRecipe &recipe, std::string *error) {
@@ -1630,6 +1747,18 @@ std::string CharacterFileStem(const std::string &name) {
   while (!out.empty() && out.back() == '_')
     out.pop_back();
   return usable ? out.substr(0, 80) : "Character";
+}
+
+bool CharacterLandmarks(const CharacterRecipe &recipe, const CharacterCatalog &catalog,
+                        Landmarks &out, std::string &error) {
+  try {
+    const CharacterRecipe r = Resolve(recipe, catalog);
+    out = BuildGeometry(r, *catalog.FindTemplate(r.templateId)).landmarks;
+    return true;
+  } catch (const std::exception &e) {
+    error = e.what();
+    return false;
+  }
 }
 
 bool BakeCharacter(const CharacterRecipe &recipe, const CharacterCatalog &catalog,

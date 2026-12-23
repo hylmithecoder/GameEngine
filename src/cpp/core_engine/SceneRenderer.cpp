@@ -82,6 +82,8 @@ SceneRenderer::~SceneRenderer() {
       vkDestroyPipeline(device, wirePipeline, nullptr);
     if (outlinePipeline != VK_NULL_HANDLE)
       vkDestroyPipeline(device, outlinePipeline, nullptr);
+    if (cutoutPipeline != VK_NULL_HANDLE)
+      vkDestroyPipeline(device, cutoutPipeline, nullptr);
     if (meshPipelineLayout != VK_NULL_HANDLE)
       vkDestroyPipelineLayout(device, meshPipelineLayout, nullptr);
     if (meshTextureSetLayout != VK_NULL_HANDLE)
@@ -1118,6 +1120,10 @@ VkShaderModule SceneRenderer::LoadShader(const std::string &path) {
 // 3D mesh pipeline + OBJ loading + FPS camera
 // ---------------------------------------------------------------------------
 
+static bool IsCutout(const SceneRenderer::SubMesh &sm) {
+  return sm.alphaCutoff > 0.0f && sm.hasTexture && sm.textureDescriptor != VK_NULL_HANDLE;
+}
+
 void SceneRenderer::InitMeshPipeline() {
   if (device == VK_NULL_HANDLE)
     return;
@@ -1338,6 +1344,10 @@ void SceneRenderer::InitMeshPipeline() {
 
   // World text & sprites need alpha discard, so they use the full shader.
   stages[1].module = frag;
+  // Cut-out surfaces (hair cards, layered clothes): opaque, with alpha test.
+  if (vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pi, nullptr,
+                                &cutoutPipeline) != VK_SUCCESS)
+    throw std::runtime_error("failed to create cut-out mesh pipeline");
   cba.blendEnable = VK_TRUE;
   cba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
   cba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
@@ -1748,11 +1758,28 @@ void SceneRenderer::DrawMeshes(VkCommandBuffer cmd, const glm::mat4 &viewProj,
       pc.model = worldModelScratch_[oi];
       vkCmdBindVertexBuffers(cmd, 0, 1, &om.vertexBuffer, offsets);
       vkCmdBindIndexBuffer(cmd, om.indexBuffer, 0, VK_INDEX_TYPE_UINT32);
-      vkCmdPushConstants(cmd, meshPipelineLayout,
-                         VK_SHADER_STAGE_VERTEX_BIT |
-                             VK_SHADER_STAGE_FRAGMENT_BIT,
-                         0, sizeof(MeshPushConstants), &pc);
-      vkCmdDrawIndexed(cmd, om.indexCount, 1, 0, 0, 0);
+      const auto drawHull = [&](uint32_t first, uint32_t indexCount, float cutoff,
+                                VkDescriptorSet tex) {
+        pc.material = glm::vec4(0.0f, 0.0f, 0.0f, cutoff);
+        if (tex != boundTex) {
+          vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                  meshPipelineLayout, 0, 1, &tex, 0, nullptr);
+          boundTex = tex;
+        }
+        vkCmdPushConstants(cmd, meshPipelineLayout,
+                           VK_SHADER_STAGE_VERTEX_BIT |
+                               VK_SHADER_STAGE_FRAGMENT_BIT,
+                           0, sizeof(MeshPushConstants), &pc);
+        vkCmdDrawIndexed(cmd, indexCount, 1, first, 0, 0);
+      };
+      if (std::none_of(om.submeshes.begin(), om.submeshes.end(), IsCutout)) {
+        drawHull(0, om.indexCount, 0.0f, whiteDescriptor);
+        continue;
+      }
+      for (const SubMesh &sm : om.submeshes)
+        if (sm.indexCount)
+          drawHull(sm.indexOffset, sm.indexCount, IsCutout(sm) ? sm.alphaCutoff : 0.0f,
+                   IsCutout(sm) ? sm.textureDescriptor : whiteDescriptor);
     }
     outlineListScratch_.clear();
   };
@@ -1765,9 +1792,9 @@ void SceneRenderer::DrawMeshes(VkCommandBuffer cmd, const glm::mat4 &viewProj,
       flushOutlines();
       outlinesFlushed = true;
     }
+    const bool wire = drawWireframe && wirePipeline != VK_NULL_HANDLE;
     bindPipeline(isBlended ? worldTextPipeline
-                 : drawWireframe && wirePipeline != VK_NULL_HANDLE
-                     ? wirePipeline
+                 : wire    ? wirePipeline
                      : meshPipeline);
     MeshPushConstants pc;
     pc.model = worldModelScratch_[mi];
@@ -1818,12 +1845,18 @@ void SceneRenderer::DrawMeshes(VkCommandBuffer cmd, const glm::mat4 &viewProj,
         // A playing video replaces the surface's texture.
         if (m.videoTexture != VK_NULL_HANDLE &&
             (m.video.surface < 0 || m.video.surface == (int)si)) {
+          if (!isBlended && !wire)
+            bindPipeline(meshPipeline);
           drawRange(sm.indexOffset, sm.indexCount, glm::vec3(1.0f),
                     m.video.unlit ? 2.0f : 1.0f, m.videoTexture);
           continue;
         }
+        const bool cutout = !isBlended && IsCutout(sm);
+        if (!isBlended && !wire)
+          bindPipeline(cutout ? cutoutPipeline : meshPipeline);
         drawRange(sm.indexOffset, sm.indexCount, sm.diffuse,
                   m.isSprite      ? 6.0f
+                  : cutout        ? 1.0f + 0.4f * sm.alphaCutoff
                   : sm.hasTexture ? 1.0f
                                   : 0.0f,
                   sm.textureDescriptor);
@@ -2585,6 +2618,7 @@ bool SceneRenderer::LoadGltfMesh(const std::string &path) {
     sm.indexCount = part.indexCount;
     sm.name = part.name.empty() ? "Material " + std::to_string(submeshes.size()) : part.name;
     sm.diffuse = glm::vec3(part.baseColor);
+    sm.alphaCutoff = part.alphaCutoff;
     if (!part.texturePath.empty()) {
       VkDescriptorSet ds = textureManager.GetTextureDescriptor(part.texturePath);
       if (ds != VK_NULL_HANDLE) {

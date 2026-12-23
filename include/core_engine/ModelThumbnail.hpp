@@ -25,6 +25,7 @@ struct PreviewMesh {
   std::vector<glm::vec3> positions; // one per corner, 3 per triangle
   std::vector<glm::vec2> uvs;       // top-left origin
   std::vector<raster::Part> parts;
+  std::vector<std::string> partNames; // glTF material names, one per part
   bool hasHead = false; // the rig has a head bone
   glm::vec3 head{0.0f}; // its joint (base of the skull)
 };

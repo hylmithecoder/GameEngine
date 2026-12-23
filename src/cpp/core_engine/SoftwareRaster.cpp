@@ -168,7 +168,7 @@ void Canvas::Draw(const std::vector<glm::vec3> &world, const std::vector<glm::ve
             const glm::vec4 texel = Sample(*tex, uv);
             base = glm::vec4(glm::vec3(texel), texel.a * part.color.a);
           }
-          if (base.a < 0.4f) // cut-out hair, lashes, transparent shells
+          if (base.a < part.alphaCutoff)
             continue;
           depth_[pixel] = z;
           color_[pixel] = glm::vec4(glm::clamp(glm::vec3(base) * shade, 0.0f, 1.0f), 1.0f);

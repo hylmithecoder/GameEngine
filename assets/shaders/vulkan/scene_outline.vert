@@ -29,6 +29,8 @@ layout(push_constant) uniform PC {
 
 layout(location = 0) out vec3 vNormalWorld;
 layout(location = 1) out vec3 vPosWorld;
+layout(location = 2) out vec2 vUV;
+layout(location = 3) flat out float vCutoff; // material.w: alpha cutoff, 0 = solid
 
 void main() {
     vec4 world = pc.model * vec4(inPos, 1.0);
@@ -42,5 +44,7 @@ void main() {
     world.xyz += normal * scene.nprOutline.w * 0.001 * dist;
     vNormalWorld = normal;
     vPosWorld = world.xyz;
+    vUV = inUV;
+    vCutoff = pc.material.w;
     gl_Position = scene.viewProj * world;
 }

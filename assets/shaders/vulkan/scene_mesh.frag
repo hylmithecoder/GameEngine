@@ -10,7 +10,7 @@ layout(location = 3) in vec4 vLightColorType; // xyz = color, w = type (special 
 layout(location = 4) in vec4 vLightDir;       // xyz = spotlight forward vector, w = unused
 layout(location = 5) in vec4 vLightParams;    // x = range, y = spotAngleRad, z = gamma, w = spotCosOuter
 layout(location = 6) in vec2 vUV;
-layout(location = 7) in vec4 vMaterial;       // xyz = diffuse tint, w = 0 untextured / 1 textured / 2 textured unlit / 4..5 text / 6 sprite
+layout(location = 7) in vec4 vMaterial;       // xyz = diffuse tint, w = 0 untextured / 1 textured (1 + 0.4 * alpha cutoff when cut out) / 2 textured unlit / 4..5 text / 6 sprite
 
 layout(set = 0, binding = 0) uniform sampler2D albedoTex;
 
@@ -150,8 +150,11 @@ void main() {
     vec3 V = normalize(scene.cameraPos.xyz - vPosWorld);
 
     vec3 baseColor = vMaterial.xyz;
-    if (vMaterial.w >= 0.5)
-        baseColor *= texture(albedoTex, vUV).rgb;
+    if (vMaterial.w >= 0.5) {
+        vec4 texel = texture(albedoTex, vUV);
+        if (texel.a < (vMaterial.w - 1.0) * 2.5) discard; // cut-out surface
+        baseColor *= texel.rgb;
+    }
 
     if (scene.cameraPos.w > 0.5) {
         // Non-photorealistic (cel / toon) lighting: flat light bands between

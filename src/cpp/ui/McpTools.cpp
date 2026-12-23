@@ -2555,6 +2555,172 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
       out["warning"] = warning;
     return out;
   }
+  if (name == "sculpt_character") {
+    if (const std::string bad =
+            UnknownKey(args, {"index", "strokes", "remove", "clear", "views", "closeup"});
+        !bad.empty())
+      return Error("Unknown argument: " + bad);
+    size_t i;
+    if (!Index(args, "index", count, i))
+      return Error("Invalid object index");
+    const std::string modelPath = sceneRenderer->GetMesh3DPath(i);
+    const std::string recipePath = ilmeee::chargen::FindCharacterRecipeForAsset(modelPath);
+    if (recipePath.empty())
+      return Error("This object is not a generated character (no .ilmeeechar.json next to its model)");
+    bool clear = false;
+    if (!Optional(args, "clear", clear))
+      return Error("clear must be a boolean");
+    for (const char *key : {"strokes", "remove", "views"})
+      if (args.contains(key) && !args[key].is_array())
+        return Error(std::string(key) + " must be an array");
+    using namespace ilmeee::chargen;
+    try {
+      CharacterRecipe recipe;
+      CharacterCatalog catalog;
+      Landmarks landmarks;
+      CharacterViewer before;
+      std::string error;
+      if (!LoadCharacterRecipe(recipePath, recipe, error) || !LoadCharacterTemplates(catalog, error) ||
+          !CharacterLandmarks(recipe, catalog, landmarks, error) ||
+          !before.Load(modelPath, 0.0f, error))
+        return Error(error);
+
+      const auto spot = [&](const json &j, const char *what) {
+        glm::vec3 at(0.0f);
+        if (j.contains("anchor")) {
+          const auto it = j["anchor"].is_string() ? landmarks.find(j["anchor"].get<std::string>())
+                                                  : landmarks.end();
+          if (it == landmarks.end())
+            throw std::runtime_error(std::string(what) + ": unknown anchor");
+          at = it->second;
+        } else if (!j.contains("position") || !Vec3(j, "position", at)) {
+          throw std::runtime_error(std::string(what) + " needs anchor or position [x, y, z]");
+        }
+        return at;
+      };
+      CharacterViewer::Closeup closeup;
+      const CharacterViewer::Closeup *camera = nullptr;
+      if (args.contains("closeup")) {
+        const json &c = args["closeup"];
+        if (!c.is_object() || !Optional(c, "size", closeup.size) || !Optional(c, "yaw", closeup.yaw) ||
+            !Optional(c, "pitch", closeup.pitch) || !(closeup.size >= 0.02f && closeup.size <= 3.0f) ||
+            !std::isfinite(closeup.yaw) || !(std::abs(closeup.pitch) <= 89.0f))
+          return Error("Invalid closeup (size 0.02..3, pitch -89..89)");
+        closeup.center = spot(c, "closeup");
+        camera = &closeup;
+      }
+      const auto checkView = [&](const json &v) {
+        const auto &known = CharacterViewer::Views();
+        if (!v.is_string() || std::find(known.begin(), known.end(), v.get<std::string>()) == known.end())
+          throw std::runtime_error("unknown view " + v.dump());
+        if (v == "closeup" && !camera)
+          throw std::runtime_error("view closeup needs the closeup argument");
+        return v.get<std::string>();
+      };
+      std::vector<std::string> views;
+      if (args.contains("views"))
+        for (const json &v : args["views"])
+          views.push_back(checkView(v));
+      if (views.empty())
+        views = camera ? std::vector<std::string>{"closeup"}
+                       : std::vector<std::string>{"face", "face_side"};
+      if (views.size() > 4)
+        return Error("At most 4 views");
+
+      // Strokes to drop, by their current number.
+      std::vector<bool> drop(recipe.sculpt.size(), clear);
+      if (args.contains("remove"))
+        for (const json &v : args["remove"]) {
+          if (!v.is_number_integer() || v.get<int64_t>() < 0 ||
+              v.get<int64_t>() >= (int64_t)drop.size())
+            return Error("remove: there is no stroke " + v.dump());
+          drop[(size_t)v.get<int64_t>()] = true;
+        }
+      const bool dropped = std::find(drop.begin(), drop.end(), true) != drop.end();
+      std::vector<SculptStroke> strokes;
+      for (size_t k = 0; k < drop.size(); ++k)
+        if (!drop[k])
+          strokes.push_back(recipe.sculpt[k]);
+      const size_t firstNew = strokes.size();
+      if (args.contains("strokes"))
+        for (const json &j : args["strokes"])
+          strokes.push_back(StrokeFromJson(j, &landmarks, [&](const SculptStroke &s, const json &at) {
+            glm::vec3 center(0.0f);
+            if (at.is_array()) {
+              if (!Vec3(j, "position", center))
+                throw std::runtime_error("position must be [x, y, z]");
+              return center;
+            }
+            float x = -1.0f, y = -1.0f;
+            if (!at.is_object() || !at.contains("view") || !Optional(at, "x", x) ||
+                !Optional(at, "y", y) || !(x >= 0 && x <= 1 && y >= 0 && y <= 1))
+              throw std::runtime_error("pick needs view, x and y (0..1)");
+            std::vector<std::string> materials;
+            for (const std::string &id : SculptSurfaces())
+              if (StrokeTouchesSurface(s, id))
+                materials.push_back(SurfaceMaterial(id));
+            if (!before.Pick(checkView(at["view"]), camera, x, y, materials, center))
+              throw std::runtime_error("pick " + at.dump() + " does not hit the character (or not "
+                                       "the surfaces of this stroke)");
+            return center;
+          }));
+      const bool changed = dropped || strokes.size() > firstNew;
+      if (strokes.size() > kMaxSculptStrokes)
+        return Error("A character can have at most " + std::to_string(kMaxSculptStrokes) + " strokes");
+
+      BakeResult baked;
+      CharacterViewer after;
+      if (changed) {
+        if (CollabLockedByOther(i))
+          return Error("This object is being edited by someone else in the room");
+        recipe.sculpt = strokes;
+        if (!CharacterCreatorPanel::Rebake(*this, i, recipe, catalog, baked, error) ||
+            !after.Load(modelPath, 0.0f, error))
+          return Error(error);
+        RecordEditorHistory();
+      }
+
+      json out = {{"index", i}, {"changed", changed}};
+      json list = json::array(), warnings = json::array();
+      for (size_t k = 0; k < strokes.size(); ++k) {
+        json j = StrokeToJson(strokes[k]);
+        j["number"] = k;
+        if (k < baked.sculptTouched.size()) {
+          j["points"] = baked.sculptTouched[k];
+          if (k >= firstNew && baked.sculptTouched[k] < 3)
+            warnings.push_back("stroke " + std::to_string(k) + " reached only " +
+                               std::to_string(baked.sculptTouched[k]) +
+                               " points: use a larger radius or another center");
+        }
+        list.push_back(std::move(j));
+      }
+      out["strokes"] = std::move(list);
+      if (!warnings.empty())
+        out["warnings"] = std::move(warnings);
+      json marks = json::object();
+      for (const auto &[id, at] : landmarks)
+        marks[id] = {std::round(at.x * 1e4) / 1e4, std::round(at.y * 1e4) / 1e4,
+                     std::round(at.z * 1e4) / 1e4};
+      out["landmarks"] = std::move(marks);
+      json shown = json::array(), images = json::array();
+      for (const std::string &view : views) {
+        std::vector<std::pair<std::string, std::vector<unsigned char>>> cells;
+        if (auto reference = ReferenceCell(ReferenceDirForAsset(modelPath), view); !reference.empty())
+          cells.push_back({"REFERENCE", std::move(reference)});
+        cells.push_back({changed ? "BEFORE" : "CURRENT", before.Render(view, camera)});
+        if (changed)
+          cells.push_back({"AFTER", after.Render(view, camera)});
+        images.push_back({{"data", Base64Bytes(JoinPictures(view, cells).png)},
+                          {"mimeType", "image/png"}});
+        shown.push_back(view);
+      }
+      out["pictures"] = std::move(shown);
+      out["_mcpImages"] = std::move(images);
+      return out;
+    } catch (const std::exception &e) {
+      return Error(e.what());
+    }
+  }
   if (name == "set_surface_texture") {
     size_t i;
     if (!Index(args, "index", count, i))

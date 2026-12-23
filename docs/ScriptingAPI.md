@@ -968,6 +968,13 @@ Supaya karakter mengikuti referensi: `set_character_reference {"index": i, "mode
 `compare_character_reference {"index": i}` dan `edit_character` sampai mirip. Gambar kiri =
 referensi, kanan = karakter. Format model: .vrm, .glb, .gltf, .fbx, .pmx, .obj.
 
+Bentuk yang tidak terjangkau slider diubah dengan `sculpt_character`, mis.
+`{"index": i, "strokes": [{"tool": "move", "anchor": "jaw_l", "radius": 0.035,
+"delta": [-0.006, 0, 0]}]}`. Tool: `move`, `inflate`, `scale`, `rotate`, `smooth`.
+Titik ditentukan dengan `anchor` (nama titik), `pick` (`{"view": "face", "x": 0.5,
+"y": 0.6}` pada gambar), atau `position`. Tanpa `strokes` tool ini hanya menampilkan
+karakter, termasuk `closeup`. Goresan tersimpan di recipe; hapus dengan `remove`/`clear`.
+
 Bloom (glow lampu/neon, scene v1.21): `set_scene_environment {"bloomPreset":
 "neon_night"}` (`subtle`, `neon_night`, `dreamy`, `off`) atau `{"bloom":
 {"enabled": true, "threshold": 0.7, "intensity": 1.5, "radius": 0.9,

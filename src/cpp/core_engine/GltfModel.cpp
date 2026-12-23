@@ -480,6 +480,10 @@ private:
       return;
     }
     part.name = mat->name ? mat->name : (meshName ? meshName : "");
+    if (mat->alpha_mode == cgltf_alpha_mode_mask)
+      part.alphaCutoff = glm::clamp(mat->alpha_cutoff, 0.0f, 1.0f);
+    else if (mat->alpha_mode == cgltf_alpha_mode_blend)
+      part.alphaCutoff = 0.4f;
     const cgltf_texture *tex = nullptr;
     if (mat->has_pbr_metallic_roughness) {
       const auto &pbr = mat->pbr_metallic_roughness;

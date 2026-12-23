@@ -203,6 +203,7 @@ add_executable(IlmeeePlayer
     src/cpp/core_engine/AnimationRuntime.cpp
     src/cpp/core_engine/SpringBone.cpp
     src/cpp/core_engine/CharacterGenerator.cpp
+    src/cpp/core_engine/CharacterSculpt.cpp
     src/cpp/core_engine/AnimationController.cpp
     src/cpp/core_engine/NativeScripts.cpp src/cpp/core_engine/NativeScriptScene.cpp
     src/cpp/core_engine/ScriptWorkspace.cpp
@@ -326,6 +327,7 @@ set(ILMEEE_EDITOR_SOURCES
     src/cpp/core_engine/AnimationRuntime.cpp
     src/cpp/core_engine/SpringBone.cpp
     src/cpp/core_engine/CharacterGenerator.cpp
+    src/cpp/core_engine/CharacterSculpt.cpp
     src/cpp/core_engine/AnimationController.cpp
     src/cpp/core_engine/AudioEngine.cpp
     src/cpp/core_engine/VoiceCodec.cpp
