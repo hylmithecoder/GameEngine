@@ -1,3 +1,4 @@
+#include "../../../include/core_engine/CharacterReference.hpp"
 #include "../../../include/core_engine/Prefab.hpp"
 #include "../../../include/core_engine/SceneLoader.hpp"
 #include "../../../include/ui/MainWindow.hpp"
@@ -230,6 +231,13 @@ json CharacterLook(const json &args) {
     if (args.contains(key))
       look[key] = args[key];
   return look;
+}
+
+json ReferenceJson(const ilmeee::chargen::CharacterReference &reference) {
+  json out = json::object();
+  for (const auto &[view, v] : reference.views)
+    out[view] = {{"kind", v.kind}, {"source", v.source}};
+  return out;
 }
 
 const char *TriggerName(ilmeee::DialogTrigger trigger) {
@@ -1202,7 +1210,7 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
     if (spawn) {
       if (discoveredModels.empty())
         return Error("Asset downloaded to " + relDownloaded +
-                     ", but no .pmx/.fbx/.obj/.gltf/.glb 3D model was found to spawn");
+                     ", but no .pmx/.fbx/.obj/.gltf/.glb/.vrm 3D model was found to spawn");
       json spawnArgs = {{"kind", "model"},
                         {"path", discoveredModels.front().get<std::string>()}};
       if (!spawnName.empty())
@@ -1312,7 +1320,92 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
     std::string error;
     if (!ilmeee::chargen::LoadCharacterRecipe(recipePath, recipe, error))
       return Error(error);
-    return characterJson(i, recipePath, recipe);
+    json out = characterJson(i, recipePath, recipe);
+    out["reference"] = ReferenceJson(ilmeee::chargen::LoadCharacterReference(
+        ilmeee::chargen::ReferenceDirForAsset(sceneRenderer->GetMesh3DPath(i))));
+    return out;
+  }
+  if (name == "set_character_reference" || name == "compare_character_reference") {
+    const bool set = name == "set_character_reference";
+    if (const std::string bad =
+            set ? UnknownKey(args, {"index", "model", "frontYaw", "images", "faceCrop", "clear"})
+                : UnknownKey(args, {"index", "views"});
+        !bad.empty())
+      return Error("Unknown argument: " + bad);
+    size_t i;
+    if (!Index(args, "index", count, i))
+      return Error("Invalid object index");
+    const std::string modelPath = sceneRenderer->GetMesh3DPath(i);
+    if (ilmeee::chargen::FindCharacterRecipeForAsset(modelPath).empty())
+      return Error("This object is not a generated character (no .ilmeeechar.json next to its model)");
+    const std::string dir = ilmeee::chargen::ReferenceDirForAsset(modelPath);
+    std::string error;
+    json out = {{"index", i}};
+    json images = json::array();
+    if (set) {
+      if (CollabLockedByOther(i))
+        return Error("This object is being edited by someone else in the room");
+      const auto resolve = [&](const std::string &raw) {
+        std::filesystem::path p(raw);
+        if (p.is_relative() && !projectHandler.projectPath.empty())
+          p = std::filesystem::path(projectHandler.projectPath) / p;
+        return p.string();
+      };
+      ilmeee::chargen::ReferenceInput input;
+      if (!Optional(args, "model", input.model) || !Optional(args, "frontYaw", input.frontYaw) ||
+          !Optional(args, "clear", input.clear) || !std::isfinite(input.frontYaw))
+        return Error("Invalid argument type");
+      if (!input.model.empty())
+        input.model = resolve(input.model);
+      if (args.contains("images")) {
+        if (!args["images"].is_object())
+          return Error("images must be an object: view -> path");
+        for (const auto &[view, path] : args["images"].items()) {
+          if (!path.is_string() || path.get<std::string>().empty())
+            return Error("images." + view + " must be a file path");
+          input.images[view] = resolve(path.get<std::string>());
+        }
+      }
+      if (args.contains("faceCrop")) {
+        const json &crop = args["faceCrop"];
+        if (!crop.is_array() || crop.size() != 4 ||
+            !std::all_of(crop.begin(), crop.end(), [](const json &v) { return v.is_number(); }))
+          return Error("faceCrop must be [x, y, width, height]");
+        for (size_t k = 0; k < 4; ++k)
+          input.faceCrop[k] = crop[k].get<float>();
+        input.hasFaceCrop = true;
+      }
+      ilmeee::chargen::CharacterReference reference;
+      if (!ilmeee::chargen::SetCharacterReference(dir, input, reference, error))
+        return Error(error);
+      out["reference"] = ReferenceJson(reference);
+      if (reference.views.empty())
+        return out;
+      out["referenceDir"] = ProjectMediaPath(projectHandler.projectPath, dir);
+      out["note"] = "Pictures show reference | current character; refine with edit_character, "
+                    "then compare_character_reference";
+    }
+    std::vector<std::string> views;
+    if (!set && args.contains("views")) {
+      if (!args["views"].is_array())
+        return Error("views must be an array");
+      for (const json &v : args["views"]) {
+        if (!v.is_string())
+          return Error("views must contain strings");
+        views.push_back(v.get<std::string>());
+      }
+    }
+    std::vector<ilmeee::chargen::ReferencePicture> pictures;
+    if (!ilmeee::chargen::CompareCharacterReference(modelPath, dir, views, pictures, error))
+      return Error(error);
+    json shown = json::array();
+    for (const auto &p : pictures) {
+      shown.push_back(p.view);
+      images.push_back({{"data", Base64Bytes(p.png)}, {"mimeType", "image/png"}});
+    }
+    out["pictures"] = std::move(shown); // same order as the images
+    out["_mcpImages"] = std::move(images);
+    return out;
   }
   const auto uiName = [&](uint64_t id) -> json {
     if (!id)
@@ -2241,7 +2334,7 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
 
     if (kind == "model") {
       if (rawPath.empty())
-        return Error("path (.pmx/.fbx/.obj/.gltf/.glb) is required when kind is \"model\"");
+        return Error("path (.pmx/.fbx/.obj/.gltf/.glb/.vrm) is required when kind is \"model\"");
       std::filesystem::path resolved(rawPath);
       if (resolved.is_relative() && !projectHandler.projectPath.empty())
         resolved = std::filesystem::path(projectHandler.projectPath) / resolved;
@@ -2249,7 +2342,7 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
       if (!std::filesystem::is_regular_file(resolved, ec))
         return Error("Model file not found: " + rawPath);
       if (!ilmeee::IsModelPath(resolved.string()))
-        return Error("Model path must be .pmx, .fbx, .obj, .gltf or .glb");
+        return Error("Model path must be .pmx, .fbx, .obj, .gltf, .glb or .vrm");
       const bool ok = sceneRenderer->LoadModelFile(resolved.string());
       if (!ok || sceneRenderer->GetMesh3DCount() <= count)
         return Error("Failed to load model: " + rawPath);

@@ -424,14 +424,14 @@ AssetIconInfo SvgIconManager::ResolveAssetIcon(
 
   // 3D Models & Meshes
   if (ext == ".pmx" || ext == ".pmd" || ext == ".fbx" || ext == ".obj" ||
-      ext == ".gltf" || ext == ".glb" || ext == ".dae" || ext == ".stl" ||
+      ext == ".gltf" || ext == ".glb" || ext == ".vrm" || ext == ".dae" || ext == ".stl" ||
       ext == ".3ds" || ext == ".ply") {
     info.svgPath = "assets/icons/svg/ext_model.svg";
     info.accentColor = ImVec4(0.06f, 0.65f, 0.91f, 1.0f);
     info.badgeLabel = ToUpperAscii(ext.substr(1));
     info.isModelPreviewable =
         (ext == ".pmx" || ext == ".pmd" || ext == ".fbx" || ext == ".obj" ||
-         ext == ".gltf" || ext == ".glb" || ext == ".dae");
+         ext == ".gltf" || ext == ".glb" || ext == ".vrm" || ext == ".dae");
     return info;
   }
 

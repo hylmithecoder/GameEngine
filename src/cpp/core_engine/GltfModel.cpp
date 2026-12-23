@@ -590,11 +590,42 @@ bool CheckRequiredExtensions(const cgltf_data *data, std::string &error) {
   return true;
 }
 
+// VRM 0.x uses the "VRM" extension, VRM 1.0 "VRMC_vrm".
+bool IsVrm0(const cgltf_data *data) {
+  for (cgltf_size i = 0; i < data->extensions_used_count; ++i)
+    if (std::string(data->extensions_used[i]) == "VRMC_vrm")
+      return false;
+  for (cgltf_size i = 0; i < data->data_extensions_count; ++i)
+    if (data->data_extensions[i].name && std::string(data->data_extensions[i].name) == "VRM")
+      return true;
+  return false;
+}
+
+// Half a turn around Y.
+void TurnAround(Model &m) {
+  const auto turn = [](glm::vec3 &v) { v = {-v.x, v.y, -v.z}; };
+  for (Vertex &v : m.vertices) {
+    turn(v.pos);
+    turn(v.normal);
+  }
+  for (MorphTarget &t : m.morphTargets) {
+    for (glm::vec3 &d : t.positionDeltas)
+      turn(d);
+    for (glm::vec3 &d : t.normalDeltas)
+      turn(d);
+  }
+  for (SkeletonBone &b : m.skeleton)
+    turn(b.bindPosition);
+  const glm::vec3 lo = m.boundsMin, hi = m.boundsMax;
+  m.boundsMin = {-hi.x, lo.y, -hi.z};
+  m.boundsMax = {-lo.x, hi.y, -lo.z};
+}
+
 } // namespace
 
 bool IsGltfPath(const std::string &path) {
   const std::string e = Lower(fs::path(path).extension().string());
-  return e == ".gltf" || e == ".glb";
+  return e == ".gltf" || e == ".glb" || e == ".vrm";
 }
 
 bool Load(const std::string &path, Model &out, std::string &error) {
@@ -622,6 +653,8 @@ bool Load(const std::string &path, Model &out, std::string &error) {
     error = "no triangle geometry";
     return false;
   }
+  if (IsVrm0(data.p))
+    TurnAround(out);
   return true;
 }
 

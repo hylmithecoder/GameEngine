@@ -1,11 +1,13 @@
 #pragma once
-// Model previews for the asset Explorer (.pmx / .obj / .fbx).
+// Model previews for the asset Explorer (see ModelFormats.hpp).
 //
 // Rendering is a small CPU rasterizer (z-buffer, Lambert light, diffuse
 // texture, 2x supersampling) so it needs no Vulkan context and can run on a
 // background thread. Results are cached as PNG files under
 // ~/.ilmeeeengine/thumbnails, keyed by path + size + mtime, so a model is only
 // rendered again after it changes.
+
+#include "SoftwareRaster.hpp"
 
 #include <condition_variable>
 #include <deque>
@@ -17,6 +19,16 @@
 namespace ilmeee {
 
 bool IsPreviewableModel(const std::string &path);
+
+// Any supported model as plain triangles for the software rasterizer.
+struct PreviewMesh {
+  std::vector<glm::vec3> positions; // one per corner, 3 per triangle
+  std::vector<glm::vec2> uvs;       // top-left origin
+  std::vector<raster::Part> parts;
+  bool hasHead = false; // the rig has a head bone
+  glm::vec3 head{0.0f}; // its joint (base of the skull)
+};
+bool LoadPreviewMesh(const std::string &path, PreviewMesh &out, std::string &error);
 
 // Render `modelPath` to a transparent `size` x `size` PNG at `pngPath`.
 bool RenderModelThumbnail(const std::string &modelPath,

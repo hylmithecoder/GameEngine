@@ -17,13 +17,14 @@ inline std::string ModelExtension(const std::string &path) {
   return e;
 }
 
-// .pmx (MMD), .fbx, .obj, .gltf / .glb (glTF 2.0)
+// .pmx (MMD), .fbx, .obj, .gltf / .glb (glTF 2.0), .vrm (a .glb humanoid avatar)
 inline bool IsModelPath(const std::string &path) {
   const std::string e = ModelExtension(path);
-  return e == ".pmx" || e == ".fbx" || e == ".obj" || e == ".gltf" || e == ".glb";
+  return e == ".pmx" || e == ".fbx" || e == ".obj" || e == ".gltf" || e == ".glb" ||
+         e == ".vrm";
 }
 
 // For messages and tool descriptions.
-inline const char *ModelFormatList() { return ".pmx/.fbx/.obj/.gltf/.glb"; }
+inline const char *ModelFormatList() { return ".pmx/.fbx/.obj/.gltf/.glb/.vrm"; }
 
 } // namespace ilmeee

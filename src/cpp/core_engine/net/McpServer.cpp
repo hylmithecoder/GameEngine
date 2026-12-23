@@ -111,10 +111,10 @@ json ToolList() {
                       {"index"})}},
        {{"name", "create_object"},
         {"description",
-         "Create a primitive, 3D model (.pmx/.fbx/.obj/.gltf/.glb), audio source, video "
+         "Create a primitive, 3D model (.pmx/.fbx/.obj/.gltf/.glb/.vrm), audio source, video "
          "screen, light, camera, 3D text, or sprite (2D image) in the stopped editor scene; "
          "records Undo. For kind=\"model\", provide path (project-relative or "
-         "external .pmx/.fbx/.obj/.gltf/.glb file; see list_assets). For "
+         "external .pmx/.fbx/.obj/.gltf/.glb/.vrm file; see list_assets). For "
          "kind=\"audio_source\" or \"screen\", path optionally assigns the "
          "initial audio/video clip (local, external, or http(s):// stream URL). For "
          "kind=\"sprite\", path is the image file; 100 pixels = 1 unit, and in a 2D "
@@ -131,7 +131,7 @@ json ToolList() {
               {"path",
                {{"type", "string"},
                 {"description",
-                 "Model file path (.pmx/.fbx/.obj/.gltf/.glb) when kind=\"model\", or "
+                 "Model file path (.pmx/.fbx/.obj/.gltf/.glb/.vrm) when kind=\"model\", or "
                  "optional media clip path / http(s):// URL for audio_source "
                  "and screen, or image file for sprite."}}},
               {"name",
@@ -479,7 +479,7 @@ json ToolList() {
                     {"duration", {{"type", "number"}, {"minimum", 0.2}, {"maximum", 60}}},
                     {"intensity", {{"type", "number"}, {"minimum", 0}, {"maximum", 3}}},
                     {"name", {{"type", "string"}}}, {"ops", ops}, {"overwrite", {{"type", "boolean"}}}}, {"path", "index", "type"}));
-  add("download_asset", "Download a 3D model (.pmx/.fbx/.obj/.gltf/.glb), model archive (.zip/.tar.gz/.tgz/.tar.xz/.tar), texture, audio, video or animation asset from an http(s):// URL into the project's assets/ directory. Archives are safely extracted when extract=true (default) and scanned for 3D models and textures. Set spawn=true to immediately place the downloaded/extracted 3D model into the stopped editor scene.",
+  add("download_asset", "Download a 3D model (.pmx/.fbx/.obj/.gltf/.glb/.vrm), model archive (.zip/.tar.gz/.tgz/.tar.xz/.tar), texture, audio, video or animation asset from an http(s):// URL into the project's assets/ directory. Archives are safely extracted when extract=true (default) and scanned for 3D models and textures. Set spawn=true to immediately place the downloaded/extracted 3D model into the stopped editor scene.",
       ObjectSchema({{"url", {{"type", "string"}, {"minLength", 8}, {"description", "http:// or https:// URL of the asset or archive to download"}}},
                     {"destination", {{"type", "string"}, {"description", "Optional project-relative path under assets/ (file path or target directory)"}}},
                     {"extract", {{"type", "boolean"}, {"description", "Auto-extract .zip/.tar.gz/.tgz/.tar.xz/.tar archives (default true)"}}},
@@ -721,6 +721,21 @@ json ToolList() {
                     {"colors", characterColors},
                     {"details", characterDetails},
                     {"refreshSpringBones", {{"type", "boolean"}, {"description", "Set up hair/skirt physics again, replacing manual spring bone tuning (default false)"}}}},
+                   {"index"}));
+  const json referenceImage = {{"type", "string"}, {"description", "PNG or JPG path (project-relative or absolute)"}};
+  add("set_character_reference",
+      "Give a generated character a visual reference to follow: concept art images and/or a 3D model (.vrm/.glb/.gltf/.fbx/.pmx/.obj), which is rendered from the front, side, back and face. Returns each reference view next to the current character so you can see them. They are stored in the character's reference/ folder; the 3D model itself is not copied. New views replace old ones, use clear when switching to another design. Does not change the character. Workflow: generate_character from the closest preset -> set_character_reference -> compare_character_reference -> edit_character -> compare again until it is as close as the catalog allows, then tell the user which features have no matching part.",
+      ObjectSchema({{"index", index},
+                    {"model", {{"type", "string"}, {"description", "3D model path (project-relative or absolute); fills all four views"}}},
+                    {"frontYaw", {{"type", "number"}, {"minimum", -360}, {"maximum", 360}, {"description", "Turn the camera around the model in degrees if its front view shows the wrong side, e.g. 180 (default 0)"}}},
+                    {"images", ObjectSchema({{"front", referenceImage}, {"side", referenceImage}, {"back", referenceImage}, {"face", referenceImage}})},
+                    {"faceCrop", {{"type", "array"}, {"items", unit}, {"minItems", 4}, {"maxItems", 4}, {"description", "[x, y, width, height] of the face in the front image, as fractions 0..1 from the top left; used as the face view"}}},
+                    {"clear", {{"type", "boolean"}, {"description", "Forget the previous reference first (alone: just remove it)"}}}},
+                   {"index"}));
+  add("compare_character_reference",
+      "See a generated character next to its reference: one picture per view, reference on the left and the character on the right, body and face at matching scale. The character is drawn in its rest pose with plain shading, so compare proportions, hair shape, outfit and palette rather than lighting; use spectate_world for the final look. Read-only.",
+      ObjectSchema({{"index", index},
+                    {"views", {{"type", "array"}, {"items", {{"type", "string"}, {"enum", {"front", "side", "back", "face"}}}}, {"description", "Only these views (default: all that have a reference)"}}}},
                    {"index"}));
   return tools;
 }
@@ -978,7 +993,9 @@ bool McpServer::Start(int port, std::string token, std::string &error,
             : (name == "spectate_world" || name == "preview_animation" ||
                name == "set_ui_element" || name == "create_ui_element" ||
                name == "create_object" || name == "set_surface_texture" ||
-               name == "generate_character" || name == "edit_character")
+               name == "generate_character" || name == "edit_character" ||
+               name == "set_character_reference" ||
+               name == "compare_character_reference")
                 ? 60
                 : 20;
         if (future.wait_for(std::chrono::seconds(waitSec)) !=

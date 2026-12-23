@@ -31,23 +31,31 @@ constexpr int kSupersample = 2;
 using raster::Part;
 using raster::ResolveFile;
 
-struct ThumbMesh {
-  std::vector<glm::vec3> positions; // one per corner, 3 per triangle
-  std::vector<glm::vec2> uvs;       // top-left origin
-  std::vector<Part> parts;
-};
-
 std::string Lowercase(std::string text) {
   std::transform(text.begin(), text.end(), text.begin(),
                  [](unsigned char c) { return (char)std::tolower(c); });
   return text;
 }
 
-bool LoadPmxThumb(const std::string &path, ThumbMesh &out) {
+// "Head", "mixamorig:Head", "J_Bip_C_Head", ... but not "HeadTop_End".
+void NoteHead(const std::string &bone, const glm::vec3 &position, PreviewMesh &out) {
+  const std::string n = Lowercase(bone);
+  if (out.hasHead || !(n == "頭" || (n.size() >= 4 && n.compare(n.size() - 4, 4, "head") == 0)))
+    return;
+  out.hasHead = true;
+  out.head = position;
+}
+
+bool LoadPmxThumb(const std::string &path, PreviewMesh &out) {
   pmx::PMXModel model;
   if (!pmx::LoadPMX(path, model))
     return false;
   const fs::path dir = fs::path(path).parent_path();
+  for (const auto &b : model.bones) {
+    const glm::vec3 at(b.position.x, b.position.y, -b.position.z);
+    NoteHead(b.nameJP, at, out);
+    NoteHead(b.nameEN, at, out);
+  }
   uint32_t offset = 0;
   for (const auto &mat : model.materials) {
     if (mat.indexCount <= 0)
@@ -107,7 +115,7 @@ void LoadMtl(const fs::path &file, std::unordered_map<std::string, Part> &out) {
   }
 }
 
-bool LoadObjThumb(const std::string &path, ThumbMesh &out) {
+bool LoadObjThumb(const std::string &path, PreviewMesh &out) {
   std::ifstream in(path);
   if (!in)
     return false;
@@ -179,7 +187,7 @@ bool LoadObjThumb(const std::string &path, ThumbMesh &out) {
   return !out.positions.empty();
 }
 
-bool LoadFbxThumb(const std::string &path, ThumbMesh &out) {
+bool LoadFbxThumb(const std::string &path, PreviewMesh &out) {
   ufbx_load_opts opts{};
   opts.target_axes = ufbx_axes_right_handed_y_up;
   opts.target_unit_meters = 1.0f;
@@ -191,6 +199,12 @@ bool LoadFbxThumb(const std::string &path, ThumbMesh &out) {
   auto text = [](ufbx_string s) {
     return std::string(s.data ? s.data : "", s.length);
   };
+  for (size_t ni = 0; ni < scene->nodes.count; ++ni) {
+    const ufbx_node *node = scene->nodes.data[ni];
+    const ufbx_vec3 at = node->node_to_world.cols[3];
+    if (node->bone)
+      NoteHead(text(node->name), {(float)at.x, (float)at.y, (float)at.z}, out);
+  }
   for (size_t mi = 0; mi < scene->meshes.count; ++mi) {
     ufbx_mesh *mesh = scene->meshes.data[mi];
     if (mesh->faces.count == 0)
@@ -257,11 +271,12 @@ bool LoadFbxThumb(const std::string &path, ThumbMesh &out) {
 }
 
 // glTF is indexed; the rasterizer wants one position per corner.
-bool LoadGltfThumb(const std::string &path, ThumbMesh &out) {
+bool LoadGltfThumb(const std::string &path, PreviewMesh &out, std::string &error) {
   gltf::Model model;
-  std::string error;
   if (!gltf::Load(path, model, error))
     return false;
+  for (const auto &b : model.skeleton)
+    NoteHead(b.name, b.bindPosition, out);
   for (const auto &p : model.parts) {
     Part part;
     part.first = (uint32_t)out.positions.size();
@@ -283,20 +298,26 @@ bool LoadGltfThumb(const std::string &path, ThumbMesh &out) {
 
 bool IsPreviewableModel(const std::string &path) { return IsModelPath(path); }
 
+bool LoadPreviewMesh(const std::string &path, PreviewMesh &out, std::string &error) {
+  out = {};
+  error.clear();
+  const std::string ext = ModelExtension(path);
+  const bool loaded = ext == ".pmx"            ? LoadPmxThumb(path, out)
+                      : ext == ".obj"          ? LoadObjThumb(path, out)
+                      : ext == ".fbx"          ? LoadFbxThumb(path, out)
+                      : gltf::IsGltfPath(path) ? LoadGltfThumb(path, out, error)
+                                               : false;
+  if (!loaded && error.empty())
+    error = "no geometry";
+  return loaded;
+}
+
 bool RenderModelThumbnail(const std::string &modelPath,
                           const std::string &pngPath, int size,
                           std::string &error) {
-  ThumbMesh mesh;
-  const std::string ext = Lowercase(fs::path(modelPath).extension().string());
-  const bool loaded = ext == ".pmx"   ? LoadPmxThumb(modelPath, mesh)
-                      : ext == ".obj" ? LoadObjThumb(modelPath, mesh)
-                      : ext == ".fbx" ? LoadFbxThumb(modelPath, mesh)
-                      : (ext == ".gltf" || ext == ".glb") ? LoadGltfThumb(modelPath, mesh)
-                                                          : false;
-  if (!loaded) {
-    error = "no geometry";
+  PreviewMesh mesh;
+  if (!LoadPreviewMesh(modelPath, mesh, error))
     return false;
-  }
 
   // Three-quarter view from the front (+Z), slightly above, orthographic.
   const raster::View view = raster::MakeView(30.0f, 15.0f);

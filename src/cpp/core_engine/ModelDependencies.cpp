@@ -159,8 +159,8 @@ bool ListModelDependencies(const fs::path &model,
     return PmxDeps(model, c, error);
   if (ext == ".fbx")
     return FbxDeps(model, c, error);
-  if (ext == ".gltf" || ext == ".glb") {
-    // .bin buffers and image files next to a .gltf (a .glb is usually
+  if (gltf::IsGltfPath(model.string())) {
+    // .bin buffers and image files next to a .gltf (a .glb / .vrm is usually
     // self-contained and lists nothing).
     std::vector<gltf::Dependency> deps;
     std::string err;

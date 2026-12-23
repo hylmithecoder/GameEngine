@@ -83,6 +83,7 @@ set(MAIN_PROJECT_SOURCE
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/Check_Environment.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/Discordrich.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/PMXLoader.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/CharacterReference.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/ModelThumbnail.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/SoftwareRaster.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/GifWriter.cpp

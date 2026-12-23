@@ -2666,7 +2666,7 @@ bool SceneRenderer::LoadModelFile(const std::string &path) {
     return LoadPMXMesh(path);
   if (ext == ".fbx")
     return LoadFbxMesh(path);
-  if (ext == ".gltf" || ext == ".glb")
+  if (ilmeee::gltf::IsGltfPath(path))
     return LoadGltfMesh(path);
   return LoadObjMesh(path);
 }

@@ -369,6 +369,19 @@ target_link_libraries(TestCharacterGenerator PRIVATE ilmeee_gltf stb_impl PkgCon
 target_compile_definitions(TestCharacterGenerator PRIVATE
     ILMEEE_TEST_TEMPLATES="${CMAKE_SOURCE_DIR}/assets/character_templates")
 
+# Character references: software-rendered, so optimized in Debug builds too.
+set_source_files_properties(src/cpp/core_engine/CharacterReference.cpp
+    src/cpp/core_engine/SoftwareRaster.cpp PROPERTIES
+    COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O2>")
+add_executable(TestCharacterReference test/TestCharacterReference.cpp
+    src/cpp/core_engine/CharacterReference.cpp src/cpp/core_engine/CharacterGenerator.cpp
+    src/cpp/core_engine/ModelThumbnail.cpp src/cpp/core_engine/SoftwareRaster.cpp
+    src/cpp/core_engine/PMXLoader.cpp)
+target_include_directories(TestCharacterReference PRIVATE ${JSON_DIR} ${STB_INCLUDE_DIRS})
+target_link_libraries(TestCharacterReference PRIVATE ilmeee_gltf ufbx stb_impl PkgConfig::SDL3)
+target_compile_definitions(TestCharacterReference PRIVATE
+    ILMEEE_TEST_TEMPLATES="${CMAKE_SOURCE_DIR}/assets/character_templates")
+
 add_executable(TestPhysics test/TestPhysics.cpp src/cpp/core_engine/PhysicsWorld.cpp)
 target_link_libraries(TestPhysics PRIVATE glm::glm)
 

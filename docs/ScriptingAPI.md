@@ -963,6 +963,11 @@ dengan `spectate_world {"target": index}`, perhalus dengan `edit_character`
 baca recipe dengan `get_character_recipe`, lalu `save_scene`. Undo tidak
 mengembalikan file hasil bake.
 
+Supaya karakter mengikuti referensi: `set_character_reference {"index": i, "model": "ref.vrm"}`
+(atau `"images": {"front": "depan.png"}` + `"faceCrop": [x, y, w, h]`), lalu ulangi
+`compare_character_reference {"index": i}` dan `edit_character` sampai mirip. Gambar kiri =
+referensi, kanan = karakter. Format model: .vrm, .glb, .gltf, .fbx, .pmx, .obj.
+
 Bloom (glow lampu/neon, scene v1.21): `set_scene_environment {"bloomPreset":
 "neon_night"}` (`subtle`, `neon_night`, `dreamy`, `off`) atau `{"bloom":
 {"enabled": true, "threshold": 0.7, "intensity": 1.5, "radius": 0.9,

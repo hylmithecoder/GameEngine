@@ -64,9 +64,13 @@ struct Model {
   std::vector<std::string> warnings; // features that were skipped
 };
 
-// True for .gltf / .glb (case-insensitive).
+// True for .gltf / .glb / .vrm (case-insensitive).
 bool IsGltfPath(const std::string &path);
 
+// VRM 0.x avatars face -Z by specification; they are turned to +Z like VRM 1.0
+// and every other model. Only the glTF part of a VRM is read (no MToon,
+// expressions or VRM spring bones).
+//
 // Loads every mesh instance of the default scene (all scenes if none is
 // marked default) with its node transform baked in.
 bool Load(const std::string &path, Model &out, std::string &error);

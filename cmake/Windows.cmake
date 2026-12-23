@@ -369,6 +369,7 @@ set(ILMEEE_EDITOR_SOURCES
     src/cpp/core_engine/Check_Environment.cpp
     src/cpp/core_engine/Discordrich.cpp
     src/cpp/core_engine/PMXLoader.cpp
+    src/cpp/core_engine/CharacterReference.cpp
     src/cpp/core_engine/ModelThumbnail.cpp
     src/cpp/core_engine/SoftwareRaster.cpp
     src/cpp/core_engine/GifWriter.cpp

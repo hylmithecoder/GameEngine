@@ -3897,8 +3897,8 @@ void MainWindow::HandleSearch() {
     };
     applyPreset("All Assets", "");
     Separator();
-    applyPreset("3D Models (.pmx, .fbx, .obj, .gltf, .glb)",
-                ".pmx .pmd .fbx .obj .gltf .glb .dae .stl");
+    applyPreset("3D Models (.pmx, .fbx, .obj, .gltf, .glb, .vrm)",
+                ".pmx .pmd .fbx .obj .gltf .glb .vrm .dae .stl");
     applyPreset("Blender Files (.blend, .blend1)", ".blend .blend1 .blend2");
     applyPreset("C++ & Scripts (.cpp, .hpp, .h, .c, .lua, .py)",
                 ".cpp .cc .cxx .c .hpp .h .lua .py .sh");
