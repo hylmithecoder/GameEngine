@@ -34,10 +34,11 @@
 #endif
 #include <atomic>
 #include <list>
-#include <mutex>
-#include <thread>
 #include <memory>
+#include <mutex>
+#include <set>
 #include <sys/types.h>
+#include <thread>
 #include <unordered_set>
 #include <vector>
 #define IMGUI_HAS_DOCK
@@ -449,6 +450,17 @@ public:
   std::vector<std::string> collabMergeRoomWins;        // "key\x1fslot" taken from the room
   std::vector<CollabConflict> collabConflicts;
   std::vector<std::string> collabRecentFiles; // last synced files, for the panel
+  // Remote objects / surface textures whose asset files have not finished
+  // downloading yet; retried once CollabFileSync finishes a download batch.
+  struct CollabPendingEntity {
+    ilmeee::net::CollabOp op;
+    std::string externalPath;
+    bool logged = false;
+  };
+  std::unordered_map<uint64_t, CollabPendingEntity> collabPendingEntities;
+  std::unordered_map<uint64_t, std::vector<ilmeee::SurfaceTexture>> collabPendingTextures;
+  std::set<std::string> collabDownloadedBatch;
+  float collabPendingRefreshTimer = 0.0f;
   // projectHandler.assetTreeVersion last seen: every import / new file
   // rebuilds the asset tree, so a change means "scan + upload now".
   uint64_t collabSeenTreeVersion = 0;
@@ -459,6 +471,11 @@ public:
   void RenderCollabMergeDialog();
   void StartCollabFiles();
   void UpdateCollabFiles();
+  void CollabProcessDownloadedFiles(const std::set<std::string> &downloaded);
+  void CollabRetryPendingAssets(std::unordered_set<uint64_t> *loadedIds = nullptr);
+  void CollabBeginFileWrite();
+  void CollabEndFileWrite();
+  void CollabKickFiles();
   void CollabOnSceneSaved(const std::string &path);
   // Edit locks + live presence (cameras, cursors, selections) of the other
   // editors in the room. The selected object is locked for us while we keep

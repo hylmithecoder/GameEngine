@@ -59,6 +59,8 @@ void CollabFileSync::Start(const CollabFileSyncOptions &options) {
     status_.running = true;
     status_.phase = "Starting";
     kicked_ = true;
+    forceRefresh_ = false;
+    localWrites_ = 0;
   }
   LoadBase();
   thread_ = std::thread([this] { Run(); });
@@ -90,6 +92,35 @@ void CollabFileSync::Kick() {
     kicked_ = true;
   }
   wake_.notify_all();
+}
+
+void CollabFileSync::RequestRefresh() {
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    forceRefresh_ = true;
+    kicked_ = true;
+  }
+  wake_.notify_all();
+}
+
+void CollabFileSync::BeginLocalWrite() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  ++localWrites_;
+}
+
+void CollabFileSync::EndLocalWrite() {
+  bool kick = false;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (localWrites_ > 0)
+      --localWrites_;
+    if (localWrites_ == 0) {
+      kicked_ = true;
+      kick = true;
+    }
+  }
+  if (kick)
+    wake_.notify_all();
 }
 
 std::vector<CollabFileEvent> CollabFileSync::Poll() {
@@ -150,15 +181,18 @@ void CollabFileSync::SaveBase() {
   fs::rename(tmp, file, ec);
 }
 
-void CollabFileSync::ApplyRemoteEvents() {
+bool CollabFileSync::ApplyRemoteEvents() {
   std::vector<json> events;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     events.swap(remoteEvents_);
   }
+  bool needRefresh = false;
   for (const json &e : events) {
     if (!e.is_object())
       continue;
+    if (e.value("refresh", false))
+      needRefresh = true;
     if (auto s = e.find("set"); s != e.end() && s->is_array())
       for (const auto &f : *s) {
         if (!f.is_object())
@@ -187,6 +221,7 @@ void CollabFileSync::ApplyRemoteEvents() {
         remote_.erase(path);
       }
   }
+  return needRefresh;
 }
 
 void CollabFileSync::Run() {
@@ -194,7 +229,16 @@ void CollabFileSync::Run() {
   auto lastFull = clock::now() - std::chrono::hours(1);
   int failures = 0;
   while (!stop_) {
-    const bool full = !haveRemote_ ||
+    bool forceRefresh = false;
+    {
+      std::unique_lock<std::mutex> lock(mutex_);
+      wake_.wait(lock, [this] { return stop_.load() || localWrites_ == 0; });
+      if (stop_)
+        break;
+      forceRefresh = forceRefresh_;
+      forceRefresh_ = false;
+    }
+    const bool full = !haveRemote_ || forceRefresh ||
                       clock::now() - lastFull >= std::chrono::duration<double>(opt_.fullRefreshSecs);
     if (full)
       lastFull = clock::now();
@@ -213,8 +257,9 @@ void CollabFileSync::Run() {
                  : opt_.intervalSecs;
     std::unique_lock<std::mutex> lock(mutex_);
     wake_.wait_for(lock, std::chrono::duration<double>(wait),
-                   [this] { return stop_.load() || kicked_; });
-    kicked_ = false;
+                   [this] { return stop_.load() || (kicked_ && localWrites_ == 0); });
+    if (localWrites_ == 0)
+      kicked_ = false;
   }
 }
 
@@ -226,6 +271,9 @@ void CollabFileSync::Round(bool fullRefresh) {
     status_.lastError = why;
     status_.phase = "Waiting";
   };
+
+  if (!fullRefresh && ApplyRemoteEvents())
+    fullRefresh = true;
 
   if (fullRefresh) {
     SetPhase("Reading file list");
@@ -246,8 +294,12 @@ void CollabFileSync::Round(bool fullRefresh) {
       remote_[f.path] = std::move(f);
     pendingEcho_.clear();
     haveRemote_ = true;
-  } else {
-    ApplyRemoteEvents();
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (localWrites_ > 0)
+      return; // wait until the multi-file local write finishes
   }
 
   SetPhase("Scanning");
@@ -306,6 +358,7 @@ void CollabFileSync::Round(bool fullRefresh) {
   // 2. Downloads.
   if (!plan.download.empty())
     SetPhase("Downloading");
+  bool anyDownloaded = false;
   for (const SyncFile &rf : plan.download) {
     if (stop_)
       return;
@@ -317,8 +370,11 @@ void CollabFileSync::Round(bool fullRefresh) {
     }
     base_[rf.path] = rf.hash;
     changedBase = true;
+    anyDownloaded = true;
     Emit({CollabFileEvent::Kind::Downloaded, rf.path, {}, {}, false});
   }
+  if (anyDownloaded)
+    Emit({CollabFileEvent::Kind::BatchDone, {}, {}, {}, false});
 
   // 3. Deleted by a peer: into the trash folder, not gone.
   for (const std::string &p : plan.removeLocal) {
@@ -342,34 +398,41 @@ void CollabFileSync::Round(bool fullRefresh) {
 
   // 4. Our changes.
   if (uploadsAllowed && (!plan.upload.empty() || !plan.removeRemote.empty())) {
-    SetPhase("Uploading");
-    bool forbidden = false;
-    const std::string why = PushProjectChanges(opt_.url, opt_.token, opt_.room, opt_.projectDir,
-                                               plan.upload, plan.removeRemote, opt_.by,
-                                               &forbidden, &stop_);
-    if (why.empty()) {
-      for (const SyncFile &f : plan.upload) {
-        remote_[f.path] = f;
-        base_[f.path] = f.hash;
-        pendingEcho_[f.path] = f.hash;
-        Emit({CollabFileEvent::Kind::Uploaded, f.path, {}, {}, false});
-      }
-      for (const std::string &p : plan.removeRemote) {
-        remote_.erase(p);
-        base_.erase(p);
-        pendingEcho_[p] = std::string();
-        Emit({CollabFileEvent::Kind::Uploaded, p, {}, "deleted", false});
-      }
-      changedBase = true;
-    } else if (forbidden) {
+    bool writing = false;
+    {
       std::lock_guard<std::mutex> lock(mutex_);
-      status_.uploadsAllowed = false;
-      out_.push_back({CollabFileEvent::Kind::Log, {}, {},
-                      "file sync: this server does not store project files; your saves "
-                      "and imports stay on this computer (" + why + ")",
-                      true});
-    } else if (firstError.empty()) {
-      firstError = why;
+      writing = localWrites_ > 0;
+    }
+    if (!writing) {
+      SetPhase("Uploading");
+      bool forbidden = false;
+      const std::string why = PushProjectChanges(opt_.url, opt_.token, opt_.room, opt_.projectDir,
+                                                 plan.upload, plan.removeRemote, opt_.by,
+                                                 &forbidden, &stop_);
+      if (why.empty()) {
+        for (const SyncFile &f : plan.upload) {
+          remote_[f.path] = f;
+          base_[f.path] = f.hash;
+          pendingEcho_[f.path] = f.hash;
+          Emit({CollabFileEvent::Kind::Uploaded, f.path, {}, {}, false});
+        }
+        for (const std::string &p : plan.removeRemote) {
+          remote_.erase(p);
+          base_.erase(p);
+          pendingEcho_[p] = std::string();
+          Emit({CollabFileEvent::Kind::Uploaded, p, {}, "deleted", false});
+        }
+        changedBase = true;
+      } else if (forbidden) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        status_.uploadsAllowed = false;
+        out_.push_back({CollabFileEvent::Kind::Log, {}, {},
+                        "file sync: this server does not store project files; your saves "
+                        "and imports stay on this computer (" + why + ")",
+                        true});
+      } else if (firstError.empty()) {
+        firstError = why;
+      }
     }
   }
 

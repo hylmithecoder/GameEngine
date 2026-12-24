@@ -39,6 +39,9 @@ public:
   VkDescriptorSet GetUiTextureDescriptor(const std::string &path) {
     return textureManager.GetTextureDescriptor(path);
   }
+  bool ReloadTexture(const std::string &path) {
+    return textureManager.ReloadTexture(path);
+  }
 
   enum class EditMode { SELECT, MOVE, ROTATE, SCALE };
 

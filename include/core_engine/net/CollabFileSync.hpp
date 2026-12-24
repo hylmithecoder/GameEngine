@@ -52,6 +52,7 @@ struct CollabFileEvent {
   enum class Kind {
     Log,        // message only
     Downloaded, // path now holds the server's version (reload it)
+    BatchDone,  // all downloads of this sync round are now on disk
     Removed,    // path was deleted by a peer (moved to collab-trash)
     Uploaded,   // our change went out
     Conflict,   // path changed on both sides; ours is at `other`
@@ -93,6 +94,12 @@ public:
   void NotifyRemote(const json &payload);
   // Scan now instead of at the next tick (after the editor saved something).
   void Kick();
+  // Re-read the full server manifest now (e.g. while waiting for a missing asset).
+  void RequestRefresh();
+  // Hold scanning while a multi-file local write (e.g. character bake) is in
+  // progress so peers receive all files together in one PATCH, then kick when done.
+  void BeginLocalWrite();
+  void EndLocalWrite();
 
   std::vector<CollabFileEvent> Poll();
   CollabFileStatus Status() const;
@@ -100,7 +107,7 @@ public:
 private:
   void Run();
   void Round(bool fullRefresh);
-  void ApplyRemoteEvents();
+  bool ApplyRemoteEvents();
   void LoadBase();
   void SaveBase();
   void Emit(CollabFileEvent e);
@@ -112,6 +119,8 @@ private:
   mutable std::mutex mutex_;
   std::condition_variable wake_;
   bool kicked_ = false;
+  bool forceRefresh_ = false;
+  int localWrites_ = 0;
   std::vector<json> remoteEvents_;     // guarded by mutex_
   std::vector<CollabFileEvent> out_;   // guarded by mutex_
   CollabFileStatus status_;            // guarded by mutex_

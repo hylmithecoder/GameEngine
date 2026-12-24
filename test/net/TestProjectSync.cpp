@@ -12,6 +12,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <set>
 #include <string>
 #include <type_traits>
 
@@ -277,6 +278,54 @@ int main() {
       WriteFile(a / "assets/new.png", "imported");
       CHECK(waitFor([&] { return ReadFile(b / "scripts/Player.cpp") == "int v = 2; // saved by ana"; }));
       CHECK(waitFor([&] { return ReadFile(b / "assets/new.png") == "imported"; }));
+      // Drain prior events on peer B before testing atomic multi-file bake + BatchDone.
+      (void)sb.Poll();
+      sa.BeginLocalWrite();
+      WriteFile(a / "assets/characters/hero/hero.bin", "bin bytes");
+      WriteFile(a / "assets/characters/hero/hero.gltf", "{\"asset\":{\"version\":\"2.0\"}}");
+      // While local write is active, peer A must NOT upload half the bundle.
+      std::this_thread::sleep_for(std::chrono::milliseconds(500));
+      CHECK(!fs::exists(b / "assets/characters/hero/hero.gltf"));
+      WriteFile(a / "assets/characters/hero/hero_skin.png", "skin png");
+      WriteFile(a / "assets/characters/hero/hero_idle.ilmeeeanim", "idle clip");
+      sa.EndLocalWrite();
+      std::set<std::string> gotBundle;
+      bool sawBatchDone = false;
+      CHECK(waitFor([&] {
+        for (const auto &e : sb.Poll()) {
+          if (e.kind == CollabFileEvent::Kind::Downloaded)
+            gotBundle.insert(e.path);
+          else if (e.kind == CollabFileEvent::Kind::BatchDone && gotBundle.size() >= 4)
+            sawBatchDone = true;
+        }
+        return sawBatchDone;
+      }));
+      CHECK(gotBundle.count("assets/characters/hero/hero.gltf") == 1);
+      CHECK(gotBundle.count("assets/characters/hero/hero.bin") == 1);
+      CHECK(gotBundle.count("assets/characters/hero/hero_skin.png") == 1);
+      CHECK(gotBundle.count("assets/characters/hero/hero_idle.ilmeeeanim") == 1);
+      CHECK(ReadFile(b / "assets/characters/hero/hero_skin.png") == "skin png");
+      // RequestRefresh pulls remote changes immediately without waiting for pollInterval.
+      sb.Stop();
+      CollabFileSyncOptions obSlow{url, token, room4, b, "budi", 30.0, 60.0};
+      sb.Start(obSlow);
+      CHECK(waitFor([&] { return sb.Status().phase == "Up to date"; }));
+      (void)sa.Poll();
+      WriteFile(a / "assets/characters/hero/hero_skin.png", "skin png v2");
+      sa.Kick();
+      bool uploadedV2 = false;
+      CHECK(waitFor([&] {
+        for (const auto &e : sa.Poll())
+          if (e.kind == CollabFileEvent::Kind::Uploaded &&
+              e.path == "assets/characters/hero/hero_skin.png")
+            uploadedV2 = true;
+        return uploadedV2;
+      }));
+      sb.RequestRefresh();
+      CHECK(waitFor([&] { return ReadFile(b / "assets/characters/hero/hero_skin.png") == "skin png v2"; }));
+      sb.Stop();
+      sb.Start(ob);
+      std::this_thread::sleep_for(std::chrono::milliseconds(500));
       fs::remove(b / "assets/hero.png");
       CHECK(waitFor([&] { return !fs::exists(a / "assets/hero.png"); }));
       CHECK(fs::exists(a / ".ilmeee/collab-trash")); // kept, not lost

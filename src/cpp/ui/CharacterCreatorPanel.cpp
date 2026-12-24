@@ -640,6 +640,14 @@ std::string Stats(const BakeResult &r) {
                 r.triangleCount, r.boneCount);
   return text;
 }
+
+// Pause collab file scanning while multi-file character bakes write to disk,
+// then kick upload immediately so peers receive the whole bundle in one batch.
+struct ScopedFileWrite {
+  MainWindow &win;
+  explicit ScopedFileWrite(MainWindow &w) : win(w) { win.CollabBeginFileWrite(); }
+  ~ScopedFileWrite() { win.CollabEndFileWrite(); }
+};
 } // namespace
 
 fs::path CharacterCreatorPanel::NewOutputDir(const MainWindow &win, const std::string &name) {
@@ -660,6 +668,7 @@ int CharacterCreatorPanel::Spawn(MainWindow &win, const CharacterRecipe &recipe,
                                  BakeResult &baked, std::string &warning, std::string &error) {
   SceneRenderer &scene = *win.sceneRenderer;
   const fs::path dir = NewOutputDir(win, recipe.name);
+  ScopedFileWrite writeGuard(win);
   if (!BakeCharacter(recipe, catalog, dir.string(), baked, error))
     return -1;
   const size_t index = scene.GetMesh3DCount();
@@ -697,8 +706,11 @@ int CharacterCreatorPanel::Spawn(MainWindow &win, const CharacterRecipe &recipe,
   }
 
   win.SelectMesh(index, -1);
-  if (!win.projectHandler.projectPath.empty())
+  if (!win.projectHandler.projectPath.empty()) {
+    win.projectHandler.rootAsset =
+        win.projectHandler.BuildAssetTree(win.projectHandler.projectPath);
     win.projectHandler.isOpenedProject = true; // refresh the Explorer
+  }
   win.PushMessage("[SUCCESS] Character created: " + baked.gltfPath);
   return (int)index;
 }
@@ -722,8 +734,11 @@ bool CharacterCreatorPanel::Rebake(MainWindow &win, size_t meshIndex, CharacterR
     error = "Rename the character files to letters, digits, '-' and '_' to edit them.";
     return false;
   }
-  if (!BakeCharacter(recipe, catalog, recipeFile.parent_path().string(), baked, error))
-    return false;
+  {
+    ScopedFileWrite writeGuard(win);
+    if (!BakeCharacter(recipe, catalog, recipeFile.parent_path().string(), baked, error))
+      return false;
+  }
 
   // Copies of the object show the same files, so they are reloaded as well.
   bool ok = true;

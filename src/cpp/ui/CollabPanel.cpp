@@ -42,10 +42,11 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr float kXformInterval = 0.05f;  // live transform rate (20 Hz)
-constexpr float kFullInterval = 1.0f;    // safety full diff
+constexpr float kXformInterval = 0.05f;   // live transform rate (20 Hz)
+constexpr float kFullInterval = 1.0f;     // safety full diff
 constexpr float kPresenceInterval = 0.1f; // cursor/camera rate (10 Hz, only on change)
 constexpr float kLockIdleYield = 30.0f;   // hand a held lock to the queue after this idle
+constexpr float kPendingRefreshInterval = 4.0f; // retry / pull manifest while waiting for assets
 
 fs::path CollabSettingsPath() { return ilmeee::UserDataRoot() / "collab.json"; }
 
@@ -82,6 +83,34 @@ bool SameTextures(const std::vector<ilmeee::SurfaceTexture> &a,
     if (a[i].surfaceIndex != b[i].surfaceIndex || a[i].texturePath != b[i].texturePath)
       return false;
   return true;
+}
+
+std::string LowerExt(const std::string &p) {
+  std::string ext = fs::path(p).extension().string();
+  for (auto &c : ext)
+    c = (char)std::tolower((unsigned char)c);
+  return ext;
+}
+
+bool IsImagePath(const std::string &p) {
+  const std::string ext = LowerExt(p);
+  return ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tga" || ext == ".bmp" ||
+         ext == ".webp" || ext == ".gif" || ext == ".hdr";
+}
+
+bool IsModelCompanionPath(const std::string &p) {
+  const std::string ext = LowerExt(p);
+  return ext == ".bin" || ext == ".mtl";
+}
+
+std::string ParentDirRel(const std::string &p) {
+  const size_t slash = p.rfind('/');
+  return slash == std::string::npos ? std::string() : p.substr(0, slash);
+}
+
+bool IsInsideDir(const std::string &file, const std::string &dir) {
+  return !dir.empty() && file.size() > dir.size() &&
+         file.compare(0, dir.size(), dir) == 0 && file[dir.size()] == '/';
 }
 
 } // namespace
@@ -240,6 +269,10 @@ void MainWindow::StartCollab() {
   collabConflicts.clear();
   collabBaseline.clear();
   collabPendingXform.clear();
+  collabPendingEntities.clear();
+  collabPendingTextures.clear();
+  collabDownloadedBatch.clear();
+  collabPendingRefreshTimer = 0.0f;
   collabOrphans.clear();
   collabQueue.clear();
   collabEnvBaseline.clear();
@@ -262,6 +295,10 @@ void MainWindow::StopCollab() {
   if (collabFiles)
     collabFiles->Stop();
   collabQueue.clear();
+  collabPendingEntities.clear();
+  collabPendingTextures.clear();
+  collabDownloadedBatch.clear();
+  collabPendingRefreshTimer = 0.0f;
   collabResetPending = false;
   collabMergePending = false;
   collabMergeState.clear();
@@ -324,6 +361,22 @@ void MainWindow::UpdateCollab(float deltaTime) {
     queued.swap(collabQueue);
     for (const auto &op : queued)
       CollabApply(op);
+  }
+
+  // Fallback while waiting on missing model/texture files: retry locally and
+  // pull the server's file manifest periodically in case files.changed arrived
+  // before we joined or was missed.
+  if (!collabPendingEntities.empty() || !collabPendingTextures.empty()) {
+    collabPendingRefreshTimer += deltaTime;
+    if (collabPendingRefreshTimer >= kPendingRefreshInterval) {
+      collabPendingRefreshTimer = 0.0f;
+      CollabRetryPendingAssets();
+      if ((!collabPendingEntities.empty() || !collabPendingTextures.empty()) && collabFiles &&
+          collabFiles->Running() && collabFiles->Status().pendingDown == 0)
+        collabFiles->RequestRefresh();
+    }
+  } else {
+    collabPendingRefreshTimer = 0.0f;
   }
 
   collabXformTimer += deltaTime;
@@ -427,9 +480,9 @@ void MainWindow::CollabSync(bool full) {
     }
   }
 
-  // Objects that are gone locally.
+  // Objects that are gone locally (never delete objects still waiting on files).
   for (auto it = collabBaseline.begin(); it != collabBaseline.end();) {
-    if (present.contains(it->first)) {
+    if (present.contains(it->first) || collabPendingEntities.contains(it->first)) {
       ++it;
       continue;
     }
@@ -538,6 +591,10 @@ void MainWindow::CollabOnSceneSaved(const std::string &path) {
 void MainWindow::CollabOnJoined(const std::vector<CollabOp> &state, bool fresh) {
   collabBaseline.clear();
   collabPendingXform.clear();
+  collabPendingEntities.clear();
+  collabPendingTextures.clear();
+  collabDownloadedBatch.clear();
+  collabPendingRefreshTimer = 0.0f;
   collabOrphans.clear();
   collabQueue.clear();
   collabEnvBaseline.clear();
@@ -686,7 +743,10 @@ void MainWindow::CollabFinishJoin(const std::vector<std::string> &roomWins) {
     CollabApply(del); // the room deleted it
     deleted.insert(key);
   }
-  collabOrphans.clear();
+  // Keep orphans whose parent is still waiting for its model files to sync.
+  std::erase_if(collabOrphans, [&](const auto &kv) {
+    return !collabPendingEntities.contains(kv.second);
+  });
 
   collabBaseline.clear();
   collabEnvBaseline.clear();
@@ -698,8 +758,8 @@ void MainWindow::CollabFinishJoin(const std::vector<std::string> &roomWins) {
       continue;
     }
     const uint64_t id = collab::ParseObjectKey(op.key);
-    if (!id)
-      continue;
+    if (!id || collabPendingEntities.contains(id))
+      continue; // pending download: do not let CollabSync delete it from the room
     auto [it, created] = collabBaseline.try_emplace(id);
     if (created)
       it->second.xform = collab::Xform{glm::vec3(NAN)};
@@ -816,6 +876,21 @@ void MainWindow::RenderCollabMergeDialog() {
 
 // ---- project files ------------------------------------------------------------
 
+void MainWindow::CollabBeginFileWrite() {
+  if (collabFiles)
+    collabFiles->BeginLocalWrite();
+}
+
+void MainWindow::CollabEndFileWrite() {
+  if (collabFiles)
+    collabFiles->EndLocalWrite();
+}
+
+void MainWindow::CollabKickFiles() {
+  if (collabFiles)
+    collabFiles->Kick();
+}
+
 void MainWindow::StartCollabFiles() {
   if (collabFiles)
     collabFiles->Stop();
@@ -832,12 +907,152 @@ void MainWindow::StartCollabFiles() {
   collabFiles->Start(o);
 }
 
-static bool IsImagePath(const std::string &p) {
-  std::string ext = fs::path(p).extension().string();
-  for (auto &c : ext)
-    c = (char)std::tolower((unsigned char)c);
-  return ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tga" || ext == ".bmp" ||
-         ext == ".webp" || ext == ".gif" || ext == ".hdr";
+void MainWindow::CollabRetryPendingAssets(std::unordered_set<uint64_t> *loadedIds) {
+  if (!sceneRenderer || SceneStructureLocked())
+    return;
+  SceneRenderer &r = *sceneRenderer;
+  const std::string &root = projectHandler.projectPath;
+
+  if (!collabPendingEntities.empty()) {
+    std::vector<std::pair<uint64_t, CollabPendingEntity>> pending;
+    pending.reserve(collabPendingEntities.size());
+    for (const auto &kv : collabPendingEntities)
+      pending.push_back(kv);
+    for (const auto &[id, entry] : pending) {
+      if (!collabPendingEntities.contains(id))
+        continue;
+      const std::string full = ilmeee::ResolveAssetPath(entry.externalPath, root);
+      std::error_code ec;
+      if (!fs::exists(ilmeee::net::PathFromUtf8(full), ec) || ec)
+        continue;
+      CollabApply(entry.op);
+      if (const int idx = CollabFindMesh(id); idx >= 0) {
+        if (loadedIds)
+          loadedIds->insert(id);
+        PushMessage("[SUCCESS] Realtime collab: loaded '" + r.GetMesh3DName((size_t)idx) +
+                    "' after syncing project files");
+      }
+    }
+  }
+
+  for (auto it = collabPendingTextures.begin(); it != collabPendingTextures.end();) {
+    const int idx = CollabFindMesh(it->first);
+    if (idx < 0) {
+      it = collabPendingTextures.erase(it);
+      continue;
+    }
+    bool anyBound = false;
+    auto &missing = it->second;
+    for (auto stIt = missing.begin(); stIt != missing.end();) {
+      const std::string full = ilmeee::ResolveAssetPath(stIt->texturePath, root);
+      std::error_code ec;
+      if (fs::exists(ilmeee::net::PathFromUtf8(full), ec) && !ec &&
+          r.BindMesh3DSubmeshTexture((size_t)idx, stIt->surfaceIndex, full)) {
+        anyBound = true;
+        stIt = missing.erase(stIt);
+      } else {
+        ++stIt;
+      }
+    }
+    if (anyBound)
+      CollabRebaseline((size_t)idx);
+    it = missing.empty() ? collabPendingTextures.erase(it) : std::next(it);
+  }
+}
+
+void MainWindow::CollabProcessDownloadedFiles(const std::set<std::string> &downloaded) {
+  if (!sceneRenderer || downloaded.empty() || SceneStructureLocked())
+    return;
+  SceneRenderer &r = *sceneRenderer;
+  const std::string &root = projectHandler.projectPath;
+
+  // 1. Load any remote entities / surface textures that were waiting on files.
+  std::unordered_set<uint64_t> newlyLoaded;
+  CollabRetryPendingAssets(&newlyLoaded);
+
+  std::set<std::string> downloadedImages, downloadedCompanions;
+  bool anyAnimDownloaded = false;
+  for (const auto &p : downloaded) {
+    if (IsImagePath(p))
+      downloadedImages.insert(p);
+    else if (IsModelCompanionPath(p))
+      downloadedCompanions.insert(p);
+    if (LowerExt(p) == ".ilmeeeanim")
+      anyAnimDownloaded = true;
+  }
+
+  // 2. Hot-reload models, textures and animations already in the open scene.
+  std::unordered_set<std::string> reloadedTexPaths;
+  for (size_t i = 0; i < r.GetMesh3DCount(); ++i) {
+    if (newlyLoaded.contains(r.meshes3d[i].objectId))
+      continue;
+    const ilmeee::SceneEntity e = ilmeee::CaptureSceneEntity(r, i, root);
+    const std::string modelPath = ilmeee::NormalizeAssetPath(e.externalPath);
+    const std::string modelDir = ParentDirRel(modelPath);
+
+    bool needsModelReload = false;
+    if (!modelPath.empty()) {
+      if (downloaded.count(modelPath)) {
+        needsModelReload = true;
+      } else if (!modelDir.empty()) {
+        for (const auto &c : downloadedCompanions) {
+          if (ParentDirRel(c) == modelDir) {
+            needsModelReload = true;
+            break;
+          }
+        }
+        // If a texture inside this model's folder arrived and is not already
+        // bound on any submesh (e.g. model loaded untextured before textures
+        // finished syncing), reload the model so the loader binds it.
+        if (!needsModelReload && !downloadedImages.empty()) {
+          std::unordered_set<std::string> boundRel;
+          for (const auto &st : e.surfaceTextures)
+            boundRel.insert(ilmeee::NormalizeAssetPath(st.texturePath));
+          for (const auto &img : downloadedImages) {
+            if (IsInsideDir(img, modelDir) && !boundRel.count(img)) {
+              needsModelReload = true;
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    if (needsModelReload) {
+      if (r.ReloadMeshFileInPlace(i)) {
+        PushMessage("Realtime collab: reloaded '" + e.name + "' (" + modelPath + ")");
+        CollabRebaseline(i);
+      } else {
+        PushMessage("[WARNING] Realtime collab: could not reload '" + e.name + "' (" + modelPath +
+                    ")");
+      }
+    } else if (!downloadedImages.empty()) {
+      for (const auto &st : e.surfaceTextures) {
+        if (!downloadedImages.count(ilmeee::NormalizeAssetPath(st.texturePath)))
+          continue;
+        if (st.surfaceIndex >= r.meshes3d[i].submeshes.size())
+          continue;
+        const std::string texKey = r.meshes3d[i].submeshes[st.surfaceIndex].texturePath;
+        if (!texKey.empty() && reloadedTexPaths.insert(texKey).second) {
+          if (r.ReloadTexture(texKey) && r.meshes3d[i].isSprite)
+            r.BindMesh3DSubmeshTexture(i, st.surfaceIndex, texKey);
+        }
+      }
+    }
+
+    // Animation clip / controller downloaded or updated: force reload next tick.
+    const std::string clipRel = ilmeee::NormalizeAssetPath(e.animation.clip);
+    const std::string ctrlRel = ilmeee::NormalizeAssetPath(e.animation.controller);
+    const bool clipChanged = !clipRel.empty() && downloaded.count(clipRel) > 0;
+    const bool ctrlChanged =
+        !ctrlRel.empty() && (downloaded.count(ctrlRel) > 0 || anyAnimDownloaded);
+    if (clipChanged || ctrlChanged) {
+      auto &mesh = r.meshes3d[i];
+      mesh.loadedAnimationPath.clear();
+      mesh.animationError.clear();
+      mesh.locomotion = {};
+    }
+  }
 }
 
 void MainWindow::UpdateCollabFiles() {
@@ -850,7 +1065,7 @@ void MainWindow::UpdateCollabFiles() {
     collabFiles->Kick();
   }
   bool treeChanged = false;
-  std::set<std::string> textures, models;
+  bool batchReady = false;
   auto remember = [this](std::string line) {
     collabRecentFiles.push_back(std::move(line));
     if (collabRecentFiles.size() > 12)
@@ -863,12 +1078,12 @@ void MainWindow::UpdateCollabFiles() {
       PushMessage((e.error ? "[WARNING] Realtime collab: " : "Realtime collab: ") + e.message);
       break;
     case Kind::Downloaded:
-      treeChanged = true;
       remember("in   " + e.path);
-      if (IsImagePath(e.path))
-        textures.insert(ilmeee::NormalizeAssetPath(e.path));
-      else
-        models.insert(ilmeee::NormalizeAssetPath(e.path));
+      collabDownloadedBatch.insert(ilmeee::NormalizeAssetPath(e.path));
+      break;
+    case Kind::BatchDone:
+      treeChanged = true;
+      batchReady = true;
       break;
     case Kind::Removed:
       treeChanged = true;
@@ -886,30 +1101,19 @@ void MainWindow::UpdateCollabFiles() {
       break;
     }
   }
+  if (!batchReady && !collabDownloadedBatch.empty() && collabFiles->Status().pendingDown == 0) {
+    treeChanged = true;
+    batchReady = true;
+  }
   if (treeChanged && !projectHandler.projectPath.empty()) {
     projectHandler.rootAsset = projectHandler.BuildAssetTree(projectHandler.projectPath);
     collabSeenTreeVersion = projectHandler.assetTreeVersion; // our own rebuild: no kick
   }
-  if (!sceneRenderer || (textures.empty() && models.empty()) || SceneStructureLocked())
+  if (!batchReady || collabDownloadedBatch.empty() || !sceneRenderer || SceneStructureLocked())
     return;
-  // Hot reload what the open scene uses: textures in place; a changed model
-  // file is reported (its object reloads on the next scene load).
-  SceneRenderer &r = *sceneRenderer;
-  const std::string &root = projectHandler.projectPath;
-  for (size_t i = 0; i < r.GetMesh3DCount(); ++i) {
-    const ilmeee::SceneEntity e = ilmeee::CaptureSceneEntity(r, i, root);
-    bool usesTexture = false;
-    for (const auto &st : e.surfaceTextures)
-      usesTexture |= textures.count(ilmeee::NormalizeAssetPath(st.texturePath)) > 0;
-    if (usesTexture) {
-      for (uint32_t s = 0; s < r.meshes3d[i].submeshes.size(); ++s)
-        r.ClearMesh3DSubmeshTexture(i, s);
-      ilmeee::ApplySceneEntityState(r, i, e, root, true);
-    }
-    if (!e.externalPath.empty() && models.count(ilmeee::NormalizeAssetPath(e.externalPath)))
-      PushMessage("Realtime collab: '" + e.name + "' uses " + e.externalPath +
-                  ", which was updated; reopen the scene to reload the model");
-  }
+  std::set<std::string> batch;
+  batch.swap(collabDownloadedBatch);
+  CollabProcessDownloadedFiles(batch);
 }
 
 void MainWindow::CollabApply(const CollabOp &op) {
@@ -937,6 +1141,8 @@ void MainWindow::CollabApply(const CollabOp &op) {
 
   if (op.del) {
     collabPendingXform.erase(id);
+    collabPendingEntities.erase(id);
+    collabPendingTextures.erase(id);
     collabOrphans.erase(id);
     const int idx = CollabFindMesh(id);
     if (idx < 0)
@@ -991,7 +1197,6 @@ void MainWindow::CollabApply(const CollabOp &op) {
     x = MeshXform(r, (size_t)idx);
   else if (auto p = collabPendingXform.find(id); p != collabPendingXform.end())
     x = p->second;
-  collabPendingXform.erase(id);
   ed.entity.position = x.p;
   ed.entity.rotationEuler = x.r;
   ed.entity.scale = x.s;
@@ -1020,10 +1225,28 @@ void MainWindow::CollabApply(const CollabOp &op) {
     if (created < 0) {
       if (old >= 0)
         r.meshes3d[(size_t)old].objectId = id;
-      PushMessage("[WARNING] Realtime collab: could not load '" + ed.entity.name +
-                  "'" + (ed.entity.externalPath.empty() ? std::string()
-                                                        : " (" + ed.entity.externalPath +
-                                                              " missing in this project?)"));
+      // Keep collabPendingXform[id] intact and retry once the project-relative
+      // model file finishes downloading via CollabFileSync.
+      if (!ed.entity.externalPath.empty() && ilmeee::net::ValidSyncPath(ed.entity.externalPath)) {
+        auto &pe = collabPendingEntities[id];
+        const bool alreadyLogged = pe.logged && pe.externalPath == ed.entity.externalPath;
+        pe.op = op;
+        pe.externalPath = ed.entity.externalPath;
+        pe.logged = true;
+        if (!alreadyLogged) {
+          if (collabFiles && collabFiles->Running())
+            PushMessage("Realtime collab: waiting for '" + ed.entity.externalPath +
+                        "' to sync before loading '" + ed.entity.name + "'...");
+          else
+            PushMessage("[WARNING] Realtime collab: could not load '" + ed.entity.name + "' (" +
+                        ed.entity.externalPath + " missing; enable project file sync)");
+        }
+      } else {
+        PushMessage("[WARNING] Realtime collab: could not load '" + ed.entity.name +
+                    "'" + (ed.entity.externalPath.empty() ? std::string()
+                                                          : " (" + ed.entity.externalPath +
+                                                                " missing in this project?)"));
+      }
       return;
     }
     idx = created;
@@ -1039,6 +1262,22 @@ void MainWindow::CollabApply(const CollabOp &op) {
         return;
     }
   }
+
+  collabPendingEntities.erase(id);
+  collabPendingXform.erase(id);
+
+  // Track any surface textures that could not be bound yet (still syncing).
+  std::vector<ilmeee::SurfaceTexture> missingTex;
+  for (const auto &st : ed.entity.surfaceTextures) {
+    if (st.texturePath.empty() || !ilmeee::net::ValidSyncPath(st.texturePath))
+      continue;
+    if (r.GetMesh3DSubmeshTexture((size_t)idx, st.surfaceIndex).empty())
+      missingTex.push_back(st);
+  }
+  if (missingTex.empty())
+    collabPendingTextures.erase(id);
+  else
+    collabPendingTextures[id] = std::move(missingTex);
 
   // Parent link (by object id; the parent may not have arrived yet).
   const int curParent = r.GetMesh3DParent((size_t)idx);
@@ -1223,6 +1462,9 @@ void MainWindow::RenderCollabWindow() {
         Text("%s   %zu files", st.phase.c_str(), st.files);
       if (st.pendingUp || st.pendingDown)
         TextDisabled("%zu to send, %zu to receive", st.pendingUp, st.pendingDown);
+      if (!collabPendingEntities.empty() || !collabPendingTextures.empty())
+        TextDisabled("Waiting for %zu object(s) / %zu texture(s) to sync...",
+                     collabPendingEntities.size(), collabPendingTextures.size());
       if (!st.uploadsAllowed)
         TextDisabled("This server does not store project files: receive only.");
       for (auto it = collabRecentFiles.rbegin(); it != collabRecentFiles.rend(); ++it)
