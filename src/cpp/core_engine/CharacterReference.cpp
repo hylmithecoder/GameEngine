@@ -10,6 +10,7 @@
 #include <fstream>
 #include <stb/stb_image.h>
 #include <stdexcept>
+#include <unordered_map>
 
 namespace fs = std::filesystem;
 using json = nlohmann::json;
@@ -17,6 +18,41 @@ using json = nlohmann::json;
 namespace ilmeee::chargen {
 namespace {
 [[noreturn]] void Fail(const std::string &why) { throw std::runtime_error(why); }
+
+using Pixels = std::vector<unsigned char>;
+constexpr unsigned char kOutline[4] = {235, 20, 40, 255};
+
+// Smooth normals for formats whose preview has none.
+std::vector<glm::vec3> SmoothNormals(const std::vector<glm::vec3> &positions) {
+  struct Hash {
+    size_t operator()(const glm::vec3 &p) const {
+      const std::hash<float> h;
+      return h(p.x) * 73856093u ^ h(p.y) * 19349663u ^ h(p.z) * 83492791u;
+    }
+  };
+  std::unordered_map<glm::vec3, glm::vec3, Hash> sums;
+  for (size_t t = 0; t + 2 < positions.size(); t += 3) {
+    const glm::vec3 n = glm::cross(positions[t + 1] - positions[t], positions[t + 2] - positions[t]);
+    for (int k = 0; k < 3; ++k)
+      sums.try_emplace(positions[t + k], 0.0f).first->second += n;
+  }
+  std::vector<glm::vec3> out;
+  out.reserve(positions.size());
+  for (const glm::vec3 &p : positions) {
+    const auto it = sums.find(p);
+    const float len = it == sums.end() ? 0.0f : glm::length(it->second);
+    out.push_back(len > 0.0f ? it->second / len : glm::vec3(0, 1, 0));
+  }
+  return out;
+}
+
+void DrawLine(Pixels &rgba, int size, glm::vec2 a, glm::vec2 b) {
+  const int steps = std::clamp((int)std::ceil(glm::distance(a, b)), 1, 4 * size);
+  for (int i = 0; i <= steps; ++i) {
+    const glm::ivec2 p(glm::round(glm::mix(a, b, (float)i / (float)steps)));
+    raster::DrawFilledRect(rgba, size, size, p.x, p.y, p.x + 1, p.y + 1, kOutline);
+  }
+}
 } // namespace
 
 struct CharacterViewer::Impl {
@@ -46,6 +82,9 @@ struct CharacterViewer::Impl {
         raster::LoadTexture(part.texture, tex, 1024);
         textures.emplace(part.texture, std::move(tex));
       }
+    if (mesh.normals.size() != mesh.positions.size())
+      mesh.normals = SmoothNormals(mesh.positions);
+    MeasureFace(mesh, frontYaw, face, faceNote);
   }
 
   Camera CameraFor(const std::string &view, const Closeup *closeup) const {
@@ -84,6 +123,8 @@ struct CharacterViewer::Impl {
   float frontYaw;
   glm::vec3 lo, hi;
   std::unordered_map<std::string, raster::Texture> textures;
+  FaceShape face;
+  std::string faceNote;
 };
 
 CharacterViewer::CharacterViewer() = default;
@@ -105,12 +146,28 @@ bool CharacterViewer::Load(const std::string &path, float frontYaw, std::string 
   }
 }
 
-std::vector<unsigned char> CharacterViewer::Render(const std::string &view, const Closeup *closeup) {
-  const Impl::Camera cam = impl_->CameraFor(view, closeup);
+std::vector<unsigned char> CharacterViewer::Render(const std::string &view, const Closeup *closeup,
+                                                   bool hideHair, bool transparent) {
+  Impl::Camera cam = impl_->CameraFor(view, closeup);
+  // Mostly from the front: the shadow edge then follows the shape of the jaw.
+  cam.view.light = glm::normalize(-0.2f * cam.view.right + 0.5f * cam.view.up + 0.85f * cam.view.toCamera);
+  const PreviewMesh &mesh = impl_->mesh;
+  std::vector<raster::Part> parts;
+  for (size_t p = 0; p < mesh.parts.size(); ++p)
+    if (!hideHair || p >= mesh.partNames.size() ||
+        (mesh.partNames[p] != "Hair" && mesh.partNames[p] != "Accessory"))
+      parts.push_back(mesh.parts[p]);
   raster::Canvas canvas(kSize, 2);
-  canvas.Draw(impl_->mesh.positions, impl_->mesh.uvs, impl_->mesh.parts, cam.view, cam.center,
-              kSize / cam.extent, impl_->textures);
-  return canvas.Resolve({0.82f, 0.84f, 0.87f, 1.0f});
+  canvas.Draw(mesh.positions, mesh.uvs, parts, cam.view, cam.center, kSize / cam.extent,
+              impl_->textures, &mesh.normals);
+  canvas.Outline(cam.extent * 0.02f, 2);
+  return canvas.Resolve({0.82f, 0.84f, 0.87f, transparent ? 0.0f : 1.0f});
+}
+
+const FaceShape &CharacterViewer::Face(std::string *why) const {
+  if (why)
+    *why = impl_->faceNote;
+  return impl_->face;
 }
 
 bool CharacterViewer::Pick(const std::string &view, const Closeup *closeup, float x, float y,
@@ -153,8 +210,6 @@ constexpr int kMaxImageSide = 16384; // refuse to decode anything larger
 constexpr const char *kIndexFile = "reference.json";
 const glm::vec4 kBackground(0.82f, 0.84f, 0.87f, 1.0f);
 
-using Pixels = std::vector<unsigned char>;
-
 struct Image {
   int width = 0, height = 0;
   Pixels rgba;
@@ -190,13 +245,16 @@ Image Crop(const Image &in, const std::array<float, 4> &r) {
   return out;
 }
 
-// Whole picture inside a kCell square, over the background color.
-Pixels FitCell(const Image &in) {
+// Whole picture inside a kCell square, over the background color. `shape` gets
+// which pixels it covers.
+Pixels FitCell(const Image &in, std::vector<bool> *shape = nullptr) {
   const float scale = (float)kCell / std::max(in.width, in.height);
   const int w = std::clamp((int)std::lround(in.width * scale), 1, kCell);
   const int h = std::clamp((int)std::lround(in.height * scale), 1, kCell);
   const int ox = (kCell - w) / 2, oy = (kCell - h) / 2;
   Pixels out((size_t)kCell * kCell * 4);
+  if (shape)
+    shape->assign((size_t)kCell * kCell, false);
   for (int y = 0; y < kCell; ++y)
     for (int x = 0; x < kCell; ++x) {
       glm::vec4 sum(0.0f); // premultiplied average of the covered source pixels
@@ -213,6 +271,8 @@ Pixels FitCell(const Image &in) {
           }
         sum /= (float)((sx1 - sx0) * (sy1 - sy0));
       }
+      if (shape)
+        (*shape)[(size_t)y * kCell + x] = sum.a > 0.5f;
       unsigned char *o = &out[((size_t)y * kCell + x) * 4];
       for (int k = 0; k < 3; ++k)
         o[k] = (unsigned char)std::lround(
@@ -246,9 +306,10 @@ void Set(const std::string &dir, const ReferenceInput &in, CharacterReference &o
     CharacterViewer model;
     LoadViewer(model, in.model, in.frontYaw);
     for (const std::string &view : ReferenceViews()) {
-      pictures[view] = {kCell, kCell, model.Render(view)};
+      pictures[view] = {kCell, kCell, model.Render(view, nullptr, false, true)};
       ref.views[view] = {"model", name(in.model)};
     }
+    ref.face = model.Face(&ref.faceNote);
   }
   for (const auto &[view, path] : in.images) {
     if (!KnownView(view))
@@ -271,6 +332,11 @@ void Set(const std::string &dir, const ReferenceInput &in, CharacterReference &o
     const auto it = pictures.find("front");
     pictures["face"] = Crop(it != pictures.end() ? it->second : ReadImage(PictureFile(dir, "front")), r);
     ref.views["face"] = ref.views["front"];
+  }
+
+  if (in.images.count("face") || in.hasFaceCrop) {
+    ref.face = {}; // belongs to the picture that was replaced
+    ref.faceNote.clear();
   }
 
   std::error_code ec;
@@ -296,8 +362,12 @@ void Set(const std::string &dir, const ReferenceInput &in, CharacterReference &o
     const fs::path temp = index.string() + ".tmp";
     {
       std::ofstream file(temp, std::ios::binary);
-      file << json{{"version", 1}, {"views", views}}.dump(
-                  2, ' ', false, json::error_handler_t::replace)
+      json stored = {{"version", 1}, {"views", views}};
+      if (ref.face.Valid())
+        stored["face"] = FaceShapeToJson(ref.face);
+      else if (!ref.faceNote.empty())
+        stored["faceNote"] = ref.faceNote;
+      file << stored.dump(-1, ' ', false, json::error_handler_t::replace)
            << "\n";
       if (!file.flush())
         Fail("cannot write " + temp.string());
@@ -335,6 +405,12 @@ CharacterReference LoadCharacterReference(const std::string &dir) {
     if (KnownView(view) && fs::is_regular_file(PictureFile(dir, view), ec))
       ref.views[view] = {text("kind"), text("source")};
   }
+  if (ref.views.count("face") && ref.views["face"].kind == "model") {
+    if (j.contains("face"))
+      ref.face = FaceShapeFromJson(j["face"]);
+    if (j.contains("faceNote") && j["faceNote"].is_string())
+      ref.faceNote = j["faceNote"].get<std::string>();
+  }
   return ref;
 }
 
@@ -360,7 +436,7 @@ ReferencePicture JoinPictures(
     frames.push_back(pixels);
     labels.push_back(label + " " + view);
   }
-  const Pixels rgba = raster::BuildContactSheet(frames, kCell, kCell, (int)frames.size(), labels,
+  const Pixels rgba = raster::BuildContactSheet(frames, kCell, kCell, frames.size() == 4 ? 2 : (int)frames.size(), labels,
                                                 sheet.width, sheet.height);
   sheet.png = raster::EncodePng(rgba, sheet.width, sheet.height);
   if (sheet.png.empty())
@@ -374,11 +450,76 @@ std::vector<unsigned char> ReferenceCell(const std::string &dir, const std::stri
   return FitCell(ReadImage(PictureFile(dir, view)));
 }
 
+std::string FaceShapeProblem(const CharacterReference &ref, const CharacterViewer &character) {
+  std::string why;
+  if (!ref.face.Valid()) {
+    const auto it = ref.views.find("face");
+    if (it == ref.views.end() || it->second.kind != "model")
+      return "face shape numbers need a 3D model as reference, not a picture";
+    return ref.faceNote.empty() ? "this reference was stored by an older version: run "
+                                  "set_character_reference with the same model again"
+                                : "no face shape: " + ref.faceNote;
+  }
+  return character.Face(&why).Valid() ? "" : "no face shape of the character: " + why;
+}
+
+std::vector<unsigned char> CharacterViewer::RenderOverlay(const std::string &dir, const std::string &view,
+                                                          const Closeup *closeup) {
+  const CharacterReference ref = LoadCharacterReference(dir);
+  const Impl::Camera cam = impl_->CameraFor(view, closeup);
+  if (view == "front" || view == "side" || view == "back") {
+    const auto it = ref.views.find(view);
+    if (it == ref.views.end() || it->second.kind != "model") // pictures are framed freely
+      return {};
+    std::vector<bool> shape;
+    FitCell(ReadImage(PictureFile(dir, view)), &shape);
+    if (shape[0]) // stored without transparency by an older version
+      return {};
+    Pixels out = Render(view, closeup);
+    for (int y = 1; y + 1 < kSize; ++y)
+      for (int x = 1; x + 1 < kSize; ++x) {
+        const size_t i = (size_t)y * kSize + x;
+        if (shape[i] && !(shape[i - 1] && shape[i + 1] && shape[i - kSize] && shape[i + kSize]))
+          raster::DrawFilledRect(out, kSize, kSize, x, y, x + 1, y + 1, kOutline);
+      }
+    return out;
+  }
+  const bool front = cam.view.toCamera.z > 0.999f, side = std::abs(cam.view.toCamera.x) > 0.999f;
+  const FaceShape &own = impl_->face;
+  if (!ref.face.Valid() || !own.Valid() || !(front || side))
+    return {};
+  Pixels out = Render(view, closeup, true);
+  const float scale = own.Height() / ref.face.Height();
+  const auto pixel = [&](const glm::vec3 &p) {
+    const glm::vec2 v = glm::vec2(glm::dot(p, cam.view.right), glm::dot(p, cam.view.up)) - cam.center;
+    return (glm::vec2(v.x, -v.y) / cam.extent + 0.5f) * (float)kSize;
+  };
+  for (const float sign : front ? std::vector<float>{1.0f, -1.0f} : std::vector<float>{1.0f}) {
+    bool started = false;
+    glm::vec2 last(0.0f);
+    for (int i = 0; i < FaceShape::kLevels; ++i) {
+      const float level = FaceShape::Level(i), half = ref.face.halfWidth[(size_t)i];
+      if (front ? half <= 0.0f : level < -0.001f)
+        continue;
+      const glm::vec3 at = front ? glm::vec3(sign * half * scale, own.Y(level), 0.0f)
+                                 : glm::vec3(0.0f, own.Y(level), own.eyeZ + ref.face.profile[(size_t)i] * scale);
+      if (!started && front) // close the chin
+        last = pixel({0.0f, at.y, 0.0f});
+      if (started || front)
+        DrawLine(out, kSize, last, pixel(at));
+      last = pixel(at);
+      started = true;
+    }
+  }
+  return out;
+}
+
 bool CompareCharacterReference(const std::string &modelPath, const std::string &dir,
-                               const std::vector<std::string> &wanted,
-                               std::vector<ReferencePicture> &out, std::string &error) {
+                               const CompareOptions &options, ReferenceComparison &out,
+                               std::string &error) {
   try {
     const CharacterReference ref = LoadCharacterReference(dir);
+    const std::vector<std::string> &wanted = options.views;
     if (ref.views.empty())
       Fail("this character has no reference yet (set_character_reference)");
     for (const std::string &view : wanted)
@@ -386,15 +527,23 @@ bool CompareCharacterReference(const std::string &modelPath, const std::string &
         Fail("no reference for view '" + view + "'");
     CharacterViewer model;
     LoadViewer(model, modelPath, 0.0f);
-    std::vector<ReferencePicture> sheets;
+    ReferenceComparison result;
     for (const std::string &view : ReferenceViews()) {
       if (!ref.views.count(view) ||
           (!wanted.empty() && std::find(wanted.begin(), wanted.end(), view) == wanted.end()))
         continue;
-      sheets.push_back(JoinPictures(view, {{"REFERENCE", ReferenceCell(dir, view)},
-                                           {"CHARACTER", model.Render(view)}}));
+      std::vector<std::pair<std::string, Pixels>> cells = {
+          {"REFERENCE", ReferenceCell(dir, view)},
+          {"CHARACTER", model.Render(view, nullptr, options.hideHair)}};
+      if (options.overlay)
+        if (Pixels overlay = model.RenderOverlay(dir, view); !overlay.empty())
+          cells.push_back({"OVERLAY", std::move(overlay)});
+      result.pictures.push_back(JoinPictures(view, cells));
     }
-    out = std::move(sheets);
+    result.note = FaceShapeProblem(ref, model);
+    if (result.note.empty())
+      result.faceShape = CompareFaceShapes(ref.face, model.Face());
+    out = std::move(result);
     return true;
   } catch (const std::exception &e) {
     error = e.what();

@@ -111,7 +111,8 @@ void Canvas::Clear() {
 void Canvas::Draw(const std::vector<glm::vec3> &world, const std::vector<glm::vec2> &uvs,
                   const std::vector<Part> &parts, const View &view, glm::vec2 viewCenter,
                   float pixelsPerUnit,
-                  std::unordered_map<std::string, Texture> &textureCache) {
+                  std::unordered_map<std::string, Texture> &textureCache,
+                  const std::vector<glm::vec3> *normals) {
   const int S = Samples();
   const float scale = pixelsPerUnit * supersample_;
   const auto toScreen = [&](const glm::vec3 &p) {
@@ -144,7 +145,15 @@ void Canvas::Draw(const std::vector<glm::vec3> &world, const std::vector<glm::ve
       n = len > 0 ? n / len : view.toCamera;
       if (glm::dot(n, view.toCamera) < 0)
         n = -n;
-      const float shade = 0.45f + 0.55f * std::max(0.0f, glm::dot(n, view.light));
+      const float flat = 0.45f + 0.55f * std::max(0.0f, glm::dot(n, view.light));
+      glm::vec3 lit(0.0f); // light on each corner
+      if (normals) {
+        const glm::vec3 *v = &(*normals)[t];
+        // Seen from behind: light the side that is visible.
+        const float side = glm::dot(v[0] + v[1] + v[2], n) < 0 ? -1.0f : 1.0f;
+        for (int k = 0; k < 3; ++k)
+          lit[k] = side * glm::dot(v[k], view.light);
+      }
 
       const int x0 = std::max(0, (int)std::floor(std::min({a.x, b.x, c.x})));
       const int x1 = std::min(S - 1, (int)std::ceil(std::max({a.x, b.x, c.x})));
@@ -171,10 +180,36 @@ void Canvas::Draw(const std::vector<glm::vec3> &world, const std::vector<glm::ve
           if (base.a < part.alphaCutoff)
             continue;
           depth_[pixel] = z;
+          float shade = flat;
+          if (normals) { // two tones, with a hint of the form left in each
+            const float l = w0 * lit[0] + w1 * lit[1] + w2 * lit[2];
+            shade = 0.66f + 0.22f * glm::smoothstep(0.22f, 0.34f, l) + 0.12f * std::max(0.0f, l);
+          }
           color_[pixel] = glm::vec4(glm::clamp(glm::vec3(base) * shade, 0.0f, 1.0f), 1.0f);
         }
     }
   }
+}
+
+void Canvas::Outline(float depthStep, int samples) {
+  const int S = Samples();
+  std::vector<bool> line(depth_.size());
+  for (int y = 0; y < S; ++y)
+    for (int x = 0; x < S; ++x) {
+      const size_t pixel = (size_t)y * S + x;
+      if (color_[pixel].a <= 0.0f)
+        continue;
+      for (const glm::ivec2 d : {glm::ivec2(samples, 0), glm::ivec2(-samples, 0),
+                                 glm::ivec2(0, samples), glm::ivec2(0, -samples)}) {
+        const int nx = x + d.x, ny = y + d.y;
+        if (nx >= 0 && ny >= 0 && nx < S && ny < S &&
+            depth_[(size_t)ny * S + nx] < depth_[pixel] - depthStep)
+          line[pixel] = true;
+      }
+    }
+  for (size_t i = 0; i < line.size(); ++i)
+    if (line[i])
+      color_[i] = glm::vec4(glm::vec3(color_[i]) * 0.3f, color_[i].a);
 }
 
 std::vector<unsigned char> Canvas::Resolve(glm::vec4 background) const {

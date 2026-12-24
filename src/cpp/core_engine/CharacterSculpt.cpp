@@ -80,6 +80,16 @@ float Falloff(const std::string &kind, float d) {
   return t * t;
 }
 
+struct Area {
+  glm::vec3 center, radius;
+};
+float AreaWeight(const std::vector<Area> &areas, const glm::vec3 &p) {
+  float w = 0.0f;
+  for (const Area &a : areas)
+    w = std::max(w, 1.0f - glm::smoothstep(0.4f, 1.0f, glm::length((p - a.center) / a.radius)));
+  return w;
+}
+
 // One stroke as a function of space. `line` is its center: one point, or the
 // points of a path.
 class Brush {
@@ -89,7 +99,16 @@ public:
     glm::vec3 center{0.0f}; // closest point of the center line
   };
 
-  Brush(const SculptStroke &s, const std::vector<glm::vec3> &line) : s_(s) {
+  Brush(const SculptStroke &s, const std::vector<glm::vec3> &line, std::vector<Area> only,
+        std::vector<Area> protect)
+      : s_(s), only_(std::move(only)), protect_(std::move(protect)) {
+    if (s.mirror)
+      for (auto *areas : {&only_, &protect_})
+        for (size_t i = 0, n = areas->size(); i < n; ++i) {
+          Area a = (*areas)[i];
+          a.center.x *= -1.0f;
+          areas->push_back(a);
+        }
     sides_[0] = {line, s.value, s.amount};
     count_ = 1;
     if (!s.mirror)
@@ -124,8 +143,13 @@ public:
         out.center = glm::mix(line[i], line[i + 1], t);
       }
     }
-    if (best < 1.0f)
+    if (best < 1.0f) {
       out.weight = Falloff(s_.falloff, std::sqrt(best));
+      if (!only_.empty())
+        out.weight *= AreaWeight(only_, p);
+      if (!protect_.empty())
+        out.weight *= 1.0f - AreaWeight(protect_, p);
+    }
     return out;
   }
 
@@ -171,6 +195,7 @@ private:
     float amount = 0.0f;
   };
   const SculptStroke &s_;
+  std::vector<Area> only_, protect_;
   Side sides_[2];
   int count_ = 0;
 };
@@ -521,6 +546,15 @@ json StrokeToJson(const SculptStroke &s) {
     j["normal"] = ToJson(s.value);
   if (!s.surfaces.empty())
     j["surfaces"] = s.surfaces;
+  const auto size = [](const glm::vec3 &r) {
+    return r.x == r.y && r.y == r.z ? json(Tidy(r.x)) : ToJson(r);
+  };
+  for (const auto &[key, areas] : {std::pair{"only", &s.only}, std::pair{"protect", &s.protect}})
+    for (const SculptArea &a : *areas) {
+      json area = {{"radius", size(a.radius)}};
+      point(area, a.center.anchor, a.center.offset);
+      j[key].push_back(std::move(area));
+    }
   return j;
 }
 
@@ -529,7 +563,8 @@ SculptStroke StrokeFromJson(const json &j, const Landmarks *landmarks, const Str
     Fail("each stroke must be an object");
   for (const auto &[key, v] : j.items())
     if (!Has({"tool", "anchor", "offset", "position", "pick", "radius", "delta", "scale", "axis",
-              "normal", "amount", "mirror", "surfaces", "falloff", "path", "subdivide", "follow"}, key))
+              "normal", "amount", "mirror", "surfaces", "falloff", "path", "subdivide", "follow",
+              "only", "protect"}, key))
       Fail("unknown stroke field '" + key + "'");
   const auto need = [&](const char *key) -> const json & {
     if (!j.contains(key))
@@ -642,6 +677,27 @@ SculptStroke StrokeFromJson(const json &j, const Landmarks *landmarks, const Str
       }
     return p;
   };
+  for (const auto &[key, areas] : {std::pair{"only", &s.only}, std::pair{"protect", &s.protect}}) {
+    if (!j.contains(key))
+      continue;
+    const std::string what = key;
+    if (!j[key].is_array() || j[key].empty() || j[key].size() > 8)
+      Fail(what + " must be a list of 1 to 8 areas");
+    for (const json &at : j[key]) {
+      if (!at.is_object() || !at.contains("radius"))
+        Fail("each area of " + what + " is {anchor | position | pick, offset, radius}");
+      for (const auto &[field, v] : at.items())
+        if (!Has({"anchor", "position", "pick", "offset", "radius"}, field))
+          Fail("unknown field '" + field + "' in " + what);
+      SculptArea area;
+      area.radius = NumberOrVector(at["radius"], what + " radius", 0.004f, 1.0f);
+      if (s.tool == "move" && glm::length(s.value / area.radius) > 0.36f)
+        Fail("delta is more than 0.36 x the radius of an area in " + what +
+             " and would fold the mesh at its edge: use a larger area or a smaller delta");
+      area.center = locate(at);
+      areas->push_back(std::move(area));
+    }
+  }
   if (!j.contains("path")) {
     const SculptPoint p = locate(j);
     s.anchor = p.anchor;
@@ -671,12 +727,12 @@ SculptStroke StrokeFromJson(const json &j, const Landmarks *landmarks, const Str
   return s;
 }
 
-std::vector<size_t> ApplySculpt(const std::vector<SculptStroke> &strokes, Landmarks &landmarks,
-                                std::vector<SculptTarget> &targets,
-                                std::vector<SkeletonBone> &skeleton) {
-  std::vector<size_t> touched;
+SculptReport ApplySculpt(const std::vector<SculptStroke> &strokes, Landmarks &landmarks,
+                         std::vector<SculptTarget> &targets, std::vector<SkeletonBone> &skeleton) {
+  SculptReport report;
   if (strokes.empty())
-    return touched;
+    return report;
+  std::vector<std::pair<size_t, std::vector<glm::vec3>>> edges; // creases and pinches so far
   const Landmarks original = landmarks;
   Welded mesh(targets);
   std::vector<glm::vec3> normalsBefore = mesh.Normals();
@@ -712,7 +768,8 @@ std::vector<size_t> ApplySculpt(const std::vector<SculptStroke> &strokes, Landma
   };
   attach(true);
 
-  for (const SculptStroke &s : strokes) {
+  for (size_t number = 0; number < strokes.size(); ++number) {
+    const SculptStroke &s = strokes[number];
     const Landmarks &marks = s.follow ? landmarks : original;
     const auto locate = [&](const std::string &anchor, const glm::vec3 &offset) {
       const auto at = marks.find(anchor);
@@ -730,7 +787,23 @@ std::vector<size_t> ApplySculpt(const std::vector<SculptStroke> &strokes, Landma
       line.push_back(locate(p.anchor, p.offset));
     if (line.size() > 1)
       line = TracePath(line, s.radius, mesh, on);
-    const Brush brush(s, line);
+    const auto areas = [&](const std::vector<SculptArea> &in) {
+      std::vector<Area> out;
+      for (const SculptArea &a : in)
+        out.push_back({locate(a.center.anchor, a.center.offset), a.radius});
+      return out;
+    };
+    const Brush brush(s, line, areas(s.only), areas(s.protect));
+    if ((s.tool == "crease" || s.tool == "pinch") && s.amount != 0.0f)
+      edges.push_back({number, line});
+    if (s.tool == "smooth" && s.amount > 0.0f)
+      for (const auto &[edge, points] : edges) {
+        const auto softened = std::count_if(points.begin(), points.end(), [&](const glm::vec3 &p) {
+          return brush.Weight(p) > 0.2f;
+        });
+        if ((size_t)softened * 3 >= points.size())
+          report.blunted.push_back({number, edge});
+      }
 
     for (int level = 0; level < s.subdivide; ++level) {
       Commit(mesh, normalsBefore, targets);
@@ -745,7 +818,7 @@ std::vector<size_t> ApplySculpt(const std::vector<SculptStroke> &strokes, Landma
     for (uint32_t i = 0; i < mesh.points.size(); ++i)
       if (const float w = brush.Weight(mesh.points[i]); w > 0.0f && mesh.On(i, on))
         hit.push_back({i, w});
-    touched.push_back(hit.size());
+    report.touched.push_back(hit.size());
     std::map<std::string, glm::vec3> ridden;
     for (const auto &[name, i] : rides)
       ridden[name] = mesh.points[i];
@@ -854,7 +927,7 @@ std::vector<size_t> ApplySculpt(const std::vector<SculptStroke> &strokes, Landma
     }
   }
   Commit(mesh, normalsBefore, targets);
-  return touched;
+  return report;
 }
 
 } // namespace ilmeee::chargen

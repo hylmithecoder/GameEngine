@@ -1376,7 +1376,7 @@ struct Geometry {
   std::vector<Surface> surfaces;
   std::vector<SkeletonBone> skeleton;
   Landmarks landmarks;
-  std::vector<size_t> touched;
+  SculptReport sculpt;
 };
 
 Geometry BuildGeometry(const CharacterRecipe &recipe, const CharacterTemplate &tpl) {
@@ -1462,7 +1462,7 @@ Geometry BuildGeometry(const CharacterRecipe &recipe, const CharacterTemplate &t
         t.expressions.push_back(&e.positions);
       targets.push_back(std::move(t));
     }
-    g.touched = ApplySculpt(recipe.sculpt, g.landmarks, targets, skeleton);
+    g.sculpt = ApplySculpt(recipe.sculpt, g.landmarks, targets, skeleton);
     for (Surface &s : surfaces) // subdivision adds vertices
       for (Expression &e : s.expressions)
         e.normals.resize(e.positions.size(), glm::vec3(0.0f));
@@ -1480,7 +1480,7 @@ void Bake(const CharacterRecipe &input, const CharacterCatalog &catalog, const f
   const std::vector<SkeletonBone> &skeleton = geometry.skeleton;
 
   BakeResult out;
-  out.sculptTouched = std::move(geometry.touched);
+  out.sculpt = std::move(geometry.sculpt);
   out.landmarks = std::move(geometry.landmarks);
   out.boneCount = skeleton.size();
   for (const Surface &s : surfaces) {
@@ -1754,15 +1754,90 @@ std::string CharacterFileStem(const std::string &name) {
 }
 
 bool CharacterLandmarks(const CharacterRecipe &recipe, const CharacterCatalog &catalog,
-                        Landmarks &out, std::string &error) {
+                        Landmarks &out, std::string &error, SculptReport *report) {
   try {
     const CharacterRecipe r = Resolve(recipe, catalog);
-    out = BuildGeometry(r, *catalog.FindTemplate(r.templateId)).landmarks;
+    Geometry g = BuildGeometry(r, *catalog.FindTemplate(r.templateId));
+    out = std::move(g.landmarks);
+    if (report)
+      *report = std::move(g.sculpt);
     return true;
   } catch (const std::exception &e) {
     error = e.what();
     return false;
   }
+}
+
+std::vector<std::string> SculptWarnings(const CharacterRecipe &recipe, const SculptReport &report,
+                                        size_t first) {
+  std::vector<std::string> out;
+  const auto stroke = [](size_t k) { return "stroke " + std::to_string(k); };
+  for (size_t k = first; k < report.touched.size(); ++k)
+    if (report.touched[k] < 3)
+      out.push_back(stroke(k) + " reached only " + std::to_string(report.touched[k]) +
+                    " points: use a larger radius, subdivide or another center");
+  std::map<size_t, std::string> blunted; // smooth stroke -> edges
+  for (const auto &[smooth, edge] : report.blunted)
+    if (smooth >= first)
+      blunted[smooth] += (blunted[smooth].empty() ? "" : ", ") + std::to_string(edge) + " (" +
+                         recipe.sculpt[edge].tool + ")";
+  for (const auto &[smooth, edges] : blunted)
+    out.push_back(stroke(smooth) + " (smooth) softens the sharp edges made by " + edges +
+                  ": remove it, or keep it off them with protect");
+
+  // Which way a stroke changes a spot, against the sliders that shape it.
+  const auto slider = [&](const std::string &id) {
+    const auto it = recipe.faceMorphs.find(id);
+    return it == recipe.faceMorphs.end() ? 0.0f : it->second;
+  };
+  std::map<std::pair<std::string, std::string>, std::vector<size_t>> fights; // {effect, slider}
+  const auto against = [&](size_t k, float way, const char *effect, const char *id) {
+    if (way * slider(id) < 0.0f && std::abs(slider(id)) >= 0.05f)
+      fights[{effect, id}].push_back(k);
+  };
+  for (size_t k = first; k < recipe.sculpt.size(); ++k) {
+    const SculptStroke &s = recipe.sculpt[k];
+    if (!StrokeTouchesSurface(s, "face"))
+      continue;
+    std::vector<std::string> anchors = {s.anchor};
+    for (const SculptPoint &p : s.path)
+      anchors.push_back(p.anchor);
+    float cheek = 0.0f, jaw = 0.0f, chin = 0.0f; // + = wider, longer
+    for (const std::string &a : anchors) {
+      const float side = a.ends_with("_l") ? 1.0f : a.ends_with("_r") ? -1.0f : 0.0f;
+      const float way = s.tool == "move" ? s.value.x * side
+                        : s.tool == "inflate" ? s.amount
+                        : s.tool == "scale" ? (s.value.x - 1.0f) * 0.02f
+                                            : 0.0f;
+      if (a.rfind("cheek", 0) == 0)
+        cheek = way;
+      if (a.rfind("jaw", 0) == 0)
+        jaw = way;
+      if (a == "chin" && s.tool == "move")
+        chin = -s.value.y;
+    }
+    constexpr float kLeast = 0.0008f; // metres
+    const char *wide = "the face wider", *slim = "the face slimmer";
+    if (std::abs(cheek) > kLeast) {
+      against(k, cheek, cheek > 0 ? wide : slim, "cheek_fullness");
+      against(k, cheek, cheek > 0 ? wide : slim, "face_roundness");
+    }
+    if (std::abs(jaw) > kLeast)
+      against(k, jaw, jaw > 0 ? wide : slim, "jaw_width");
+    if (std::abs(chin) > kLeast)
+      against(k, chin, chin > 0 ? "the chin longer" : "the chin shorter", "chin_length");
+  }
+  for (const auto &[what, strokes] : fights) {
+    std::string list;
+    for (size_t k : strokes)
+      list += (list.empty() ? "" : ", ") + std::to_string(k);
+    char value[16];
+    std::snprintf(value, sizeof value, "%+.2f", slider(what.second));
+    out.push_back((strokes.size() == 1 ? "stroke " + list + " makes " : "strokes " + list + " make ") +
+                  what.first + " but the slider " + what.second + " is " + value +
+                  ", which does the opposite: change it with edit_character first");
+  }
+  return out;
 }
 
 bool BakeCharacter(const CharacterRecipe &recipe, const CharacterCatalog &catalog,

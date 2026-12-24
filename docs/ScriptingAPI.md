@@ -965,8 +965,13 @@ mengembalikan file hasil bake.
 
 Supaya karakter mengikuti referensi: `set_character_reference {"index": i, "model": "ref.vrm"}`
 (atau `"images": {"front": "depan.png"}` + `"faceCrop": [x, y, w, h]`), lalu ulangi
-`compare_character_reference {"index": i}` dan `edit_character` sampai mirip. Gambar kiri =
-referensi, kanan = karakter. Format model: .vrm, .glb, .gltf, .fbx, .pmx, .obj.
+`compare_character_reference {"index": i}` dan `edit_character` sampai mirip. Isi gambar:
+referensi | karakter | overlay (garis luar referensi berwarna merah di atas karakter; di view wajah
+tanpa rambut). Kalau referensinya model 3D, hasilnya juga memuat `faceShape`: lebar wajah
+(`halfWidth`, per sisi) dan profil samping (`profile`) dalam mm per ketinggian, dari pelipis sampai
+dagu. `change` = yang perlu ditambahkan ke karakter (lebar: + keluar, profil: + maju), dan
+`meanDifference` = selisih rata-rata yang harus turun. `hideHair` menyembunyikan rambut,
+`overlay: false` mematikan overlay. Referensi yang dipasang sebelum fitur ini ada perlu dipasang ulang. Format model: .vrm, .glb, .gltf, .fbx, .pmx, .obj.
 
 Bentuk yang tidak terjangkau slider diubah dengan `sculpt_character`, mis.
 `{"index": i, "strokes": [{"tool": "move", "anchor": "jaw_l", "radius": 0.035,
@@ -977,7 +982,10 @@ dan untuk bentuk tajam `pinch`, `crease`, `flatten`. Garis rahang, misalnya:
 `smooth`, `linear`, `sharp`, `constant`. `subdivide` 1-2 merapatkan mesh di bawah brush.
 Titik ditentukan dengan `anchor` (nama titik), `pick` (`{"view": "face", "x": 0.5,
 "y": 0.6}` pada gambar), atau `position`. Tanpa `strokes` tool ini hanya menampilkan
-karakter, termasuk `closeup`. Goresan tersimpan di recipe; hapus dengan `remove`/`clear`.
+karakter, termasuk `closeup`. Mask: `"protect": [{"anchor": "cheek_l", "radius": 0.03}]` melindungi
+area itu dari goresan, `only` membatasi goresan ke area itu. Hasilnya memuat `faceShape` dan
+`warnings`, mis. `smooth` yang menghapus `crease` atau slider yang melawan goresan. Urutannya:
+slider dulu, lalu bentuk besar (`move`, `scale`), terakhir tepi tajam. Goresan tersimpan di recipe; hapus dengan `remove`/`clear`.
 
 Bloom (glow lampu/neon, scene v1.21): `set_scene_environment {"bloomPreset":
 "neon_night"}` (`subtle`, `neon_night`, `dreamy`, `off`) atau `{"bloom":

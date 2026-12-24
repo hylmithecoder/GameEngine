@@ -109,7 +109,7 @@ struct BakeResult {
   std::string gltfPath, recipePath;
   size_t vertexCount = 0, triangleCount = 0, boneCount = 0;
   std::vector<std::string> generatedFiles; // everything belonging to the asset
-  std::vector<size_t> sculptTouched;       // points reached, per stroke
+  SculptReport sculpt;                     // what the strokes did
   Landmarks landmarks;                     // as the strokes left them
 };
 
@@ -121,6 +121,12 @@ bool BakeCharacter(const CharacterRecipe &recipe, const CharacterCatalog &catalo
 // Named spots of the character this recipe makes, in the space of the baked
 // model, after its sculpt strokes: where new strokes are anchored.
 bool CharacterLandmarks(const CharacterRecipe &recipe, const CharacterCatalog &catalog,
-                        Landmarks &out, std::string &error);
+                        Landmarks &out, std::string &error, SculptReport *report = nullptr);
+
+// What works against the look the strokes from number `first` on are after:
+// strokes that reach nothing, smoothing over sharp edges, sliders pushing the
+// other way.
+std::vector<std::string> SculptWarnings(const CharacterRecipe &recipe, const SculptReport &report,
+                                        size_t first = 0);
 
 } // namespace ilmeee::chargen

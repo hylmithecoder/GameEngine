@@ -371,11 +371,11 @@ target_compile_definitions(TestCharacterGenerator PRIVATE
     ILMEEE_TEST_TEMPLATES="${CMAKE_SOURCE_DIR}/assets/character_templates")
 
 # Character references: software-rendered, so optimized in Debug builds too.
-set_source_files_properties(src/cpp/core_engine/CharacterReference.cpp
+set_source_files_properties(src/cpp/core_engine/CharacterReference.cpp src/cpp/core_engine/CharacterFaceShape.cpp
     src/cpp/core_engine/SoftwareRaster.cpp PROPERTIES
     COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O2>")
 add_executable(TestCharacterReference test/TestCharacterReference.cpp
-    src/cpp/core_engine/CharacterReference.cpp src/cpp/core_engine/CharacterGenerator.cpp
+    src/cpp/core_engine/CharacterReference.cpp src/cpp/core_engine/CharacterFaceShape.cpp src/cpp/core_engine/CharacterGenerator.cpp
     src/cpp/core_engine/CharacterSculpt.cpp
     src/cpp/core_engine/ModelThumbnail.cpp src/cpp/core_engine/SoftwareRaster.cpp
     src/cpp/core_engine/PMXLoader.cpp)
@@ -385,7 +385,7 @@ target_compile_definitions(TestCharacterReference PRIVATE
     ILMEEE_TEST_TEMPLATES="${CMAKE_SOURCE_DIR}/assets/character_templates")
 
 add_executable(TestCharacterSculpt test/TestCharacterSculpt.cpp
-    src/cpp/core_engine/CharacterReference.cpp src/cpp/core_engine/CharacterGenerator.cpp
+    src/cpp/core_engine/CharacterReference.cpp src/cpp/core_engine/CharacterFaceShape.cpp src/cpp/core_engine/CharacterGenerator.cpp
     src/cpp/core_engine/CharacterSculpt.cpp
     src/cpp/core_engine/ModelThumbnail.cpp src/cpp/core_engine/SoftwareRaster.cpp
     src/cpp/core_engine/PMXLoader.cpp)

@@ -21,6 +21,11 @@ struct SculptPoint {
   glm::vec3 offset{0.0f}; // from the landmark
 };
 
+struct SculptArea {
+  SculptPoint center;
+  glm::vec3 radius{0.03f}; // full effect in the inner 40%, fading out to the edge
+};
+
 struct SculptStroke {
   // move | inflate | scale | rotate | smooth | pinch | crease | flatten
   std::string tool;
@@ -39,6 +44,8 @@ struct SculptStroke {
   // before any stroke) in recipes from before this field existed.
   bool follow = false;
   bool mirror = true;               // same on the other side
+  // Masks: works only inside `only` (if any) and not inside `protect`.
+  std::vector<SculptArea> only, protect;
   std::vector<std::string> surfaces; // empty = everything but hair and accessory
 };
 
@@ -68,10 +75,16 @@ struct SculptTarget {
   // Expression offsets, each aligned with `vertices` (or empty).
   std::vector<std::vector<glm::vec3> *> expressions;
 };
+struct SculptReport {
+  // Per stroke, how many distinct points it reached (0 when its part is not
+  // worn, for example).
+  std::vector<size_t> touched;
+  // {smooth stroke, earlier crease or pinch it softens again}
+  std::vector<std::pair<size_t, size_t>> blunted;
+};
 // Deforms the targets and the joints that move them, and moves the landmarks
-// along. Returns, per stroke, how many distinct points it reached (0 when its
-// part is not worn, for example).
-std::vector<size_t> ApplySculpt(const std::vector<SculptStroke> &strokes,
+// along.
+SculptReport ApplySculpt(const std::vector<SculptStroke> &strokes,
                                 Landmarks &landmarks, std::vector<SculptTarget> &targets,
                                 std::vector<SkeletonBone> &skeleton);
 

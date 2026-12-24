@@ -50,7 +50,11 @@ public:
   void Draw(const std::vector<glm::vec3> &world, const std::vector<glm::vec2> &uvs,
             const std::vector<Part> &parts, const View &view, glm::vec2 viewCenter,
             float pixelsPerUnit,
-            std::unordered_map<std::string, Texture> &textureCache);
+            std::unordered_map<std::string, Texture> &textureCache,
+            // One per corner: two-tone cel shading instead of flat faces.
+            const std::vector<glm::vec3> *normals = nullptr);
+  // Dark lines where the surface behind is at least `depthStep` further away.
+  void Outline(float depthStep, int samples);
   // Box-filters to Size(); `background.a == 0` keeps transparency.
   std::vector<unsigned char> Resolve(glm::vec4 background) const;
 

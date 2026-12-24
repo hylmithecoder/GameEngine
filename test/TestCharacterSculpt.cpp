@@ -3,7 +3,7 @@
 //
 //   cmake --build build --target TestCharacterSculpt && ./build/bin/TestCharacterSculpt
 //   TestCharacterSculpt base | sharp          half of the checks, to run side by side
-//   TestCharacterSculpt bake recipe.json dir  just bakes a recipe
+//   TestCharacterSculpt bake recipe.json dir  bakes a recipe and prints the warnings
 
 #include "../include/core_engine/CharacterGenerator.hpp"
 #include "../include/core_engine/CharacterReference.hpp"
@@ -151,7 +151,7 @@ static void TestSharp(const Landmarks &marks) {
   const json crease = {{"tool", "crease"}, {"path", {"ear_l", "jaw_l", "chin"}}, {"radius", 0.014},
                        {"amount", 0.004}, {"subdivide", 1}, {"surfaces", json::array({"face"})}};
   m = Bake(json::array({crease}), &baked);
-  CHECK(Healthy(m) && baked.sculptTouched[0] > 100);
+  CHECK(Healthy(m) && baked.sculpt.touched[0] > 100);
   CHECK(std::abs(OpenEdges(m) - OpenEdges(plain)) < 0.02 * OpenEdges(plain));
   CHECK(baked.landmarks["jaw_l"].x > marks.at("jaw_l").x + 0.001f &&
         std::abs(baked.landmarks["jaw_l"].x + baked.landmarks["jaw_r"].x) < 1e-3f);
@@ -207,6 +207,59 @@ static void TestSharp(const Landmarks &marks) {
   CHECK(StrokeToJson(StrokeFromJson(StrokeToJson(s))) == StrokeToJson(s));
   CHECK(!StrokeFromJson(down).follow && !StrokeToJson(StrokeFromJson(down)).contains("falloff"));
 
+  // Masks: a protected cheek stays, the jaw below still moves; `only` is the
+  // opposite. Both sides, nothing torn, stored in the recipe.
+  json shape = {{"tool", "move"}, {"anchor", "jaw_l"}, {"radius", 0.1}, {"delta", {-0.008, 0, 0}},
+                {"surfaces", json::array({"face"})}};
+  const json cheek = json::array({{{"anchor", "cheek_l"}, {"radius", 0.03}}});
+  const auto moved = [&](const gltf::Model &model, const char *at) {
+    float d = 0;
+    for (size_t i = 0; i < plain.vertices.size(); ++i)
+      if (glm::distance(plain.vertices[i].pos, marks.at(at)) < 0.01f)
+        d = std::max(d, glm::distance(plain.vertices[i].pos, model.vertices[i].pos));
+    return d;
+  };
+  m = Bake(json::array({shape}));
+  CHECK(moved(m, "cheek_l") > 0.002f && moved(m, "jaw_l") > 0.007f);
+  json masked = shape;
+  masked["protect"] = cheek;
+  m = Bake(json::array({masked}));
+  CHECK(Healthy(m) && Watertight(plain, m) && moved(m, "cheek_l") < 1e-5f && moved(m, "cheek_r") < 1e-5f &&
+        moved(m, "jaw_l") > 0.007f && moved(m, "jaw_r") > 0.007f);
+  masked = shape;
+  masked["only"] = cheek;
+  m = Bake(json::array({masked}));
+  CHECK(Watertight(plain, m) && moved(m, "cheek_r") > 0.002f && moved(m, "ear_l") < 1e-5f);
+  masked["protect"] = json::array({{{"position", {0.0, 1.4, 0.08}}, {"radius", {0.03, 0.04, 0.05}}}});
+  const SculptStroke kept = StrokeFromJson(masked, &marks, place);
+  CHECK(kept.only.size() == 1 && kept.protect.size() == 1 && kept.protect[0].radius.y == 0.04f &&
+        StrokeToJson(StrokeFromJson(StrokeToJson(kept))) == StrokeToJson(kept));
+
+  // Warnings: smoothing over a crease, a slider against the stroke.
+  CharacterRecipe odd = g_recipe;
+  SculptReport report;
+  Landmarks spots;
+  const auto warnings = [&](const json &strokes, const json &sliders, size_t first = 0) {
+    odd = g_recipe;
+    CHECK(ApplyCharacterRecipePatch(odd, {{"sculpt", strokes}, {"face", sliders}}, &g_catalog, error));
+    CHECK(CharacterLandmarks(odd, g_catalog, spots, error, &report));
+    return SculptWarnings(odd, report, first);
+  };
+  const json over = {{"tool", "smooth"}, {"path", {"ear_l", "jaw_l", "chin"}}, {"radius", 0.02}, {"amount", 0.5}};
+  CHECK(warnings(json::array({crease, over}), json::object()).size() == 1);
+  CHECK(report.blunted.size() == 1 &&
+        report.blunted[0].first == 1 && report.blunted[0].second == 0);
+  CHECK(warnings(json::array({crease, over}), json::object(), 2).empty());
+  CHECK(warnings(json::array({over, crease}), json::object()).empty()); // smooth first is fine
+  const json elsewhere = {{"tool", "smooth"}, {"anchor", "forehead"}, {"radius", 0.03}, {"amount", 1}};
+  CHECK(warnings(json::array({crease, elsewhere}), json::object()).empty());
+  const auto fight = warnings(json::array({shape}), {{"jaw_width", 0.3}});
+  CHECK(fight.size() == 1 && fight[0].find("jaw_width") != std::string::npos);
+  CHECK(warnings(json::array({shape}), {{"jaw_width", -0.3}}).empty());
+  CHECK(warnings(json::array({shape, shape}), {{"jaw_width", 0.3}}) ==
+        std::vector<std::string>{"strokes 0, 1 make the face slimmer but the slider jaw_width is +0.30, which "
+                                 "does the opposite: change it with edit_character first"});
+
   const auto rejects = [&](const json &base, const json &change) {
     json bad = base;
     bad.update(change);
@@ -222,6 +275,10 @@ static void TestSharp(const Landmarks &marks) {
   rejects(crease, {{"path", {"chin", 3}}});
   rejects(crease, {{"tool", "flatten"}, {"amount", 0.5}});
   rejects(crease, {{"axis", {0, 1, 0}}});
+  rejects(shape, {{"protect", json::array()}});
+  rejects(shape, {{"protect", json::array({{{"anchor", "chin"}}})}});                      // no radius
+  rejects(shape, {{"only", json::array({{{"anchor", "chin"}, {"radius", 0.02}}})}});       // would fold
+  rejects(shape, {{"only", json::array({{{"radius", 0.05}}})}});                           // nowhere
 }
 
 int main(int argc, char **argv) {
@@ -231,8 +288,11 @@ int main(int argc, char **argv) {
     BakeResult b;
     std::string why;
     if (LoadCharacterCatalog(ILMEEE_TEST_TEMPLATES, g_catalog, why) && LoadCharacterRecipe(argv[2], r, why) &&
-        BakeCharacter(r, g_catalog, argv[3], b, why))
+        BakeCharacter(r, g_catalog, argv[3], b, why)) {
+      for (const std::string &w : SculptWarnings(r, b.sculpt))
+        std::puts(w.c_str());
       return 0;
+    }
     std::fprintf(stderr, "%s\n", why.c_str());
     return 1;
   }
@@ -278,7 +338,7 @@ int main(int argc, char **argv) {
   BakeResult baked;
   const json jaw = {{"tool", "move"}, {"anchor", "jaw_l"}, {"radius", 0.035}, {"delta", {-0.008, 0.002, 0}}};
   gltf::Model m = Bake(json::array({jaw}), &baked);
-  CHECK(baked.sculptTouched.size() == 1 && baked.sculptTouched[0] > 20);
+  CHECK(baked.sculpt.touched.size() == 1 && baked.sculpt.touched[0] > 20);
   CHECK(Healthy(m) && Watertight(plain, m));
   CHECK(Farthest(plain, m, "Face") > 0.006f && Farthest(plain, m) < 0.0084f);
   CHECK(Farthest(plain, m, "Shoes") < 1e-5f && Farthest(plain, m, "Hair") < 1e-5f);

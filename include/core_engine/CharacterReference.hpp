@@ -9,6 +9,7 @@
 //
 // Comparisons draw the baked character with the same software rasterizer,
 // camera and light as model references. No Vulkan or UI dependency.
+#include "CharacterFaceShape.hpp"
 #include <array>
 #include <glm/glm.hpp>
 #include <map>
@@ -27,6 +28,8 @@ struct ReferenceView {
 };
 struct CharacterReference {
   std::map<std::string, ReferenceView> views; // only views whose picture exists
+  FaceShape face;       // of the reference model; not Valid() for pictures
+  std::string faceNote; // why there is no face shape
 };
 
 struct ReferenceInput {
@@ -66,8 +69,17 @@ public:
   CharacterViewer();
   ~CharacterViewer();
   bool Load(const std::string &modelPath, float frontYaw, std::string &error);
-  // RGBA8, kSize x kSize.
-  std::vector<unsigned char> Render(const std::string &view, const Closeup *closeup = nullptr);
+  // RGBA8, kSize x kSize, cel shaded. hideHair: without Hair and Accessory.
+  std::vector<unsigned char> Render(const std::string &view, const Closeup *closeup = nullptr,
+                                    bool hideHair = false, bool transparent = false);
+  // Not Valid() (see `why`) if the model has no recognizable face.
+  const FaceShape &Face(std::string *why = nullptr) const;
+  // The character under the outline of the reference in red. Body views: the
+  // whole silhouette. Views straight at the face or its side: the bare face,
+  // scaled to the same eye line and chin, on the character without hair.
+  // Empty if the reference has no outline for this view.
+  std::vector<unsigned char> RenderOverlay(const std::string &referenceDir, const std::string &view,
+                                           const Closeup *closeup = nullptr);
   // The surface point at x, y (0..1 from the top left of that picture), looking
   // only at the given materials (all if empty). False if there is nothing.
   bool Pick(const std::string &view, const Closeup *closeup, float x, float y,
@@ -78,7 +90,7 @@ private:
   std::unique_ptr<Impl> impl_;
 };
 
-// Pictures side by side: cells are {label, kSize x kSize pixels}.
+// Pictures side by side (four as two rows): cells are {label, kSize x kSize pixels}.
 ReferencePicture JoinPictures(
     const std::string &view,
     const std::vector<std::pair<std::string, std::vector<unsigned char>>> &cells);
@@ -89,10 +101,21 @@ std::vector<unsigned char> ReferenceCell(const std::string &referenceDir, const 
 bool SetCharacterReference(const std::string &referenceDir, const ReferenceInput &input,
                            CharacterReference &out, std::string &error);
 
-// One picture per view: reference on the left, the character on the right.
-// Empty `views` = every view that has a reference.
+struct CompareOptions {
+  std::vector<std::string> views; // empty = every view that has a reference
+  bool overlay = true;            // add a cell with the outline of the reference
+  bool hideHair = false;          // on the character
+};
+struct ReferenceComparison {
+  // One per view: reference | character | overlay.
+  std::vector<ReferencePicture> pictures;
+  nlohmann::json faceShape; // CompareFaceShapes, null if there is none
+  std::string note;         // why not
+};
 bool CompareCharacterReference(const std::string &modelPath, const std::string &referenceDir,
-                               const std::vector<std::string> &views,
-                               std::vector<ReferencePicture> &out, std::string &error);
+                               const CompareOptions &options, ReferenceComparison &out,
+                               std::string &error);
+// Why reference and character cannot be compared by numbers, "" if they can.
+std::string FaceShapeProblem(const CharacterReference &reference, const CharacterViewer &character);
 
 } // namespace ilmeee::chargen

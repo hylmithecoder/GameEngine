@@ -1329,7 +1329,7 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
     const bool set = name == "set_character_reference";
     if (const std::string bad =
             set ? UnknownKey(args, {"index", "model", "frontYaw", "images", "faceCrop", "clear"})
-                : UnknownKey(args, {"index", "views"});
+                : UnknownKey(args, {"index", "views", "overlay", "hideHair"});
         !bad.empty())
       return Error("Unknown argument: " + bad);
     size_t i;
@@ -1385,7 +1385,10 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
       out["note"] = "Pictures show reference | current character; refine with edit_character, "
                     "then compare_character_reference";
     }
-    std::vector<std::string> views;
+    ilmeee::chargen::CompareOptions options;
+    std::vector<std::string> &views = options.views;
+    if (!Optional(args, "overlay", options.overlay) || !Optional(args, "hideHair", options.hideHair))
+      return Error("overlay and hideHair must be booleans");
     if (!set && args.contains("views")) {
       if (!args["views"].is_array())
         return Error("views must be an array");
@@ -1395,11 +1398,14 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
         views.push_back(v.get<std::string>());
       }
     }
-    std::vector<ilmeee::chargen::ReferencePicture> pictures;
-    if (!ilmeee::chargen::CompareCharacterReference(modelPath, dir, views, pictures, error))
+    ilmeee::chargen::ReferenceComparison comparison;
+    if (!ilmeee::chargen::CompareCharacterReference(modelPath, dir, options, comparison, error))
       return Error(error);
+    out["faceShape"] = std::move(comparison.faceShape);
+    if (!comparison.note.empty())
+      out["faceShapeNote"] = comparison.note;
     json shown = json::array();
-    for (const auto &p : pictures) {
+    for (const auto &p : comparison.pictures) {
       shown.push_back(p.view);
       images.push_back({{"data", Base64Bytes(p.png)}, {"mimeType", "image/png"}});
     }
@@ -2557,7 +2563,8 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
   }
   if (name == "sculpt_character") {
     if (const std::string bad =
-            UnknownKey(args, {"index", "strokes", "remove", "clear", "views", "closeup"});
+            UnknownKey(args, {"index", "strokes", "remove", "clear", "views", "closeup", "overlay",
+                              "hideHair"});
         !bad.empty())
       return Error("Unknown argument: " + bad);
     size_t i;
@@ -2567,9 +2574,10 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
     const std::string recipePath = ilmeee::chargen::FindCharacterRecipeForAsset(modelPath);
     if (recipePath.empty())
       return Error("This object is not a generated character (no .ilmeeechar.json next to its model)");
-    bool clear = false;
-    if (!Optional(args, "clear", clear))
-      return Error("clear must be a boolean");
+    bool clear = false, overlay = true, hideHair = false;
+    if (!Optional(args, "clear", clear) || !Optional(args, "overlay", overlay) ||
+        !Optional(args, "hideHair", hideHair))
+      return Error("clear, overlay and hideHair must be booleans");
     for (const char *key : {"strokes", "remove", "views"})
       if (args.contains(key) && !args[key].is_array())
         return Error(std::string(key) + " must be an array");
@@ -2578,10 +2586,11 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
       CharacterRecipe recipe;
       CharacterCatalog catalog;
       Landmarks landmarks;
+      SculptReport report;
       CharacterViewer before;
       std::string error;
       if (!LoadCharacterRecipe(recipePath, recipe, error) || !LoadCharacterTemplates(catalog, error) ||
-          !CharacterLandmarks(recipe, catalog, landmarks, error) ||
+          !CharacterLandmarks(recipe, catalog, landmarks, error, &report) ||
           !before.Load(modelPath, 0.0f, error))
         return Error(error);
 
@@ -2675,23 +2684,41 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
             !after.Load(modelPath, 0.0f, error))
           return Error(error);
         RecordEditorHistory();
+        report = baked.sculpt;
       }
 
       json out = {{"index", i}, {"changed", changed}};
-      json list = json::array(), warnings = json::array();
+      json list = json::array();
+      // Just looking: about every stroke; else about the new ones.
+      std::vector<std::string> warnings = SculptWarnings(recipe, report, changed ? firstNew : 0);
       for (size_t k = 0; k < strokes.size(); ++k) {
         json j = StrokeToJson(strokes[k]);
         j["number"] = k;
-        if (k < baked.sculptTouched.size()) {
-          j["points"] = baked.sculptTouched[k];
-          if (k >= firstNew && baked.sculptTouched[k] < 3)
-            warnings.push_back("stroke " + std::to_string(k) + " reached only " +
-                               std::to_string(baked.sculptTouched[k]) +
-                               " points: use a larger radius or another center");
-        }
+        if (k < report.touched.size())
+          j["points"] = report.touched[k];
         list.push_back(std::move(j));
       }
       out["strokes"] = std::move(list);
+      const std::string referenceDir = ReferenceDirForAsset(modelPath);
+      const CharacterReference reference = LoadCharacterReference(referenceDir);
+      if (!reference.views.empty()) {
+        const CharacterViewer &now = changed ? after : before;
+        if (const std::string note = FaceShapeProblem(reference, now); !note.empty()) {
+          out["faceShapeNote"] = note;
+        } else {
+          out["faceShape"] = CompareFaceShapes(reference.face, now.Face());
+          if (changed && before.Face().Valid()) {
+            const glm::vec2 was = FaceShapeError(reference.face, before.Face()),
+                            is = FaceShapeError(reference.face, now.Face());
+            out["faceShape"]["meanDifferenceBefore"] = {{"front", std::round(was.x * 10.0f) / 10.0},
+                                                        {"profile", std::round(was.y * 10.0f) / 10.0}};
+            if (is.x > was.x + 0.1f || is.y > was.y + 0.1f)
+              warnings.push_back(std::string("this call moved the ") +
+                                 (is.x > was.x + 0.1f ? "front outline" : "profile") +
+                                 " of the face away from the reference (see faceShape)");
+          }
+        }
+      }
       if (!warnings.empty())
         out["warnings"] = std::move(warnings);
       json marks = json::object();
@@ -2712,11 +2739,14 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
       json shown = json::array(), images = json::array();
       for (const std::string &view : views) {
         std::vector<std::pair<std::string, std::vector<unsigned char>>> cells;
-        if (auto reference = ReferenceCell(ReferenceDirForAsset(modelPath), view); !reference.empty())
+        if (auto reference = ReferenceCell(referenceDir, view); !reference.empty())
           cells.push_back({"REFERENCE", std::move(reference)});
-        cells.push_back({changed ? "BEFORE" : "CURRENT", before.Render(view, camera)});
+        cells.push_back({changed ? "BEFORE" : "CURRENT", before.Render(view, camera, hideHair)});
         if (changed)
-          cells.push_back({"AFTER", after.Render(view, camera)});
+          cells.push_back({"AFTER", after.Render(view, camera, hideHair)});
+        if (overlay)
+          if (auto lines = (changed ? after : before).RenderOverlay(referenceDir, view, camera); !lines.empty())
+            cells.push_back({"OVERLAY", std::move(lines)});
         images.push_back({{"data", Base64Bytes(JoinPictures(view, cells).png)},
                           {"mimeType", "image/png"}});
         shown.push_back(view);

@@ -82,8 +82,10 @@ bool LoadPmxThumb(const std::string &path, PreviewMesh &out) {
     }
     offset += mat.indexCount;
     part.count = (uint32_t)out.positions.size() - part.first;
-    if (part.count)
+    if (part.count) {
       out.parts.push_back(std::move(part));
+      out.partNames.push_back(mat.nameJP);
+    }
   }
   return !out.positions.empty();
 }
@@ -249,8 +251,10 @@ bool LoadFbxThumb(const std::string &path, PreviewMesh &out) {
         }
       }
       part.count = (uint32_t)out.positions.size() - part.first;
-      if (part.count)
+      if (part.count) {
         out.parts.push_back(std::move(part));
+        out.partNames.push_back(mat ? text(mat->name) : std::string());
+      }
     };
     if (mesh->material_parts.count > 0) {
       for (size_t pi = 0; pi < mesh->material_parts.count; ++pi) {
@@ -287,6 +291,7 @@ bool LoadGltfThumb(const std::string &path, PreviewMesh &out, std::string &error
       const gltf::Vertex &v = model.vertices[model.indices[i]];
       out.positions.push_back(v.pos);
       out.uvs.push_back(v.uv);
+      out.normals.push_back(v.normal);
     }
     part.count = (uint32_t)out.positions.size() - part.first;
     if (part.count) {
