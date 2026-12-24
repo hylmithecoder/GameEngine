@@ -2,7 +2,7 @@
 // picking a surface point from a picture (CharacterViewer).
 //
 //   cmake --build build --target TestCharacterSculpt && ./build/bin/TestCharacterSculpt
-//   TestCharacterSculpt base | sharp          half of the checks, to run side by side
+//   TestCharacterSculpt base | sharp | paint  part of the checks, to run side by side
 //   TestCharacterSculpt bake recipe.json dir  bakes a recipe and prints the warnings
 
 #include "../include/core_engine/CharacterGenerator.hpp"
@@ -10,6 +10,7 @@
 #include "../include/core_engine/GltfModel.hpp"
 
 #include <cstdio>
+#include <stb/stb_image.h>
 #include <filesystem>
 #include <map>
 #include <tuple>
@@ -111,6 +112,110 @@ static BakeResult BakeOnly(const json &strokes) {
   BakeResult b;
   Bake(strokes, &b);
   return b;
+}
+
+// Paint: the texture changes where it should, and only there.
+static void TestPaint(const Landmarks &marks) {
+  std::string error;
+  struct Picture {
+    int w = 0, h = 0;
+    std::vector<unsigned char> rgb;
+  };
+  const auto bake = [&](const json &patch, BakeResult &b, gltf::Model &m) {
+    CharacterRecipe r = g_recipe, again;
+    CHECK(ApplyCharacterRecipePatch(r, patch, &g_catalog, error));
+    CHECK(RecipeFromJson(RecipeToJson(r), again, &error) && RecipeToJson(again) == RecipeToJson(r));
+    CHECK(BakeCharacter(r, g_catalog, (kOut / "work").string(), b, error) && gltf::Load(b.gltfPath, m, error));
+  };
+  const auto texture = [&](const char *name) {
+    Picture p;
+    int n = 0;
+    unsigned char *px = stbi_load((kOut / "work" / ("Sculpt_" + std::string(name) + ".png")).string().c_str(), &p.w, &p.h, &n, 3);
+    CHECK(px);
+    if (px)
+      p.rgb.assign(px, px + (size_t)p.w * p.h * 3);
+    stbi_image_free(px);
+    return p;
+  };
+  // The color of the surface point closest to `at`.
+  const auto colorAt = [](const gltf::Model &m, const Picture &p, const char *material, const glm::vec3 &at) {
+    float best = INFINITY;
+    glm::vec2 uv(0);
+    for (const auto &part : m.parts)
+      if (part.name == material)
+        for (uint32_t k = part.indexOffset; k < part.indexOffset + part.indexCount; ++k) {
+          const auto &v = m.vertices[m.indices[k]];
+          if (const float d = glm::distance(v.pos, at); d < best)
+            best = d, uv = v.uv;
+        }
+    const int x = std::clamp((int)(uv.x * (float)p.w), 0, p.w - 1), y = std::clamp((int)(uv.y * (float)p.h), 0, p.h - 1);
+    const unsigned char *c = &p.rgb[(size_t)(y * p.w + x) * 3];
+    return glm::ivec3(c[0], c[1], c[2]);
+  };
+  const glm::ivec3 green(0, 255, 0);
+  BakeResult b;
+  gltf::Model m;
+  const auto on = [](const char *anchor, float x = 0, float y = 0) { return json{{"anchor", anchor}, {"offset", {x, y, 0}}}; };
+  const glm::vec3 cheekL = marks.at("cheek_l"), cheekR = marks.at("cheek_r");
+
+  bake({{"paint", json::array({{{"path", {"cheek_l"}}, {"color", "#00FF00"}, {"width", 0.02}, {"mirror", false}}})}}, b, m);
+  Picture face = texture("face");
+  CHECK(face.w == 2048 && b.painted.size() == 1 && b.painted[0] > 1000);
+  CHECK(colorAt(m, face, "Face", cheekL) == green && colorAt(m, face, "Face", cheekR) != green);
+  CHECK(colorAt(m, face, "Face", marks.at("chin")) != green);
+  // About the area of that disc: 4.3 texture widths per metre.
+  CHECK(std::abs((double)b.painted[0] / (3.1416 * 0.01 * 0.01 * std::pow(4.3 * 2048, 2)) - 1.0) < 0.25);
+
+  // Mirrored, filled, following a sculpted shape; below it another surface.
+  bake({{"sculpt", json::array({{{"tool", "move"}, {"anchor", "cheek_l"}, {"radius", 0.04}, {"delta", {0.012, 0, 0}}}})},
+        {"paint", json::array({{{"path", {on("cheek_l", -0.012f, -0.012f), on("cheek_l", 0.012f, -0.012f), on("cheek_l", 0, 0.016f)}},
+                                {"color", "#00FF00"}, {"fill", true}, {"width", 0.001}},
+                               {{"path", {"belly"}}, {"surface", "skin"}, {"color", "#00FF00"}, {"width", 0.05}}})}}, b, m);
+  face = texture("face");
+  CHECK(colorAt(m, face, "Face", b.landmarks["cheek_l"]) == green && colorAt(m, face, "Face", b.landmarks["cheek_r"]) == green);
+  CHECK(colorAt(m, texture("skin"), "Skin", b.landmarks["belly"]) == green && b.painted[1] > 100);
+
+  // Half transparent mixes; without paint the texture is as before.
+  bake({{"paint", json::array({{{"path", {"cheek_l", "cheek_r"}}, {"color", "#000000"}, {"opacity", 0.5}, {"width", 0.01}}})}}, b, m);
+  const glm::ivec3 mixed = colorAt(m, texture("face"), "Face", cheekL);
+  bake(json::object(), b, m);
+  const Picture clean = texture("face");
+  const glm::ivec3 skin = colorAt(m, clean, "Face", cheekL);
+  CHECK(clean.w == 1024 && std::abs(mixed.x - skin.x / 2) < 6 && std::abs(mixed.y - skin.y / 2) < 6);
+
+  // Eyes of two colors: each finds its own half of a double texture.
+  const auto iris = [&](const char *eye) { return colorAt(m, texture("eyes"), "Eyes", b.landmarks[eye] + glm::vec3(0.009f, -0.004f, 0)); };
+  const auto reach = [&](float side) { // how far right in the texture that eye goes
+    float u = 0;
+    for (const auto &part : m.parts)
+      if (part.name == "Eyes")
+        for (uint32_t k = part.indexOffset; k < part.indexOffset + part.indexCount; ++k)
+          if (m.vertices[m.indices[k]].pos.x * side > 0)
+            u = std::max(u, m.vertices[m.indices[k]].uv.x);
+    return u;
+  };
+  CHECK(texture("eyes").w == 512 && reach(1) > 0.6f && reach(-1) > 0.6f);
+  bake({{"colors", {{"eyePrimary", "#0000FF"}, {"eyeSecondary", "#0000FF"}, {"eyePrimaryRight", "#FF0000"}, {"eyeSecondaryRight", "#FF0000"}}},
+        {"pupil", "slit"}}, b, m);
+  const glm::ivec3 il = iris("eye_l"), ir = iris("eye_r");
+  std::printf("  iris left %d %d %d, right %d %d %d\n", il.x, il.y, il.z, ir.x, ir.y, ir.z);
+  CHECK(texture("eyes").w == 1024 && il.z > il.x + 60 && ir.x > ir.z + 60);
+
+  for (const char *bad : {R"({"path":["chin"]})", R"({"color":"red","path":["chin"]})", R"({"color":"#112233","path":[]})",
+                          R"({"color":"#112233","path":["chin","mouth"],"fill":true})", R"({"color":"#112233","path":["chin"],"width":0})",
+                          R"({"color":"#112233","path":["chin"],"surface":"eyes"})", R"({"color":"#112233","path":["chin"],"typo":1})",
+                          R"({"color":"#112233","path":[[0,1,0]]})"}) {
+    CharacterRecipe r = g_recipe;
+    error.clear();
+    CHECK(!ApplyCharacterRecipePatch(r, {{"paint", json::array({json::parse(bad)})}}, &g_catalog, error) && !error.empty());
+  }
+  // A stroke that hardly does anything is reported.
+  CharacterRecipe weak = g_recipe;
+  CHECK(ApplyCharacterRecipePatch(weak, {{"sculpt", json::array({{{"tool", "move"}, {"anchor", "cheek_l"}, {"offset", {0, 0, -0.0135}}, {"radius", 0.016}, {"delta", {0, 0, 0.004}}}})}}, &g_catalog, error));
+  BakeResult w;
+  CHECK(BakeCharacter(weak, g_catalog, (kOut / "weak").string(), w, error));
+  const auto warnings = SculptWarnings(weak, w.sculpt);
+  CHECK(warnings.size() == 1 && warnings[0].find("moved the surface only") != std::string::npos);
 }
 
 static void TestSharp(const Landmarks &marks) {
@@ -310,6 +415,12 @@ int main(int argc, char **argv) {
   CHECK(marks["nose_tip"].z > marks["chin"].z && marks["nose_tip"].y > marks["mouth"].y &&
         marks["mouth"].y > marks["chin"].y && marks["knee_l"].y < marks["thigh_l"].y);
 
+  if (mode == "" || mode == "paint")
+    TestPaint(marks);
+  if (mode == "paint") {
+    std::printf("TestCharacterSculpt paint: %d/%d checks passed\n", g_checks - g_failures, g_checks);
+    return g_failures ? 1 : 0;
+  }
   if (mode != "base")
     TestSharp(marks);
   if (mode == "sharp") {

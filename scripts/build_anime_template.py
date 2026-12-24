@@ -28,6 +28,12 @@ import sys
 
 PI = math.pi
 CHIN = 1.370  # model-space height of the chin; face code uses heights relative to it
+# "anime_v1" or "anime_v2" (the head of anime_template_head_v2), named by the output directory.
+TEMPLATE = "anime_v2" if any(os.path.basename(os.path.normpath(a)) == "anime_v2" for a in sys.argv[1:]) else "anime_v1"
+V2 = TEMPLATE == "anime_v2"
+if V2:
+    import anime_template_head_v2 as HEAD
+EYE_X = .0420 if V2 else .0365
 
 
 # ---------------------------------------------------------------- math
@@ -88,8 +94,8 @@ def build_skeleton():
     b = [("Hips", None, (0, 0.930, 0)), ("Spine", "Hips", (0, 1.020, 0)),
          ("Chest", "Spine", (0, 1.130, -0.004)), ("Neck", "Chest", (0, 1.318, -0.014)),
          ("Head", "Neck", (0, 1.392, -0.008)),
-         ("LeftEye", "Head", (0.0365, CHIN + .098, 0.060)),
-         ("RightEye", "Head", (-0.0365, CHIN + .098, 0.060))]
+         ("LeftEye", "Head", (EYE_X, CHIN + .098, 0.060)),
+         ("RightEye", "Head", (-EYE_X, CHIN + .098, 0.060))]
     for side, s in (("Left", 1), ("Right", -1)):
         def m(p): return p if s > 0 else mirror(p)
         b += [(side + "Shoulder", "Chest", m((0.028, 1.292, -0.010))),
@@ -214,6 +220,7 @@ class Sub:
         self.mat, self.kind = mat, kind
         self.pos, self.uv, self.w, self.key, self.faces = [], [], [], [], []
         self.expr = {}  # name -> {vertex: delta}
+        self.head = {}  # anime_v2: vertex -> (theta, row) on the head surface
 
     def vert(self, p, uv, w, group=0):
         self.pos.append(p)
@@ -570,7 +577,7 @@ HEAD_ROWS = [
     (-.0080, -.0060, .0020, .0352, .0265, .0500, 2.0),
     (-.0300, -.0300, -.0300, .0378, .0275, .0600, 2.0)]
 
-EYE_X, EYE_Y, EYE_HX, EYE_HT, EYE_HB = .0365, .0970, .0215, .0160, .0166
+EYE_Y, EYE_HX, EYE_HT, EYE_HB = .0970, .0215, .0160, .0166
 MOUTH_Y, MOUTH_W = .0325, .0150
 
 
@@ -588,22 +595,30 @@ def bumps(x, y):
     d -= .0046 * gauss(ax, EYE_X, .0200) * gauss(y, EYE_Y, .0160)                     # eye sockets
     d += .0015 * gauss(ax, .034, .022) * gauss(y, .1300, .0110)                       # brow ridge
     d -= .0007 * gauss(x, 0, .0022) * gauss(y, .0455, .0050)                          # philtrum
-    d += .0021 * gauss(ax, .0036, .0046) * gauss(y, .0368, .0034)                     # Cupid's bow: two peaks
-    d += .0026 * gauss(x, 0, .0084) * gauss(y, .0278, .0038)                          # lower lip
+    if V2:
+        d += .0042 * gauss(x, 0, .0062) * gauss(y, .0478, .0072)                      # nose to lip: nearly straight
+        d += .0037 * gauss(x, 0, .0155) * gauss(y, .0350, .0150)                      # the mouth comes forward
+        d += .0028 * gauss(ax, .0030, .0056) * gauss(y, .0368, .0036)                 # full upper lip
+        d += .0024 * gauss(x, 0, .0076) * gauss(y, .0280, .0036)                      # lower lip
+    else:
+        d += .0021 * gauss(ax, .0036, .0046) * gauss(y, .0368, .0034)                 # Cupid's bow: two peaks
+        d += .0026 * gauss(x, 0, .0084) * gauss(y, .0278, .0038)                      # lower lip
     d -= .0009 * gauss(ax, MOUTH_W + .0014, .0032) * gauss(y, MOUTH_Y + .0026, .0036)  # mouth corners
-    d -= .0020 * gauss(x, 0, .0120) * gauss(y, .0205, .0038)                          # under the lip
-    d += .0022 * gauss(x, 0, .0110) * gauss(y, .0085, .0070)                          # chin
+    d -= (.0008 if V2 else .0020) * gauss(x, 0, .0120) * gauss(y, .0205, .0038)                          # under the lip
+    d += (.0012 if V2 else .0022) * gauss(x, 0, .0110) * gauss(y, .0085, .0070)                          # chin
     d += .0028 * gauss(ax, .043, .021) * gauss(y, .0540, .0190)                       # cheeks
     return d
 
 
 def head_row(t):
+    if V2: return HEAD.head_row(t)
     t = clamp(t, 0, len(HEAD_ROWS) - 1)
     return curve(HEAD_ROWS, t / (len(HEAD_ROWS) - 1))
 
 
 def head_point(theta, t):
     """theta 0 = front, +90 deg = the character's left. Height is relative to the chin."""
+    if V2: return HEAD.head_point(theta, t, bumps)
     yf, ys, yb, a, zf, zb, n = head_row(t)
     s, c = math.sin(theta), math.cos(theta)
     e = 2 / n
@@ -619,7 +634,8 @@ def front_param(x, y):
     """(theta, t) of the front-surface point at frontal position (x, y)."""
     k = (round(x, 6), round(y, 6))
     if k in _solve: return _solve[k]
-    lo, hi = 0.0, 11.5
+    last = HEAD.T_JAW - .002 if V2 else 11.8
+    lo, hi = 0.0, last if V2 else 11.5
     for _ in range(30):  # front height falls monotonically down to the chin
         m = (lo + hi) / 2
         if head_row(m)[0] > y: lo = m
@@ -635,7 +651,7 @@ def front_param(x, y):
         det = a * d - b * c
         if abs(det) < 1e-9: break
         th += clamp((ex * d - b * ey) / det, -.2, .2)
-        t = clamp(t + clamp((a * ey - ex * c) / det, -.5, .5), 0, 11.8)
+        t = clamp(t + clamp((a * ey - ex * c) / det, -.5, .5), 0, last)
         th = clamp(th, -1.5, 1.5)
     _solve[k] = (th, t)
     return th, t
@@ -649,7 +665,28 @@ def front_z(x, y): return head_point(*front_param(x, y))[2]
 UV_SCALE, FACE_ARC, CHIN_V = 4.3, .083, .905
 
 
+def face_uv_v2(theta, t):
+    """The layout of v1, so that both share one face painter: eyes, brows and cheeks are moved to
+    where they are painted. The plane under the chin fills the strip below it."""
+    if t > HEAD.T_JAW:
+        u, v = face_uv_v2(theta, HEAD.T_JAW)
+        f = t - HEAD.T_JAW
+        return (u, mix(v, .9556, f) if f <= 1 else mix(.9556, .9845, (f - 1) / 2))
+    n = 10
+    arc, prev = 0.0, head_point(0, t)
+    for i in range(1, n + 1):
+        p = head_point(theta * i / n, t)
+        arc += length(sub(p, prev))
+        prev = p
+    y = prev[1]
+    arc -= .0060 * smooth(y, .038, .062) * smooth(abs(prev[0]), .002, .0215)
+    arc_uv = min(arc, FACE_ARC) * UV_SCALE + max(0, arc - FACE_ARC) * .45
+    v = CHIN_V - min(y, .165) * UV_SCALE - max(0, y - .165) * .82
+    return (.5 + sgn(theta) * min(arc_uv, .47), v)
+
+
 def face_uv(theta, t):
+    if V2: return face_uv_v2(theta, t)
     n = 10
     arc, prev = 0.0, head_point(0, t)
     for i in range(1, n + 1):
@@ -722,12 +759,13 @@ def smile_delta(p, lower):
 def mouth_delta(p, lower):
     ax, y = abs(p[0]), p[1] - CHIN
     if p[2] < 0: return (0, 0, 0)
-    open_ = math.sqrt(max(0, 1 - (ax / MOUTH_W) ** 2))
+    open_ = max(0, 1 - (ax / MOUTH_W) ** 2) ** (.80 if V2 else .5)
+    rise = .0036 if V2 else .0026
     if lower:
         lip = open_ * smooth(y, MOUTH_Y - .024, MOUTH_Y - .001)
         jaw = (1 - smooth(ax, .02, .055)) * (1 - smooth(y, MOUTH_Y + .004, MOUTH_Y + .012))
         return (-p[0] * .10 * lip, -.0100 * lip - .0040 * jaw * (1 - lip * .3), -.0012 * lip)
-    return (-p[0] * .10 * open_ * gauss(y, MOUTH_Y, .008), .0026 * open_ * (1 - smooth(y, MOUTH_Y, .050)), 0)
+    return (-p[0] * .10 * open_ * gauss(y, MOUTH_Y, .008), rise * open_ * (1 - smooth(y, MOUTH_Y, .050)), 0)
 
 
 EYE_PATCH = .0275  # half size of the square eye surface
@@ -735,6 +773,7 @@ EYE_PATCH = .0275  # half size of the square eye surface
 
 def eye_surface_z(x, y):
     """Depth of the recessed eye surface at frontal position (x, y)."""
+    if V2: return min(front_z(abs(x), y), front_z(abs(x), EYE_Y) + .002) - .0056  # follows the skin
     ex = abs(x) - EYE_X
     r2 = (ex ** 2 + (y - EYE_Y) ** 2) / EYE_PATCH ** 2
     return front_z(EYE_X, EYE_Y) - .0050 + .0008 * (1 - r2) - .22 * max(0, ex) - 12.0 * max(0, ex) ** 2 \
@@ -759,6 +798,8 @@ def lash_strip(face, s, sections, lifts):
             z = front_z(EYE_X + min(x, EYE_HX + .006), EYE_Y + y) + dz - .10 * max(0, over - .006)
             v = face.vert((s * (EYE_X + x), CHIN + EYE_Y + y, z), LASH_UV, {"Head": 1.0}, gg)
             if blink: face.expr.setdefault("blink", {})[v] = blink
+            th, row = front_param(EYE_X + x, EYE_Y + y)
+            face.head[v] = (s * th, row)
             ids.append(v)
         rows.append(ids)
     for p, q in zip(rows, rows[1:]):
@@ -814,13 +855,21 @@ def build_head(face, eyes):
     """Fills the Face and Eyes submeshes."""
     half = [0, 2.0, 4.2, 6.8] + [10.2 + 3.8 * i for i in range(11)] + [55.5, 64, 74, 87, 103, 124, 151, 180]
     eye_c0, eye_nc, eye_nr = 4, 10, 6
+    if V2: half = half[:-8] + [55, 62.5, 70.5, 79, 88, 98, 109, 121, 134, 149, 165, 180]
     nh = len(half) - 1
     rows_y = [.236, .216, .192, .168, .149, .134] + [.1185 - i * .0072 for i in range(7)] + \
              [.0665, .0612, .0555, .0470, .0395, MOUTH_Y, .0265, .0195, .0115]
     eye_r0 = 7  # row index including the crown row
     ts = [.35] + [front_param(0, y)[1] for y in rows_y] + [11.05, 11.6, 12.2, 12.8, 13.3, 14.0, 15.0]
     mouth_r = 1 + rows_y.index(MOUTH_Y)
+    if V2:
+        skull = [.55, 1.15, 1.8, 2.5, 3.2, 3.9, 4.6]
+        rows_y = [.150, .134] + rows_y[6:-5] + [.0418, .0372, MOUTH_Y, .0284, .0235, .0170, .0105, .0055]
+        ts = skull + [front_param(0, y)[1] for y in rows_y] + [HEAD.T_JAW + d for d in HEAD.UNDER_ROWS]
+        eye_r0, mouth_r = len(skull) + rows_y.index(.1185), len(skull) + rows_y.index(MOUTH_Y)
     nr = len(ts)
+    jaw_r = nr - len(HEAD.UNDER_ROWS) if V2 else nr  # the row on the jaw line; its front has a crisp edge
+    fixed = jaw_r - 1 if V2 else nr - 6
     # Right half is the mirror image, so relax the left half only.
     grid = {(i, j): (rad(half[i]), ts[j]) for i in range(nh + 1) for j in range(nr)}
     pins = {}
@@ -845,7 +894,7 @@ def build_head(face, eyes):
         disp[k] = (th - grid[k][0], t - grid[k][1])
     for _ in range(160):
         for (i, j), d in list(disp.items()):
-            if (i, j) in pins or (i, j) in inside or j in (0, nr - 1) or i >= nh - 2 or j > nr - 6: continue
+            if (i, j) in pins or (i, j) in inside or j in (0, nr - 1) or i >= nh - 2 or j > fixed: continue
             nb = [disp[q] for q in ((i - 1, j), (i + 1, j), (i, j - 1), (i, j + 1))
                   if q in disp and q not in inside]
             if i == 0:
@@ -853,18 +902,25 @@ def build_head(face, eyes):
             else:
                 disp[(i, j)] = (sum(q[0] for q in nb) / len(nb) * .985, sum(q[1] for q in nb) / len(nb) * .985)
     g = new_group()
+    under = new_group()
+    face.under = set()
     ids, info = {}, []
 
-    def vert(i, j, low):
+    def vert(i, j, low, below=False):
         ai = abs(i)
         th, t = grid[(ai, j)]
         dth, dt = disp[(ai, j)]
         th, t = th + dth, t + dt
         if i < 0: th = -th
         p = head_point(th, t)
-        v = face.vert((p[0], p[1] + CHIN, p[2]), face_uv(th, t), None, g)
-        face.w[v] = body_weights(face.pos[v]) if j > nr - 7 else {"Head": 1.0}
+        v = face.vert((p[0], p[1] + CHIN, p[2]), face_uv(th, t), None, under if below else g)
+        if V2:
+            face.w[v] = blend({"Head": 1.0}, body_weights(face.pos[v]), clamp(t - HEAD.T_JAW))
+            if below: face.under.add(v)
+        else:
+            face.w[v] = body_weights(face.pos[v]) if j > nr - 7 else {"Head": 1.0}
         info.append((v, low))
+        face.head[v] = (th, t)
         return v
 
     split = set(range(-4, 5))
@@ -874,15 +930,20 @@ def build_head(face, eyes):
             if j == mouth_r and i in split:
                 ids[(i, j, 0)] = vert(i, j, False)
                 ids[(i, j, 1)] = vert(i, j, True)
+            elif j == jaw_r:
+                ids[(i, j, 0)] = vert(i, j, True)
+                ids[(i, j, 1)] = vert(i, j, True, True)
+                if half[abs(i)] > 120: face.key[ids[(i, j, 1)]] = face.key[ids[(i, j, 0)]]  # soft at the nape
             else:
-                ids[(i, j, 0)] = ids[(i, j, 1)] = vert(i, j, j >= mouth_r)
+                ids[(i, j, 0)] = ids[(i, j, 1)] = vert(i, j, j >= mouth_r, j > jaw_r)
     for j in range(nr - 1):
         for i in range(-nh, nh):
             ai = i if i >= 0 else -i - 1
             if eye_c0 <= ai < eye_c0 + eye_nc and eye_r0 <= j < eye_r0 + eye_nr: continue
             face.faces.append((ids[(i, j, 1)], ids[(i, j + 1, 0)], ids[(i + 1, j + 1, 0)], ids[(i + 1, j, 1)]))
-    crown = face.vert((0, CHIN + .2452, -.004), (.5, .115), {"Head": 1.0}, g)
+    crown = face.vert((0, CHIN + (HEAD.SKULL_Y + HEAD.SKULL_RY if V2 else .2452), 0 if V2 else -.004), (.5, .115), {"Head": 1.0}, g)
     info.append((crown, False))
+    face.head[crown] = (0.0, 0.0)
     for i in range(-nh, nh):
         face.faces.append((crown, ids[(i, 0, 0)], ids[(i + 1, 0, 0)]))
 
@@ -903,6 +964,7 @@ def build_head(face, eyes):
             back.append(face.vert((q[0], q[1], min(p[2] - .0085, eye_surface_z(q[0], q[1] - CHIN) - .0015)), uv,
                                   {"Head": 1.0}, gg))
             info.extend([(front[-1], False), (back[-1], False)])
+            face.head[front[-1]] = face.head[back[-1]] = face.head[ids[(s * i, j, 0)]]
         n = len(loop)
         for k in range(n):
             f = (front[k], back[k], back[(k + 1) % n], front[(k + 1) % n])
@@ -922,6 +984,7 @@ def build_head(face, eyes):
                 x, y = s * EYE_X + (u - .5) * 2 * ext, EYE_Y + (.5 - v) * 2 * ext
                 eg[(a, b)] = eyes.vert((x, CHIN + y, eye_surface_z(x, y)), (u, v),
                                        {"Head": .15, "LeftEye" if s > 0 else "RightEye": .85}, gg)
+                eyes.head[eg[(a, b)]] = front_param(x, y)
         for a in range(nn):
             for b in range(nn):
                 # Cells that lie behind the skin at any view angle would pierce the cheek.
@@ -932,6 +995,20 @@ def build_head(face, eyes):
 
         ear(face, s)
 
+    if V2:  # Lips have an inside: without it the back of the far cheek shows in an open mouth.
+        gg = new_group()
+        dark = (mix(CAVITY_RECT[0], CAVITY_RECT[2], .5), mix(CAVITY_RECT[1], CAVITY_RECT[3], .12))
+        loop = [(i, False) for i in range(-5, 6)] + [(i, True) for i in range(4, -5, -1)]
+        front, back = [], []
+        for i, low in loop:
+            p = face.pos[ids[(i, mouth_r, 1 if low else 0)]]
+            front.append(face.vert(p, dark, {"Head": 1.0}, gg))
+            back.append(face.vert((p[0] * 1.05, p[1], p[2] - .0100), dark, {"Head": 1.0}, gg))
+            info.extend([(front[-1], low), (back[-1], low)])
+            face.head[front[-1]] = face.head[back[-1]] = face.head[ids[(i, mouth_r, 0)]]
+        for k in range(len(loop)):
+            q = (k + 1) % len(loop)
+            face.faces.append((back[k], back[q], front[q], front[k]))
     # Mouth cavity, only visible while the lips are apart.
     gg = new_group()
     cg = {}
@@ -939,9 +1016,10 @@ def build_head(face, eyes):
         for b in range(5):
             u, v = a / 6, b / 4
             x, y = (u - .5) * .040, MOUTH_Y + .010 - v * .032
-            z = front_z(x, max(y, .006)) - .0055 - .010 * (1 - (2 * u - 1) ** 2) * (1 - (2 * v - 1) ** 2)
+            z = front_z(x, max(y, .006)) - (.0028 if V2 else .0055) - (.015 if V2 else .010) * (1 - (2 * u - 1) ** 2) * (1 - (2 * v - 1) ** 2)
             r = CAVITY_RECT
             cg[(a, b)] = face.vert((x, CHIN + y, z), (mix(r[0], r[2], u), mix(r[1], r[3], v)), {"Head": 1.0}, gg)
+            face.head[cg[(a, b)]] = front_param(x, max(y, .006))
     for a in range(6):
         for b in range(4):
             face.faces.append((cg[(a, b)], cg[(a, b + 1)], cg[(a + 1, b + 1)], cg[(a + 1, b)]))
@@ -952,7 +1030,7 @@ def build_head(face, eyes):
             if length(d) > 2e-5: face.expr.setdefault(name, {})[v] = d
 
 
-EAR_C = (.0795, .0860, -.0100)
+EAR_C = (.0820 if V2 else .0795, .0860, -.0100)
 
 
 def ear(face, s):
@@ -993,6 +1071,9 @@ def ear(face, s):
     if dot(nn, (s * out[0], 0, out[2])) < 0: faces = [tuple(reversed(f)) for f in faces]
     face.faces += faces
     face.ears = getattr(face, "ears", set()) | set(range(first, len(face.pos)))
+    if V2:  # moves as one piece, with the skin it stands on
+        at = min((t for t in range(500, 1100)), key=lambda t: abs(head_point(PI / 2, t / 100)[1] - EAR_C[1])) / 100
+        for v in range(first, len(face.pos)): face.head[v] = (s * PI / 2, at)
 
 
 # ---------------------------------------------------------------- morph fields
@@ -1030,6 +1111,26 @@ def f_chin_length(p):
     return (0, -.0110 * k, .0012 * k)
 
 
+JAW_MORPHS = ("face_roundness", "jaw_width", "chin_length")
+
+
+def jaw_morph(name, p, at):
+    """anime_v2: these sliders move the jaw line. The skin under the chin follows its edge and ends
+    in the neck, which stays."""
+    if at is None: return (0, 0, 0)
+    th, row = at
+    edge = p
+    if row > HEAD.T_JAW: edge = head_point(th, HEAD.T_JAW)
+    y, k = edge[1] - CHIN, 1 - smooth(row, HEAD.T_JAW, HEAD.T_NECK + .8)
+    if name == "chin_length":
+        low = (1 - smooth(y, -.004, .062)) * smooth(edge[2], -.040, .066)
+        return (0, -.0110 * low * k, .0012 * low * k)
+    if name == "jaw_width":
+        return (p[0] * .20 * gauss(y, .018, .034) * smooth(edge[2], -.085, -.010) * k, 0, 0)
+    d = f_face_roundness(edge)
+    return (d[0] / edge[0] * p[0] * k if abs(edge[0]) > 1e-6 else 0, d[1] * k, d[2] * k)
+
+
 def f_cheek_fullness(p):
     k = gauss(abs(p[0]), .048, .024) * gauss(p[1] - CHIN, .052, .022) * smooth(p[2], 0, .03)
     return (sgn(p[0]) * .0045 * k, -.0008 * k, .0050 * k)
@@ -1065,6 +1166,13 @@ def f_ear_elf(p):
     k = smooth(p[1] - CHIN, EAR_C[1] - .004, EAR_C[1] + .030)
     return (sgn(p[0]) * .016 * k, .030 * k, -.030 * k)
 
+
+# Sliders without a morph target: core_engine/CharacterFaceFit bends the whole head for them.
+CONTOUR_MORPHS = [("temple_width", "Temple Width"), ("cheekbone_width", "Cheekbone Width"),
+                  ("chin_sharpness", "Chin Sharpness"), ("jaw_rise", "Jaw Rise"), ("chin_forward", "Chin Forward"),
+                  ("mouth_forward", "Mouth Forward"), ("eye_width", "Eye Width"), ("eye_open", "Eye Open"),
+                  ("eye_lid_flat", "Flat Upper Lid"), ("eye_iris", "Iris Size"),
+                  ("mouth_height", "Mouth Height"), ("mouth_smile", "Mouth Smile")]
 
 FACE_MORPHS = [("face_roundness", "Face Roundness", f_face_roundness), ("jaw_width", "Jaw Width", f_jaw_width),
                ("chin_length", "Chin Length", f_chin_length), ("cheek_fullness", "Cheek Fullness", f_cheek_fullness),

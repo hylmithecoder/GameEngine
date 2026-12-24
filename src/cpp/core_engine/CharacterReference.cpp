@@ -150,7 +150,9 @@ std::vector<unsigned char> CharacterViewer::Render(const std::string &view, cons
                                                    bool hideHair, bool transparent) {
   Impl::Camera cam = impl_->CameraFor(view, closeup);
   // Mostly from the front: the shadow edge then follows the shape of the jaw.
-  cam.view.light = glm::normalize(-0.2f * cam.view.right + 0.5f * cam.view.up + 0.85f * cam.view.toCamera);
+  // Straight at the face, both sides get the same light.
+  const float aside = std::abs(cam.view.toCamera.z) > 0.999f ? 0.0f : -0.2f;
+  cam.view.light = glm::normalize(aside * cam.view.right + 0.5f * cam.view.up + 0.85f * cam.view.toCamera);
   const PreviewMesh &mesh = impl_->mesh;
   std::vector<raster::Part> parts;
   for (size_t p = 0; p < mesh.parts.size(); ++p)
@@ -294,8 +296,10 @@ bool KnownView(const std::string &view) {
 }
 
 void Set(const std::string &dir, const ReferenceInput &in, CharacterReference &out) {
-  if (in.model.empty() && in.images.empty() && !in.hasFaceCrop && !in.clear)
-    Fail("give a model, images, faceCrop or clear");
+  if (in.model.empty() && in.styleId.empty() && in.images.empty() && !in.hasFaceCrop && !in.clear)
+    Fail("give a model, faceStyle, images, faceCrop or clear");
+  if (!in.model.empty() && !in.styleId.empty())
+    Fail("give either a model or a faceStyle, not both");
   const auto name = [](const std::string &path) { return fs::path(path).filename().string(); };
 
   CharacterReference ref = in.clear ? CharacterReference{} : LoadCharacterReference(dir);
@@ -310,6 +314,14 @@ void Set(const std::string &dir, const ReferenceInput &in, CharacterReference &o
       ref.views[view] = {"model", name(in.model)};
     }
     ref.face = model.Face(&ref.faceNote);
+  }
+  if (!in.styleId.empty()) {
+    for (const char *view : {"face", "face_side"}) {
+      pictures[view] = ReadImage((fs::path(in.styleFolder) / (in.styleId + "_" + view + ".png")).string());
+      ref.views[view] = {"style", in.styleId};
+    }
+    ref.face = in.styleShape;
+    ref.faceNote.clear();
   }
   for (const auto &[view, path] : in.images) {
     if (!KnownView(view))
@@ -405,7 +417,7 @@ CharacterReference LoadCharacterReference(const std::string &dir) {
     if (KnownView(view) && fs::is_regular_file(PictureFile(dir, view), ec))
       ref.views[view] = {text("kind"), text("source")};
   }
-  if (ref.views.count("face") && ref.views["face"].kind == "model") {
+  if (ref.views.count("face") && ref.views["face"].kind != "image") {
     if (j.contains("face"))
       ref.face = FaceShapeFromJson(j["face"]);
     if (j.contains("faceNote") && j["faceNote"].is_string())
@@ -454,8 +466,8 @@ std::string FaceShapeProblem(const CharacterReference &ref, const CharacterViewe
   std::string why;
   if (!ref.face.Valid()) {
     const auto it = ref.views.find("face");
-    if (it == ref.views.end() || it->second.kind != "model")
-      return "face shape numbers need a 3D model as reference, not a picture";
+    if (it == ref.views.end() || it->second.kind == "image")
+      return "face shape numbers need a 3D model or a faceStyle as reference, not a picture";
     return ref.faceNote.empty() ? "this reference was stored by an older version: run "
                                   "set_character_reference with the same model again"
                                 : "no face shape: " + ref.faceNote;
@@ -511,6 +523,121 @@ std::vector<unsigned char> CharacterViewer::RenderOverlay(const std::string &dir
       started = true;
     }
   }
+  if (!front) {
+    for (int i = 0; i + 1 < FaceShape::kJaw && ref.face.HasJaw(); ++i) {
+      const auto at = [&](int k) {
+        return pixel({0.0f, own.chinY + ref.face.jaw[(size_t)k] * scale,
+                      own.eyeZ - FaceShape::JawDepth(k) * own.Height()});
+      };
+      DrawLine(out, kSize, at(i), at(i + 1));
+    }
+    return out;
+  }
+  const auto line = [&](const std::vector<glm::vec2> &points) {
+    for (size_t i = 0; i + 1 < points.size(); ++i)
+      DrawLine(out, kSize, pixel({points[i], 0.0f}), pixel({points[i + 1], 0.0f}));
+  };
+  for (const float sign : {1.0f, -1.0f})
+    if (ref.face.HasEyes())
+      for (const auto *lid : {&ref.face.lidTop, &ref.face.lidBottom}) {
+        std::vector<glm::vec2> points;
+        for (size_t i = 0; i < lid->size(); ++i)
+          points.push_back({sign * scale * glm::mix(ref.face.eyeInner, ref.face.eyeOuter, (float)i / (float)(lid->size() - 1)),
+                            own.eyeY + scale * (*lid)[i]});
+        line(points);
+      }
+  if (ref.face.HasMouth()) {
+    std::vector<glm::vec2> points;
+    for (int i = -6; i <= 6; ++i)
+      points.push_back({scale * ref.face.mouthHalf * (float)i / 6.0f,
+                        own.chinY + scale * (ref.face.mouthY + ref.face.mouthCorner * (float)(i * i) / 36.0f)});
+    line(points);
+  }
+  return out;
+}
+
+std::vector<unsigned char> CharacterViewer::RenderProportions(const std::string &view) {
+  const Impl::Camera cam = impl_->CameraFor(view, nullptr);
+  const FaceShape &f = impl_->face;
+  Pixels out = Render(view, nullptr, true);
+  if (!f.Valid())
+    return out;
+  const bool side = view == "face_side";
+  constexpr unsigned char kRow[4] = {40, 90, 200, 255}, kColumn[4] = {20, 140, 90, 255};
+  const auto pixel = [&](const glm::vec3 &p) {
+    const glm::vec2 v = glm::vec2(glm::dot(p, cam.view.right), glm::dot(p, cam.view.up)) - cam.center;
+    return glm::ivec2(glm::round((glm::vec2(v.x, -v.y) / cam.extent + 0.5f) * (float)kSize));
+  };
+  const auto dashes = [&](glm::ivec2 a, glm::ivec2 b, const unsigned char *color) {
+    const bool flat = a.y == b.y;
+    for (int i = flat ? a.x : a.y; i < (flat ? b.x : b.y); i += 9)
+      raster::DrawFilledRect(out, kSize, kSize, flat ? i : a.x, flat ? a.y : i, flat ? i + 5 : a.x + 1,
+                             flat ? a.y + 1 : i + 5, color);
+  };
+  const auto number = [](float v) {
+    char text[16];
+    std::snprintf(text, sizeof text, "%.2f", v);
+    return std::string(text);
+  };
+  std::vector<std::pair<const char *, float>> rows = {
+      {"BROWS", 1.4f}, {"EYE LINE", 1.0f}, {"NOSE TIP", f.noseLevel}};
+  if (f.HasMouth())
+    rows.push_back({"MOUTH", f.mouthY / f.Height()});
+  rows.push_back({"CHIN WIDTH", 0.1f});
+  rows.push_back({"CHIN", 0.0f});
+  for (const auto &[name, level] : rows) {
+    const int y = pixel({0.0f, f.Y(level), 0.0f}).y;
+    dashes({6, y}, {kSize - 6, y}, kRow);
+    const bool below = level == 0.0f; // the last two rows are close together
+    raster::DrawTinyText(out, kSize, kSize, 8, below ? y + 4 : y - 17, name + (" " + number(level)), kRow, 2);
+    if (!side) {
+      const std::string half = "HALF " + number(FaceShape::At(f.halfWidth, level) / f.Height());
+      raster::DrawTinyText(out, kSize, kSize, kSize - 8 - 12 * (int)half.size(), below ? y + 4 : y - 17, half, kRow, 2);
+    }
+  }
+  const int top = pixel({0.0f, f.Y(1.3f), 0.0f}).y, bottom = pixel({0.0f, f.Y(-0.1f), 0.0f}).y;
+  if (side) {
+    const int x = pixel({0.0f, f.eyeY, f.eyeZ}).x; // straight down from the eye line
+    dashes({x, top}, {x, bottom}, kColumn);
+    for (int i = 0; i + 1 < FaceShape::kJaw && f.HasJaw(); ++i) { // the jaw line
+      const auto at = [&](int k) {
+        return pixel({0.0f, f.chinY + f.jaw[(size_t)k], f.eyeZ - FaceShape::JawDepth(k) * f.Height()});
+      };
+      DrawLine(out, kSize, glm::vec2(at(i)), glm::vec2(at(i + 1)));
+    }
+  } else if (f.HasEyes()) {
+    for (const float at : {-f.eyeOuter, -f.eyeInner, f.eyeInner, f.eyeOuter})
+      dashes({pixel({at, 0, 0}).x, top}, {pixel({at, 0, 0}).x, pixel({0.0f, f.Y(0.6f), 0.0f}).y}, kColumn);
+    if (f.HasMouth())
+      for (const float at : {-f.mouthHalf, f.mouthHalf})
+        dashes({pixel({at, 0, 0}).x, pixel({0.0f, f.Y(0.5f), 0.0f}).y}, {pixel({at, 0, 0}).x, bottom}, kColumn);
+  }
+  return out;
+}
+
+json FaceProportions(const FaceShape &f) {
+  if (!f.Valid())
+    return nullptr;
+  const float size = f.Height();
+  const auto tidy = [&](float metres) { return std::round((double)(metres / size) * 1000.0) / 1000.0; };
+  json half = json::object(), forward = json::object();
+  for (const auto &[name, level] : {std::pair("temples", 1.3f), std::pair("eyes", 1.0f), std::pair("cheeks", 0.8f),
+                                    std::pair("nose", 0.6f), std::pair("jaw", 0.45f), std::pair("mouth", 0.3f),
+                                    std::pair("belowMouth", 0.2f), std::pair("chin", 0.1f)}) {
+    half[name] = tidy(FaceShape::At(f.halfWidth, level));
+    forward[name] = tidy(FaceShape::At(f.profile, level));
+  }
+  json out = {{"unit", "face heights (chin to eye line)"}, {"halfWidth", half}, {"profileForward", forward},
+              {"noseTipHeight", std::round((double)f.noseLevel * 1000.0) / 1000.0}};
+  if (f.HasJaw())
+    out["jawLineHeight"] = {{"front", tidy(f.jaw[0])}, {"middle", tidy(f.jaw[3])}, {"belowEar", tidy(f.jaw[6])}};
+  if (f.HasEyes())
+    out["eyes"] = {{"width", tidy(f.eyeOuter - f.eyeInner)},
+                   {"height", tidy(f.lidTop[4] - f.lidBottom[4])},
+                   {"innerCornerFromMiddle", tidy(f.eyeInner)},
+                   {"outerCornerAboveInner", tidy(f.lidTop[8] - f.lidTop[0])}};
+  if (f.HasMouth())
+    out["mouth"] = {{"halfWidth", tidy(f.mouthHalf)}, {"height", tidy(f.mouthY)}, {"cornersRaised", tidy(f.mouthCorner)}};
   return out;
 }
 

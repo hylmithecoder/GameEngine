@@ -292,6 +292,7 @@ bool LoadGltfThumb(const std::string &path, PreviewMesh &out, std::string &error
       out.positions.push_back(v.pos);
       out.uvs.push_back(v.uv);
       out.normals.push_back(v.normal);
+      out.vertices.push_back(model.indices[i]);
     }
     part.count = (uint32_t)out.positions.size() - part.first;
     if (part.count) {

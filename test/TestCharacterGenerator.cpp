@@ -220,7 +220,7 @@ static gltf::Model BakeAndCheck(const CharacterCatalog &catalog, const Character
   CharacterRecipe saved;
   CHECK(LoadCharacterRecipe(sidecar, saved, error));
   CHECK(saved.name == recipe.name && saved.presetId == recipe.presetId);
-  CHECK(saved.bodyMorphs.size() == 8 && saved.faceMorphs.size() == 16);
+  CHECK(saved.bodyMorphs.size() == 8 && saved.faceMorphs.size() == 28);
   CHECK(saved.parts.size() == 7 && saved.colors.size() == 11);
   return m;
 }
@@ -235,7 +235,7 @@ static void TestCatalog(CharacterCatalog &catalog) {
   if (!t)
     return;
   CHECK(t->presets.size() == 6);
-  CHECK(t->faceMorphs.size() == 16);
+  CHECK(t->faceMorphs.size() == 28);
   CHECK(t->bodyMorphs.size() == 8);
   CHECK(t->partsBySlot.size() == 7);
   for (const std::string &slot : PartSlots()) {
@@ -282,6 +282,15 @@ static void TestRecipes(const CharacterCatalog &catalog) {
     CHECK(!ApplyCharacterRecipePatch(r, json::parse(bad), &catalog, error) && !error.empty());
     CHECK(RecipeToJson(r) == expected);
   }
+
+  // Optional colors come and go; the rest cannot be emptied.
+  CharacterRecipe eyes = r;
+  CHECK(ApplyCharacterRecipePatch(eyes, json::parse(R"({"colors":{"eyePrimaryRight":"#abc","eyelash":"#ffffff"},"pupil":"slit"})"), &catalog, error));
+  CHECK(eyes.colors.at("eyePrimaryRight") == "#AABBCC" && eyes.pupil == "slit" && RecipeFromJson(RecipeToJson(eyes), copy) &&
+        RecipeToJson(copy) == RecipeToJson(eyes));
+  CHECK(ApplyCharacterRecipePatch(eyes, json::parse(R"({"colors":{"eyePrimaryRight":"","eyelash":null}})"), &catalog, error) &&
+        eyes.colors == r.colors);
+  CHECK(!ApplyCharacterRecipePatch(eyes, json::parse(R"({"colors":{"skin":""}})"), &catalog, error));
 
   // A preset seeds the look, overrides go on top, the name stays.
   CHECK(ApplyCharacterRecipePatch(r, json::parse(R"({"preset":"mage_fantasy","body":{"height":5}})"), &catalog, error));

@@ -12,7 +12,7 @@ import sys
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(SCRIPT_DIR)
-OUT_DIR = os.path.join(REPO_ROOT, "assets", "character_templates", "anime_v1")
+OUT_DIR = sys.argv[1] if len(sys.argv) > 1 else os.path.join(REPO_ROOT, "assets", "character_templates", "anime_v1")
 
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
@@ -74,9 +74,44 @@ def face_normal_weights(sub):
             weights.append(0.0)
             continue
         radius = math.hypot(p[0], p[2] - FACE_NORMAL_CENTRE[2])
+        if B.V2:
+            lips = B.gauss(p[0], 0, .014) * B.gauss(p[1] - B.CHIN, B.MOUTH_Y, .009) * B.smooth(p[2], .03, .06)
+            front = B.smooth(p[2], -.045, -.005)
+            weights.append(FACE_NORMAL_BLEND * max(front, B.smooth(p[1] - B.CHIN, .060, .110)) * (1 - .80 * lips))
+            continue
         neck = (1 - B.smooth(radius, .046, .064)) * (1 - B.smooth(p[1] - B.CHIN, .010, .040))
         weights.append(FACE_NORMAL_BLEND * (1 - neck))
     return weights
+
+
+def soften_back(sub, pos, normals, passes=8):
+    """anime_v2: evens the normals of the back of the head and the nape out, whose cells differ in
+    size, so that the edge of the cel shade runs in one line."""
+    if getattr(sub, "back_links", None) is None:
+        ears = getattr(sub, "ears", set())
+        links = {}
+        back = {k for i, k in enumerate(sub.key) if i not in ears and sub.pos[i][2] < .004}
+        for f in sub.faces:
+            for a, b in zip(f, f[1:] + f[:1]):
+                a, b = sub.key[a], sub.key[b]
+                if a != b and a in back and b in back:
+                    links.setdefault(a, set()).add(b)
+                    links.setdefault(b, set()).add(a)
+        # The rim towards the face stays as it is.
+        sub.back_links = {k: sorted(v) for k, v in links.items() if k[2] < -.004}
+        sub.back_ears = ears
+    by_key = {}
+    for i, k in enumerate(sub.key):
+        if i not in sub.back_ears: by_key[k] = normals[i]
+    for _ in range(passes):
+        now = {}
+        for k, near in sub.back_links.items():
+            total = B.mul(by_key[k], 2.0)
+            for q in near: total = B.add(total, by_key[q])
+            now[k] = B.norm(total, by_key[k])
+        by_key.update(now)
+    for i, k in enumerate(sub.key):
+        if k in sub.back_links and i not in sub.back_ears: normals[i] = by_key[k]
 
 
 def sub_normals(sub, pos, weights=None, centre=FACE_NORMAL_CENTRE):
@@ -91,6 +126,8 @@ def sub_normals(sub, pos, weights=None, centre=FACE_NORMAL_CENTRE):
             d = B.sub(pos[i], centre)
             egg = B.norm(tuple(c / (r * r) for c, r in zip(d, FACE_NORMAL_SCALE)))
             normals[i] = B.norm(B.vmix(normals[i], egg, k), normals[i])
+    if B.V2 and sub.mat == "Face":
+        soften_back(sub, pos, normals)
     return normals
 
 
@@ -118,6 +155,8 @@ def merge_subs_by_material(subs):
             target = dst.expr.setdefault(ename, {})
             for vi, delta in ed.items():
                 target[vi + base] = delta
+        for vi, at in s.head.items():
+            dst.head[vi + base] = at
         if hasattr(s, "ears"):
             for vi in s.ears:
                 dst.ears.add(vi + base)
@@ -155,12 +194,17 @@ def compute_sub_morphs(sub, morph_specs):
     for name, mkind, fn in morph_specs:
         deltas = [(0.0, 0.0, 0.0)] * n_verts
         any_nz = False
+        if mkind == "head":
+            for vi, (th, t) in sub.head.items():
+                deltas[vi] = (th, t, 1.0)
+            results.append((deltas, [(0.0, 0.0, 0.0)] * n_verts))
+            continue
         if mkind == "face":
             if sub.kind == "face":
                 for i, p in enumerate(sub.pos):
                     if name == "ear_elf" and i not in ears:
                         continue
-                    d = fn(p)
+                    d = B.jaw_morph(name, p, sub.head.get(i)) if B.V2 and name in B.JAW_MORPHS else fn(p)
                     if abs(d[0]) > 1e-6 or abs(d[1]) > 1e-6 or abs(d[2]) > 1e-6:
                         deltas[i] = d
                         any_nz = True
@@ -203,6 +247,8 @@ def write_glb(filepath, subs, include_face_morphs=False, include_expressions=Fal
     if include_expressions:
         for ename in B.EXPRESSIONS:
             morph_specs.append((ename, "expr", None))
+        if B.V2:  # not a shape: (theta, row, 1) of every vertex on the head surface
+            morph_specs.append(("_head", "head", None))
 
     bin_buf = bytearray()
     buffer_views = []
@@ -500,6 +546,7 @@ def build_manifest():
             part_entry("accessory", "none", "None", ""),
             part_entry("accessory", "glasses", "Glasses", "parts/accessory/glasses.glb"),
             part_entry("accessory", "cat_ears", "Cat Ears", "parts/accessory/cat_ears.glb"),
+            part_entry("accessory", "fin_ears", "Fin Ears", "parts/accessory/fin_ears.glb"),
             part_entry("accessory", "headphones", "Headphones", "parts/accessory/headphones.glb"),
             part_entry("accessory", "ribbon_bow", "Ribbon Bow", "parts/accessory/ribbon_bow.glb"),
             part_entry("accessory", "beret", "Beret", "parts/accessory/beret.glb"),
@@ -509,7 +556,7 @@ def build_manifest():
     face_morphs = [
         {"id": mid, "label": label, "min": 0.0 if mid == "ear_elf" else -1.0, "max": 1.0, "default": 0.0}
         for mid, label, _fn in B.FACE_MORPHS
-    ]
+    ] + [{"id": mid, "label": label, "min": -1.0, "max": 1.0, "default": 0.0} for mid, label in B.CONTOUR_MORPHS]
     body_morphs = [
         {"id": mid, "label": label, "min": -1.0, "max": 1.0, "default": 0.0}
         for mid, label, _fn in B.BODY_MORPHS
@@ -578,10 +625,11 @@ def build_manifest():
         },
     ]
 
-    return {
-        "id": "anime_v1",
-        "name": "Anime Stylized v1",
-        "version": 1,
+    extra = {"head": B.HEAD.manifest()} if B.V2 else {}
+    return {**extra,
+        "id": B.TEMPLATE,
+        "name": "Anime Stylized v2" if B.V2 else "Anime Stylized v1",
+        "version": 2 if B.V2 else 1,
         "baseMesh": "base_body.glb",
         "defaultHeightMeters": 1.615,
         "bones": [name for name, _p, _pos in B.SKELETON],
@@ -597,7 +645,7 @@ def build_manifest():
 
 def main():
     os.makedirs(OUT_DIR, exist_ok=True)
-    print(f"Exporting anime_v1 template pack to {OUT_DIR}")
+    print(f"Exporting {B.TEMPLATE} template pack to {OUT_DIR}")
 
     base_subs = B.build_base()
     base_tris, base_bytes = write_glb(

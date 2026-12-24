@@ -323,12 +323,14 @@ private:
 // Writes the welded points back. Normals turn with the surface instead of being
 // replaced, which keeps the hand-tuned toon shading of the template.
 void Commit(const Welded &mesh, const std::vector<glm::vec3> &before,
-            std::vector<SculptTarget> &targets) {
+            std::vector<SculptTarget> &targets, float follow = 1.0f) {
   const std::vector<glm::vec3> after = mesh.Normals();
   for (size_t i = 0; i < mesh.points.size(); ++i) {
     const glm::vec3 &a = before[i], &b = after[i];
     const bool turn = a != b && a != glm::vec3(0.0f) && b != glm::vec3(0.0f) && glm::dot(a, b) > -0.99f;
-    const glm::quat q = turn ? glm::rotation(a, b) : glm::quat(1, 0, 0, 0);
+    glm::quat q = turn ? glm::rotation(a, b) : glm::quat(1, 0, 0, 0);
+    if (follow != 1.0f)
+      q = glm::slerp(glm::quat(1, 0, 0, 0), q, follow);
     for (const Welded::Copy &c : mesh.copies[i]) {
       gltf::Vertex &v = (*targets[c.target].vertices)[c.vertex];
       v.pos = mesh.points[i];
@@ -487,6 +489,42 @@ std::vector<glm::vec3> TracePath(const std::vector<glm::vec3> &knots, const glm:
   return line;
 }
 
+// Reads one place: {anchor | position | pick, offset}.
+SculptPoint PointFromJson(const json &at, const SculptStroke &s, const Landmarks *landmarks,
+                          const StrokePlacer &place) {
+  const int ways = (int)at.contains("anchor") + (int)at.contains("position") + (int)at.contains("pick");
+  if (ways != 1)
+    Fail("place each stroke with exactly one of anchor, position, pick or path");
+  SculptPoint p;
+  if (at.contains("offset"))
+    p.offset = Vector(at["offset"], "offset", -3.0f, 3.0f);
+  if (at.contains("anchor")) {
+    if (!at["anchor"].is_string())
+      Fail("anchor must be a landmark name");
+    p.anchor = at["anchor"].get<std::string>();
+    if (landmarks && !landmarks->count(p.anchor)) {
+      std::vector<std::string> names;
+      for (const auto &[name, spot] : *landmarks)
+        names.push_back(name);
+      Fail("unknown anchor '" + p.anchor + "' (use " + Join(names) + ")");
+    }
+    return p;
+  }
+  if (!place || !landmarks || landmarks->empty())
+    Fail("position and pick cannot be stored in a recipe: use anchor + offset");
+  if (at.contains("position"))
+    Vector(at["position"], "position", -100.0f, 100.0f);
+  const glm::vec3 center = place(s, at.contains("position") ? at["position"] : at["pick"]) + p.offset;
+  float best = INFINITY;
+  for (const auto &[name, spot] : *landmarks)
+    if (const float d = glm::length(center - spot); d < best) {
+      best = d;
+      p.anchor = name;
+      p.offset = center - spot;
+    }
+  return p;
+}
+
 } // namespace
 
 const std::vector<std::string> &SculptSurfaces() {
@@ -643,40 +681,7 @@ SculptStroke StrokeFromJson(const json &j, const Landmarks *landmarks, const Str
     }
   }
 
-  // Reads one place: {anchor | position | pick, offset}.
-  const auto locate = [&](const json &at) {
-    const int ways = (int)at.contains("anchor") + (int)at.contains("position") + (int)at.contains("pick");
-    if (ways != 1)
-      Fail("place each stroke with exactly one of anchor, position, pick or path");
-    SculptPoint p;
-    if (at.contains("offset"))
-      p.offset = Vector(at["offset"], "offset", -3.0f, 3.0f);
-    if (at.contains("anchor")) {
-      if (!at["anchor"].is_string())
-        Fail("anchor must be a landmark name");
-      p.anchor = at["anchor"].get<std::string>();
-      if (landmarks && !landmarks->count(p.anchor)) {
-        std::vector<std::string> names;
-        for (const auto &[name, spot] : *landmarks)
-          names.push_back(name);
-        Fail("unknown anchor '" + p.anchor + "' (use " + Join(names) + ")");
-      }
-      return p;
-    }
-    if (!place || !landmarks || landmarks->empty())
-      Fail("position and pick cannot be stored in a recipe: use anchor + offset");
-    if (at.contains("position"))
-      Vector(at["position"], "position", -100.0f, 100.0f);
-    const glm::vec3 center = place(s, at.contains("position") ? at["position"] : at["pick"]) + p.offset;
-    float best = INFINITY;
-    for (const auto &[name, spot] : *landmarks)
-      if (const float d = glm::length(center - spot); d < best) {
-        best = d;
-        p.anchor = name;
-        p.offset = center - spot;
-      }
-    return p;
-  };
+  const auto locate = [&](const json &at) { return PointFromJson(at, s, landmarks, place); };
   for (const auto &[key, areas] : {std::pair{"only", &s.only}, std::pair{"protect", &s.protect}}) {
     if (!j.contains(key))
       continue;
@@ -710,21 +715,63 @@ SculptStroke StrokeFromJson(const json &j, const Landmarks *landmarks, const Str
     Fail(s.tool == "pinch" ? "a pinch along a path takes no axis" : s.tool + " works at one spot, not along a path");
   if (!j["path"].is_array() || j["path"].size() < 2 || j["path"].size() > 16)
     Fail("path must be a list of 2 to 16 points");
-  for (const json &knot : j["path"]) {
-    if (knot.is_string()) {
-      s.path.push_back(locate(json{{"anchor", knot}}));
-    } else if (knot.is_array()) {
-      s.path.push_back(locate(json{{"position", knot}}));
-    } else if (knot.is_object()) {
-      for (const auto &[key, v] : knot.items())
-        if (!Has({"anchor", "position", "pick", "offset"}, key))
-          Fail("unknown path point field '" + key + "'");
-      s.path.push_back(locate(knot));
-    } else {
-      Fail("a path point is a landmark name, [x, y, z] or {anchor | position | pick, offset}");
-    }
-  }
+  for (const json &knot : j["path"])
+    s.path.push_back(PathPointFromJson(knot, s, landmarks, place));
   return s;
+}
+
+SculptPoint PathPointFromJson(const json &knot, const SculptStroke &stroke, const Landmarks *landmarks,
+                              const StrokePlacer &place) {
+  if (knot.is_string())
+    return PointFromJson({{"anchor", knot}}, stroke, landmarks, place);
+  if (knot.is_array())
+    return PointFromJson({{"position", knot}}, stroke, landmarks, place);
+  if (!knot.is_object())
+    Fail("a path point is a landmark name, [x, y, z] or {anchor | position | pick, offset}");
+  for (const auto &[key, v] : knot.items())
+    if (!Has({"anchor", "position", "pick", "offset"}, key))
+      Fail("unknown path point field '" + key + "'");
+  return PointFromJson(knot, stroke, landmarks, place);
+}
+
+void BendTargets(std::vector<SculptTarget> &targets,
+                 const std::function<glm::vec3(const glm::vec3 &)> &offset, float turn, bool expressions) {
+  Welded mesh(targets);
+  const std::vector<glm::vec3> normals = mesh.Normals();
+  for (size_t i = 0; i < mesh.points.size(); ++i) {
+    const glm::vec3 p = mesh.points[i], d = offset(p);
+    // A closing lid still lands on the eye.
+    for (const Welded::Copy &c : mesh.copies[i])
+      for (auto *e : targets[c.target].expressions)
+        if (expressions && c.vertex < e->size() && (*e)[c.vertex] != glm::vec3(0.0f))
+          (*e)[c.vertex] += offset(p + (*e)[c.vertex]) - d;
+    mesh.points[i] = p + d;
+  }
+  Commit(mesh, normals, targets, turn);
+}
+
+std::vector<glm::vec3> TraceOnSurface(const std::vector<glm::vec3> &knots, float step, bool straight,
+                                      const std::vector<gltf::Vertex> &vertices,
+                                      const std::vector<uint32_t> &indices) {
+  auto v = vertices;
+  auto ix = indices;
+  const Welded mesh({SculptTarget{"", &v, &ix, {}}});
+  const std::vector<bool> on = {true};
+  float distance = 0.0f;
+  std::vector<glm::vec3> spots;
+  for (const glm::vec3 &k : knots)
+    spots.push_back(mesh.Project(k, on, distance));
+  if (straight) {
+    std::vector<glm::vec3> line = {spots[0]};
+    for (size_t i = 0; i + 1 < spots.size(); ++i) {
+      const int n = std::clamp((int)std::ceil(glm::distance(spots[i], spots[i + 1]) / step), 1, 64);
+      for (int k = 1; k <= n; ++k)
+        line.push_back(k == n ? spots[i + 1]
+                              : mesh.Project(glm::mix(spots[i], spots[i + 1], (float)k / (float)n), on, distance));
+    }
+    return line;
+  }
+  return TracePath(spots, glm::vec3(step / 0.35f), mesh, on);
 }
 
 SculptReport ApplySculpt(const std::vector<SculptStroke> &strokes, Landmarks &landmarks,
@@ -823,6 +870,10 @@ SculptReport ApplySculpt(const std::vector<SculptStroke> &strokes, Landmarks &la
     for (const auto &[name, i] : rides)
       ridden[name] = mesh.points[i];
 
+    std::vector<glm::vec3> start;
+    for (const auto &[i, w] : hit)
+      start.push_back(mesh.points[i]);
+
     if (brush.Spatial()) {
       for (const auto &[i, w] : hit) {
         const glm::vec3 p = mesh.points[i], d = brush.Offset(p);
@@ -918,6 +969,11 @@ SculptReport ApplySculpt(const std::vector<SculptStroke> &strokes, Landmarks &la
       for (size_t k = 0; k < hit.size(); ++k)
         mesh.points[hit[k].first] += moved[k];
     }
+
+    float furthest = 0.0f;
+    for (size_t k = 0; k < hit.size(); ++k)
+      furthest = std::max(furthest, glm::distance(mesh.points[hit[k].first], start[k]));
+    report.moved.push_back(furthest);
 
     for (const auto &[name, i] : rides) {
       glm::vec3 d = mesh.points[i] - ridden[name];

@@ -36,6 +36,7 @@ def _skull(theta, u):
 
 def row_at(theta, h):
     """Row coordinate of height h (relative to the chin) at angle theta."""
+    if B.V2: h += .22 * max(0.0, h - .205)  # the ball is higher than the skull the keys were set on
     wide = _skull(theta, ROW_WIDE)[1]
     if h <= wide: return ROW_WIDE + (wide - h) / ROW_DROP
     lo, hi = 0.0, float(ROW_WIDE)
@@ -657,6 +658,19 @@ def cat_ears():
     return [a]
 
 
+def fin_ears():
+    """Two upright bands on the sides of the head, like the ears of a robot."""
+    a = _acc()
+    for s in (1, -1):
+        path = _arc([(.0760, .186, .038), (.0900, .222, .036), (.1080, .262, .022), (.1170, .286, .000),
+                     (.1130, .264, -.024), (.0980, .224, -.040), (.0830, .188, -.044)], 24)
+        path = [(s * x, B.CHIN + y, z) for x, y, z in path]
+        # Broad side outwards and a bit to the front, so it reads from there too.
+        B.tube(a, path, lambda f: (.0185 * math.sin(B.PI * B.mix(.10, .90, f)) ** .45, .0050), B.head_weights, n=12,
+               up=lambda p: (s, -.30, .75))
+    return [a]
+
+
 def headphones():
     a = _acc()
     w = B.head_weights
@@ -676,6 +690,9 @@ def headphones():
         rings = [[(s * x, B.CHIN + .088 + 1.10 * r * math.cos(2 * B.PI * i / 18), -.013 + r * math.sin(2 * B.PI * i / 18))
                   for i in range(18)] for x, r in prof]
         B.loft(a, rings, w, lambda u, v: (u, v), cap0=True, cap1=True)
+    if B.V2:  # a wider and higher skull
+        a.pos = [(x + B.sgn(x) * .0125 * B.smooth(abs(x), 0, .080), y + .0095 * B.smooth(y - B.CHIN, .11, .23), z)
+                 for x, y, z in a.pos]
     return [a]
 
 
@@ -752,7 +769,7 @@ def beret():
     prof = [(.95, .004, 0), (.995, -.007, 0), (1.05, -.0085, 0), (1.075, .001, 0), (1.045, .010, 0),
             (1.14, .0145, .005), (1.23, .026, .011), (1.255, .041, .015), (1.17, .059, .017), (.98, .074, .016),
             (.70, .086, .012), (.38, .0935, .007), (.06, .0955, .002)]
-    n, rings = 30, []
+    n, rings, wide = 30, [], 1.09 if B.V2 else 1.0
     for k, (r, y, slouch) in enumerate(prof):
         soft = B.smooth(k, 4, 7) * (1 - .85 * B.smooth(k, 8, 12))
         ring = []
@@ -764,8 +781,8 @@ def beret():
             sag = soft * low ** 2
             rr = r * (1 + .050 * sag) + .45 * fold / .1
             dent = -.0060 * B.smooth(k, 7, 10) * B.gauss(math.sin((t + 2.2) / 2), 0, .42) * (1 - B.smooth(k, 10, 12))
-            ring.append(place(.1030 * rr * math.sin(t) + slouch, y + fold - .0125 * sag + dent,
-                              .1130 * rr * math.cos(t) - .4 * slouch))
+            ring.append(place(.1030 * wide * rr * math.sin(t) + slouch, y + fold - .0125 * sag + dent,
+                              .1130 * wide * rr * math.cos(t) - .4 * slouch))
         rings.append(ring)
     B.loft(a, rings, B.head_weights, lambda u, v: (u, v), cap1=True)
     # Stalk with a slight bend.
@@ -779,5 +796,5 @@ HAIR_FRONT_BUILDERS = {"side_swept": side_swept, "hime_bangs": hime_bangs, "cent
 HAIR_BACK_BUILDERS = {"short_bob": short_bob, "medium_layered": medium_layered, "long_flowing": long_flowing,
                       "short_crop": short_crop, "wolf_cut": wolf_cut}
 HAIR_ACCENT_BUILDERS = {"ahoge": ahoge, "ponytail": ponytail, "twintails": twintails, "side_braid": side_braid}
-ACCESSORY_BUILDERS = {"glasses": glasses, "cat_ears": cat_ears, "headphones": headphones,
+ACCESSORY_BUILDERS = {"glasses": glasses, "cat_ears": cat_ears, "fin_ears": fin_ears, "headphones": headphones,
                       "ribbon_bow": ribbon_bow, "beret": beret}

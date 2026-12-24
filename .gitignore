@@ -79,3 +79,5 @@ docs/*
 
 # installer/*/package.sh output
 /dist/
+
+/scripts/__pycache__

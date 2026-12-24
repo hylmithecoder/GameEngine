@@ -359,10 +359,14 @@ target_link_libraries(TestGltfSkinning PRIVATE ilmeee_gltf PkgConfig::SDL3)
 
 # Texture painting and PNG encoding stay fast in Debug builds.
 set_source_files_properties(src/cpp/core_engine/CharacterGenerator.cpp
-    src/cpp/core_engine/CharacterSculpt.cpp PROPERTIES
+    src/cpp/core_engine/CharacterSculpt.cpp
+    src/cpp/core_engine/CharacterFaceFit.cpp
+    src/cpp/core_engine/CharacterPaint.cpp PROPERTIES
     COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O2>")
 add_executable(TestCharacterGenerator test/TestCharacterGenerator.cpp
     src/cpp/core_engine/CharacterGenerator.cpp src/cpp/core_engine/CharacterSculpt.cpp
+    src/cpp/core_engine/CharacterFaceFit.cpp
+    src/cpp/core_engine/CharacterPaint.cpp src/cpp/core_engine/CharacterFaceShape.cpp
     src/cpp/core_engine/AnimationAuthoring.cpp src/cpp/core_engine/SkeletalAnimation.cpp
     src/cpp/core_engine/SpringBone.cpp)
 target_include_directories(TestCharacterGenerator PRIVATE ${JSON_DIR} ${STB_INCLUDE_DIRS})
@@ -377,6 +381,8 @@ set_source_files_properties(src/cpp/core_engine/CharacterReference.cpp src/cpp/c
 add_executable(TestCharacterReference test/TestCharacterReference.cpp
     src/cpp/core_engine/CharacterReference.cpp src/cpp/core_engine/CharacterFaceShape.cpp src/cpp/core_engine/CharacterGenerator.cpp
     src/cpp/core_engine/CharacterSculpt.cpp
+    src/cpp/core_engine/CharacterFaceFit.cpp
+    src/cpp/core_engine/CharacterPaint.cpp
     src/cpp/core_engine/ModelThumbnail.cpp src/cpp/core_engine/SoftwareRaster.cpp
     src/cpp/core_engine/PMXLoader.cpp)
 target_include_directories(TestCharacterReference PRIVATE ${JSON_DIR} ${STB_INCLUDE_DIRS})
@@ -387,6 +393,8 @@ target_compile_definitions(TestCharacterReference PRIVATE
 add_executable(TestCharacterSculpt test/TestCharacterSculpt.cpp
     src/cpp/core_engine/CharacterReference.cpp src/cpp/core_engine/CharacterFaceShape.cpp src/cpp/core_engine/CharacterGenerator.cpp
     src/cpp/core_engine/CharacterSculpt.cpp
+    src/cpp/core_engine/CharacterFaceFit.cpp
+    src/cpp/core_engine/CharacterPaint.cpp
     src/cpp/core_engine/ModelThumbnail.cpp src/cpp/core_engine/SoftwareRaster.cpp
     src/cpp/core_engine/PMXLoader.cpp)
 target_include_directories(TestCharacterSculpt PRIVATE ${JSON_DIR} ${STB_INCLUDE_DIRS})
@@ -474,6 +482,8 @@ add_executable(IlmeeePlayer
     src/cpp/core_engine/AnimationRuntime.cpp
     src/cpp/core_engine/SpringBone.cpp
     src/cpp/core_engine/CharacterGenerator.cpp src/cpp/core_engine/CharacterSculpt.cpp
+    src/cpp/core_engine/CharacterFaceFit.cpp
+    src/cpp/core_engine/CharacterPaint.cpp src/cpp/core_engine/CharacterFaceShape.cpp
     src/cpp/core_engine/AnimationController.cpp
     src/cpp/core_engine/NativeScripts.cpp src/cpp/core_engine/NativeScriptScene.cpp
     src/cpp/core_engine/ScriptWorkspace.cpp

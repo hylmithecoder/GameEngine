@@ -680,24 +680,30 @@ json ToolList() {
   const json characterPreset = {{"type", "string"}, {"minLength", 1},
                                 {"description", "Preset id, e.g. heroine_school, shonen_casual, mage_fantasy; applied before the other fields and replaces the whole look"}};
   const json characterBody = look("number", "Body morphs by id, usually -1..1 (0 = default), e.g. {\"height\": 0.3, \"waist_width\": -0.2}");
-  const json characterFace = look("number", "Face morphs by id, usually -1..1 (0 = default), e.g. {\"eye_size\": 0.4, \"jaw_width\": -0.2, \"ear_elf\": 1}");
+  const json characterFace = look("number", "Face morphs by id, usually -1..1 (0 = default), e.g. {\"eye_size\": 0.4, \"jaw_width\": -0.2, \"ear_elf\": 1}. Outline and profile: temple_width, cheekbone_width, chin_sharpness (+ = pointed), chin_forward, mouth_forward, jaw_rise (jaw line from the side, + = steeper). Eyes and mouth: eye_width, eye_open, eye_lid_flat (+ = flat upper lid, cool look), eye_iris (iris size), mouth_width, mouth_height, mouth_smile");
+  const json characterStyle = {{"type", "string"}, {"description", "Built-in face from get_face_guide: soft, sharp, mature, youth, hero, child. Sets outline, profile, eyes and mouth in one go (replacing matchReference); sliders in face come on top. \"\" = back to the plain face"}};
   const json characterParts = look("string", "Slot -> part id. Slots: hairFront, hairBack, hairAccent, top, bottom, shoes, accessory; e.g. {\"hairBack\": \"long_flowing\", \"accessory\": \"glasses\"}");
-  const json characterColors = look("string", "Color id -> \"#RRGGBB\". Ids: skin, blush, eyePrimary, eyeSecondary, hairRoot, hairTip, topPrimary, topSecondary, bottomPrimary, shoes, accessory");
+  const json characterColors = look("string", "Color id -> \"#RRGGBB\". Ids: skin, blush, eyePrimary, eyeSecondary, hairRoot, hairTip, topPrimary, topSecondary, bottomPrimary, shoes, accessory. Optional: eyePrimaryRight, eyeSecondaryRight (different color for the character's right eye, which is on the left of the front picture), eyelash, eyebrow; \"\" removes an optional one");
   const json unit = {{"type", "number"}, {"minimum", 0}, {"maximum", 1}};
   const json pattern = {{"type", "string"}, {"enum", {"solid", "plaid", "stripe", "gradient"}}};
   const json characterDetails = ObjectSchema(
       {{"eyeStyle", {{"type", "string"}, {"enum", {"starry", "classic", "soft"}}}},
+       {"pupil", {{"type", "string"}, {"enum", {"round", "slit"}}}},
        {"blushIntensity", unit}, {"eyeliner", unit}, {"freckles", unit}, {"lipTint", unit},
        {"topPattern", pattern}, {"bottomPattern", pattern}});
   add("list_character_catalog",
       "List what the 3D anime character generator offers: templates with their presets (full recipes), face/body morphs (id, min, max, default), part ids per slot (hair, outfit, shoes, accessory), color ids, eye styles and patterns. Call before generate_character or edit_character.",
       ObjectSchema({{"template", {{"type", "string"}, {"description", "Only this template id (default: all)"}}}}));
+  add("get_face_guide",
+      "Example pictures and rules for well-proportioned anime faces, to learn from before making an original character without a reference. Without style: a picture of all built-in faces (soft, sharp, mature, youth, hero, child) with the proportions of each in numbers. With style: front and side of the bare head with its proportions drawn in, and the same face with hair. Then use the closest one as faceStyle in generate_character or edit_character and vary it with a few sliders.",
+      ObjectSchema({{"style", {{"type", "string"}, {"description", "One face in detail (default: overview of all)"}}}}));
   add("generate_character",
-      "Generate a rigged 3D anime character in the stopped editor: starts from a preset, applies your overrides, bakes a skinned glTF into assets/characters/<name>/ and spawns it at real size (about 1.6 m) with its feet at position. Records Undo. Workflow: list_character_catalog -> generate_character -> look at it with spectate_world (target = returned index; it faces +Z, so yaw 0 is the front and 180 the back at rotation 0; for a face close-up use position + lookAt at head height, about 1.45 m) -> refine with edit_character until it matches -> save_scene.",
+      "Generate a rigged 3D anime character in the stopped editor: starts from a preset, applies your overrides, bakes a skinned glTF into assets/characters/<name>/ and spawns it at real size (about 1.6 m) with its feet at position. Records Undo. Workflow: list_character_catalog (original character without a reference: also get_face_guide, and pass faceStyle) -> generate_character -> look at it with spectate_world (target = returned index; it faces +Z, so yaw 0 is the front and 180 the back at rotation 0; for a face close-up use position + lookAt at head height, about 1.45 m) -> refine with edit_character until it matches -> save_scene.",
       ObjectSchema({{"name", {{"type", "string"}, {"minLength", 1}, {"maxLength", 63}, {"description", "Object and file name (default \"Character\")"}}},
-                    {"template", {{"type", "string"}, {"description", "Template id (default anime_v1)"}}},
+                    {"template", {{"type", "string"}, {"description", "Template id (default anime_v1; anime_v2 has the newer head: one clean jaw line in every face style)"}}},
                     {"preset", characterPreset},
                     {"body", characterBody},
+                    {"faceStyle", characterStyle},
                     {"face", characterFace},
                     {"parts", characterParts},
                     {"colors", characterColors},
@@ -716,6 +722,7 @@ json ToolList() {
       ObjectSchema({{"index", index},
                     {"preset", characterPreset},
                     {"body", characterBody},
+                    {"faceStyle", characterStyle},
                     {"face", characterFace},
                     {"parts", characterParts},
                     {"colors", characterColors},
@@ -724,16 +731,17 @@ json ToolList() {
                    {"index"}));
   const json referenceImage = {{"type", "string"}, {"description", "PNG or JPG path (project-relative or absolute)"}};
   add("set_character_reference",
-      "Give a generated character a visual reference to follow: concept art images and/or a 3D model (.vrm/.glb/.gltf/.fbx/.pmx/.obj), which is rendered from the front, side, back, face and face profile. Returns each reference view next to the current character so you can see them, and faceShape numbers if the reference is a 3D model with a recognizable face (see compare_character_reference). They are stored in the character's reference/ folder; the 3D model itself is not copied. New views replace old ones, use clear when switching to another design. Does not change the character. Workflow: generate_character from the closest preset -> set_character_reference -> compare_character_reference -> edit_character -> compare again until parts, colors and sliders are as close as they get -> sculpt_character for the shapes they cannot reach, then tell the user which features have no matching part.",
+      "Give a generated character a visual reference to follow: concept art images and/or a 3D model (.vrm/.glb/.gltf/.fbx/.pmx/.obj), which is rendered from the front, side, back, face and face profile. Returns each reference view next to the current character so you can see them, and faceShape numbers if the reference is a 3D model with a recognizable face (see compare_character_reference). They are stored in the character's reference/ folder; the 3D model itself is not copied. New views replace old ones, use clear when switching to another design. Does not change the character. Workflow: generate_character from the closest preset -> set_character_reference -> compare_character_reference -> edit_character for parts, colors and details -> sculpt_character with matchReference 1 to fit the face to a 3D reference -> sliders and strokes for what is left -> paint_character for tattoos and markings, then tell the user which features have no matching part.",
       ObjectSchema({{"index", index},
                     {"model", {{"type", "string"}, {"description", "3D model path (project-relative or absolute); fills every view"}}},
+                    {"faceStyle", {{"type", "string"}, {"description", "Instead of a model: a built-in face from get_face_guide as reference for the face views, with numbers and overlay"}}},
                     {"frontYaw", {{"type", "number"}, {"minimum", -360}, {"maximum", 360}, {"description", "Turn the camera around the model in degrees if its front view shows the wrong side, e.g. 180 (default 0)"}}},
                     {"images", ObjectSchema({{"front", referenceImage}, {"side", referenceImage}, {"back", referenceImage}, {"face", referenceImage}, {"face_side", referenceImage}})},
                     {"faceCrop", {{"type", "array"}, {"items", unit}, {"minItems", 4}, {"maxItems", 4}, {"description", "[x, y, width, height] of the face in the front image, as fractions 0..1 from the top left; used as the face view"}}},
                     {"clear", {{"type", "boolean"}, {"description", "Forget the previous reference first (alone: just remove it)"}}}},
                    {"index"}));
   add("compare_character_reference",
-      "Compare a generated character with its reference, in pictures and numbers. One picture per view: reference | character | overlay, cel shaded in rest pose at matching scale; use spectate_world for the final look. The overlay draws the outline of the reference in red over the character: the whole silhouette in body views, the bare face (no hair) in face and face_side. faceShape measures the bare meshes in mm, with the reference scaled to the same eye line and chin: for heights from temples to chin the y to work at, halfWidth (outline from the front, per side) and profile (how far the middle line stands forward of the eye line), each with reference, character and change = what to add (halfWidth: + is outwards, profile: + is forwards), plus eyeFromMiddle, noseTipAboveChin and meanDifference. Judge the face by these numbers, not by the impression of the picture. Overlay and faceShape need a 3D model as reference. Read-only.",
+      "Compare a generated character with its reference, in pictures and numbers. One picture per view: reference | character | overlay, cel shaded in rest pose at matching scale; use spectate_world for the final look. The overlay draws the outline of the reference in red over the character: the whole silhouette in body views, the bare face (no hair) in face and face_side. faceShape measures the bare meshes in mm, with the reference scaled to the same eye line and chin: for heights from temples to chin the y to work at, halfWidth (outline from the front, per side) and profile (how far the middle line stands forward of the eye line), each with reference, character and change = what to add (halfWidth: + is outwards, profile: + is forwards), plus eyeFromMiddle, noseTipAboveChin, eyes (opening and lids, relative to the eye line), mouth and meanDifference. The overlay also draws the lids and the mouth of the reference. Judge the face by these numbers, not by the impression of the picture. Overlay and faceShape need a 3D model or a faceStyle as reference. Read-only.",
       ObjectSchema({{"index", index},
                     {"overlay", {{"type", "boolean"}, {"description", "Add the overlay picture (default true)"}}},
                     {"hideHair", {{"type", "boolean"}, {"description", "Draw the character without hair and accessory, to see the jaw (default false)"}}},
@@ -769,13 +777,37 @@ json ToolList() {
       {"tool", "radius"});
   stroke["description"] = "Center: exactly one of anchor, path, pick (x, y as 0..1 fractions of ONE panel of the picture, from its top left, on the current character) or position; offset is added. radius in metres (number or [x, y, z]); the effect fades to zero at its edge.";
   add("sculpt_character",
-      "Freely reshape a generated character's mesh, face or body, beyond the sliders: brush strokes like a sculpting tool (stopped editor). Units are metres, feet at y 0, facing +Z, the character's left is +X; the head is about 0.25 m tall, so face strokes use radius 0.01-0.05, body strokes radius 0.05-0.25. Move as far as the difference is (faceShape change in mm), in one stroke with a large enough radius: many timid strokes cost more and end up lumpy. Strokes are stored in the recipe, run in order after the sliders and survive edit_character (except a preset change). Clothes, eyes, joints and the blink follow; hair and accessory only when listed in surfaces. Landmarks move with the surface; anchors use their current place. Returns pictures (reference if set | before | after | overlay with the outline of the reference in red), faceShape as in compare_character_reference with meanDifferenceBefore, warnings, the landmarks, landmarkShift (how far this call moved them) and the stroke list. Without strokes, remove or clear it changes nothing and just shows the views: do that first, using closeup to inspect any spot; the warnings then cover all existing strokes. Order of work: 1. sliders with edit_character until faceShape stops improving (a stroke should never fight a slider), 2. move and scale for the large forms, front and profile, 3. crease, pinch and flatten with subdivide for sharp edges, last. smooth wipes out sharp edges: use it before them or keep it away with protect. If meanDifference did not go down, remove the strokes and try something else instead of adding more on top; when old strokes work against each other, clear and start over.",
+      "Freely reshape a generated character's mesh, face or body, beyond the sliders: brush strokes like a sculpting tool (stopped editor). Units are metres, feet at y 0, facing +Z, the character's left is +X; the head is about 0.25 m tall, so face strokes use radius 0.01-0.05, body strokes radius 0.05-0.25. Move as far as the difference is (faceShape change in mm), in one stroke with a large enough radius: many timid strokes cost more and end up lumpy. Strokes are stored in the recipe, run in order after the sliders and survive edit_character (except a preset change). Clothes, eyes, joints and the blink follow; hair and accessory only when listed in surfaces. Landmarks move with the surface; anchors use their current place. Returns pictures (reference if set | before | after | overlay with the outline of the reference in red), faceShape as in compare_character_reference with meanDifferenceBefore, warnings, the landmarks, landmarkShift (how far this call moved them) and the stroke list. Without strokes, remove or clear it changes nothing and just shows the views: do that first, using closeup to inspect any spot; the warnings then cover all existing strokes. Order of work: 1. with a 3D model as reference call matchReference 1 (with clear if there are old strokes): it fits outline, profile, eye openings and mouth of the face by itself, usually to below 1 mm, so do not sculpt those by hand; without one use sliders with edit_character (a stroke should never fight a slider), 2. move and scale for large forms that are still off, 3. crease, pinch and flatten with subdivide for sharp edges, last. smooth wipes out sharp edges: use it before them or keep it away with protect. If meanDifference did not go down, remove the strokes and try something else instead of adding more on top; when old strokes work against each other, clear and start over.",
       ObjectSchema({{"index", index},
+                    {"matchReference", {{"type", "number"}, {"minimum", 0}, {"maximum", 1}, {"description", "Bend the head so the measured face outline, profile, eyes (place, opening, lids) and mouth line match the 3D or faceStyle reference; hair and accessories follow. 1 = fully, 0.5 = half way (keeps more of the own style), 0 = undo. Takes the current sliders and strokes into account; call it again after changing face sliders. Iris size (eye_iris), lips and brows are not measured: use sliders for those"}}},
                     {"strokes", {{"type", "array"}, {"items", stroke}, {"maxItems", 64}, {"description", "Appended to the existing strokes"}}},
                     {"remove", {{"type", "array"}, {"items", {{"type", "integer"}, {"minimum", 0}}}, {"description", "Stroke numbers (as listed before this call) to delete"}}},
                     {"clear", {{"type", "boolean"}, {"description", "Delete all existing strokes first"}}},
                     {"overlay", {{"type", "boolean"}, {"description", "Add the outline of the reference over the result (default true; needs a 3D model as reference and a view straight from the front or side, also as closeup)"}}},
                     {"hideHair", {{"type", "boolean"}, {"description", "Draw the character without hair and accessory (default false)"}}},
+                    {"views", {{"type", "array"}, {"items", {{"type", "string"}, {"enum", {"front", "side", "back", "face", "face_side", "face_quarter", "closeup"}}}}, {"maxItems", 4}, {"description", "Pictures to return (default face and face_side, or closeup if given)"}}},
+                    {"closeup", ObjectSchema({{"anchor", {{"type", "string"}}}, {"position", xyz}, {"size", {{"type", "number"}, {"minimum", 0.02}, {"maximum", 3}, {"description", "Metres across the picture (default 0.3)"}}}, {"yaw", {{"type", "number"}, {"description", "0 = front, 90 = the character's left, 180 = back"}}}, {"pitch", {{"type", "number"}, {"minimum", -89}, {"maximum", 89}}}})}},
+                   {"index"}));
+  json paintStroke = ObjectSchema(
+      {{"path", {{"type", "array"}, {"minItems", 1}, {"maxItems", 64}, {"items", {{"oneOf", json::array({json{{"type", "string"}}, xyz, json{{"type", "object"}}})}}}, {"description", "Points of the line, laid onto the surface: each a landmark name, [x, y, z] or {anchor | position | pick, offset}, e.g. {\"anchor\": \"cheek_l\", \"offset\": [0.01, 0.005, 0]} or {\"pick\": {\"view\": \"face\", \"x\": 0.7, \"y\": 0.6}}. One point makes a dot"}}},
+       {"color", {{"type", "string"}, {"description", "#RRGGBB"}}},
+       {"width", {{"type", "number"}, {"minimum", 0.0004}, {"maximum", 0.2}, {"description", "Line width in metres (default 0.002; the face is about 0.15 wide)"}}},
+       {"opacity", unit},
+       {"softness", {{"type", "number"}, {"minimum", 0}, {"maximum", 1}, {"description", "0 = crisp edge (default), 1 = airbrush"}}},
+       {"closed", {{"type", "boolean"}, {"description", "Connect the end to the start"}}},
+       {"fill", {{"type", "boolean"}, {"description", "Color the inside too"}}},
+       {"curve", {{"type", "boolean"}, {"description", "Smooth curve through the points instead of straight segments"}}},
+       {"mirror", {{"type", "boolean"}, {"description", "Also on the other side (default true)"}}},
+       {"surface", {{"type", "string"}, {"enum", {"face", "skin", "top", "bottom", "shoes", "accessory"}}, {"description", "Default face. Left and right limbs share their texture, so paint on arms, legs and shoes shows on both sides"}}}},
+      {"path", "color"});
+  add("paint_character",
+      "Draw on the surface of a generated character: tattoos, cyber lines, scars, face paint, moles, logos (stopped editor). Strokes are lines or filled shapes in real metres, laid onto the mesh, stored in the recipe and redrawn after every edit, later ones on top; for a glowing line draw a wide dark one, a colored one and a thin bright one along the same path. Points on the character's left have +X; _l landmarks are there. Returns pictures (reference if set | before | after), the stroke list with numbers and the landmarks. Without strokes, remove or clear it only shows the views; use closeup to work on details. Do it after the shape is right.",
+      ObjectSchema({{"index", index},
+                    {"strokes", {{"type", "array"}, {"items", paintStroke}, {"maxItems", 64}, {"description", "Appended to the existing strokes"}}},
+                    {"remove", {{"type", "array"}, {"items", {{"type", "integer"}, {"minimum", 0}}}, {"description", "Stroke numbers (as listed before this call) to delete"}}},
+                    {"clear", {{"type", "boolean"}, {"description", "Delete all existing strokes first"}}},
+                    {"hideHair", {{"type", "boolean"}, {"description", "Draw the character without hair and accessory (default false)"}}},
+                    {"overlay", {{"type", "boolean"}, {"description", "Add the outline of the reference (default false)"}}},
                     {"views", {{"type", "array"}, {"items", {{"type", "string"}, {"enum", {"front", "side", "back", "face", "face_side", "face_quarter", "closeup"}}}}, {"maxItems", 4}, {"description", "Pictures to return (default face and face_side, or closeup if given)"}}},
                     {"closeup", ObjectSchema({{"anchor", {{"type", "string"}}}, {"position", xyz}, {"size", {{"type", "number"}, {"minimum", 0.02}, {"maximum", 3}, {"description", "Metres across the picture (default 0.3)"}}}, {"yaw", {{"type", "number"}, {"description", "0 = front, 90 = the character's left, 180 = back"}}}, {"pitch", {{"type", "number"}, {"minimum", -89}, {"maximum", 89}}}})}},
                    {"index"}));
@@ -1038,7 +1070,8 @@ bool McpServer::Start(int port, std::string token, std::string &error,
                name == "generate_character" || name == "edit_character" ||
                name == "set_character_reference" ||
                name == "compare_character_reference" ||
-               name == "sculpt_character")
+               name == "sculpt_character" || name == "paint_character" ||
+               name == "get_face_guide")
                 ? 60
                 : 20;
         if (future.wait_for(std::chrono::seconds(waitSec)) !=

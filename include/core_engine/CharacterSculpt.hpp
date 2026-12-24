@@ -67,6 +67,9 @@ using Landmarks = std::map<std::string, glm::vec3>;
 using StrokePlacer = std::function<glm::vec3(const SculptStroke &, const nlohmann::json &)>;
 SculptStroke StrokeFromJson(const nlohmann::json &json, const Landmarks *landmarks = nullptr,
                             const StrokePlacer &place = {});
+// A point of a path: a landmark name, [x, y, z] or {anchor | position | pick, offset}.
+SculptPoint PathPointFromJson(const nlohmann::json &json, const SculptStroke &stroke,
+                              const Landmarks *landmarks, const StrokePlacer &place);
 
 struct SculptTarget {
   std::string surface;
@@ -79,6 +82,7 @@ struct SculptReport {
   // Per stroke, how many distinct points it reached (0 when its part is not
   // worn, for example).
   std::vector<size_t> touched;
+  std::vector<float> moved; // per stroke, the furthest any point went, in metres
   // {smooth stroke, earlier crease or pinch it softens again}
   std::vector<std::pair<size_t, size_t>> blunted;
 };
@@ -87,5 +91,17 @@ struct SculptReport {
 SculptReport ApplySculpt(const std::vector<SculptStroke> &strokes,
                                 Landmarks &landmarks, std::vector<SculptTarget> &targets,
                                 std::vector<SkeletonBone> &skeleton);
+
+// Bends the targets by a function of space. Shading normals follow by `turn`
+// (0..1): less keeps the calm toon light of the template on a new shape.
+void BendTargets(std::vector<SculptTarget> &targets,
+                 const std::function<glm::vec3(const glm::vec3 &)> &offset, float turn,
+                 bool expressions = true); // false: they keep their movement
+
+// A line through `knots` in steps of `step` metres, laid onto the mesh:
+// straight from knot to knot or as a smooth curve.
+std::vector<glm::vec3> TraceOnSurface(const std::vector<glm::vec3> &knots, float step, bool straight,
+                                      const std::vector<gltf::Vertex> &vertices,
+                                      const std::vector<uint32_t> &indices);
 
 } // namespace ilmeee::chargen

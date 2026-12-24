@@ -465,6 +465,8 @@ void CharacterCreatorPanel::RenderStyleTab() {
   }
   SeparatorText("Style");
   changed |= ChoiceRow("Eye Style", tpl.eyeStyles, recipe_.eyeStyle);
+  static const std::vector<std::string> kPupils = {"round", "slit"};
+  changed |= ChoiceRow("Pupil", kPupils, recipe_.pupil);
   changed |= ChoiceRow("Top Pattern", tpl.patterns, recipe_.topPattern);
   changed |= ChoiceRow("Bottom Pattern", tpl.patterns, recipe_.bottomPattern);
   SeparatorText("Makeup");
@@ -489,6 +491,26 @@ void CharacterCreatorPanel::RenderFaceTab() {
   };
   const CharacterTemplate &tpl = *Template();
   bool changed = false;
+  if (!tpl.faceStyles.empty()) {
+    SeparatorText("Face Style");
+    const FaceStyle *style = tpl.FindFaceStyle(styleChoice_);
+    if (BeginCombo("##facestyle", style ? style->label.c_str() : "Choose...")) {
+      for (const FaceStyle &s : tpl.faceStyles) {
+        if (Selectable(s.label.c_str(), s.id == styleChoice_))
+          styleChoice_ = s.id;
+        if (IsItemHovered())
+          SetTooltip("%s", s.description.c_str());
+      }
+      EndCombo();
+    }
+    SameLine();
+    BeginDisabled(!style);
+    if (Button("Apply##facestyle")) { // takes a moment: the face is measured and fitted
+      error_.clear();
+      changed |= ApplyFaceStyle(recipe_, catalog_, styleChoice_, 1.0f, error_);
+    }
+    EndDisabled();
+  }
   for (const int group : {4, 0, 1, 2, 3}) {
     SeparatorText(kGroups[group]);
     for (const MorphSpec &spec : tpl.faceMorphs)
@@ -499,6 +521,7 @@ void CharacterCreatorPanel::RenderFaceTab() {
   if (Button("Reset Face")) {
     for (const MorphSpec &spec : tpl.faceMorphs)
       recipe_.faceMorphs[spec.id] = spec.defaultVal;
+    recipe_.faceFit = {};
     changed = true;
   }
   if (changed)

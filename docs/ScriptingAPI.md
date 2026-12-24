@@ -973,6 +973,34 @@ dagu. `change` = yang perlu ditambahkan ke karakter (lebar: + keluar, profil: + 
 `meanDifference` = selisih rata-rata yang harus turun. `hideHair` menyembunyikan rambut,
 `overlay: false` mematikan overlay. Referensi yang dipasang sebelum fitur ini ada perlu dipasang ulang. Format model: .vrm, .glb, .gltf, .fbx, .pmx, .obj.
 
+Cara tercepat menyamakan wajah dengan referensi model 3D: `sculpt_character {"index": i,
+"matchReference": 1}`. Lebar wajah, profil samping, garis rahang dari samping, kulit bawah dagu (lurus dari
+dagu ke leher), letak dan bentuk bukaan mata, serta garis mulut dicocokkan otomatis dari hasil ukur; rambut dan aksesori ikut bergeser. `0.5` = setengah jalan, `0` =
+batalkan. Panggil lagi setelah mengubah slider wajah. Ukuran iris, tebal bibir, dan alis tidak diukur: pakai
+slider. Slider untuk bentuk yang sama: `temple_width`, `cheekbone_width`, `chin_sharpness`, `chin_forward`,
+`mouth_forward`, `jaw_rise`, `eye_width`, `eye_open`, `eye_lid_flat`, `eye_iris`, `mouth_height`, dan `mouth_smile`.
+
+Karakter orisinal tanpa referensi: `get_face_guide` menampilkan contoh wajah anime bawaan (`soft`, `sharp`,
+`mature`, `youth`, `hero`, `child`) beserta aturan proporsinya; `{"style": "sharp"}` menampilkan satu wajah dengan
+garis panduan dari depan dan samping. Pakai langsung dengan `"faceStyle": "sharp"` di `generate_character` atau
+`edit_character` (`""` = wajah polos; slider di `face` tetap berlaku di atasnya), atau jadikan referensi
+dengan `set_character_reference {"index": i, "faceStyle": "sharp"}`. Di 3D Character Creator: tab Face > Face
+Style. Semua preset sudah memakai salah satunya. Bentuknya ada di
+`assets/character_templates/anime_v1/faces/styles.json`; setelah mengubahnya, buat ulang gambar dan `presets.json`
+dengan `./build/bin/TestCharacterReference faces assets/character_templates/anime_v1`.
+
+Template `anime_v2` (`"template": "anime_v2"` di `generate_character`) punya kepala baru: lingkaran tengkorak ditambah
+satu garis rahang. Bentuk kepalanya dibuat dari kurva (`"head"` di `manifest.json`), jadi gaya wajah, slider, dan
+pencocokan referensi mengubah kurvanya dan rahang tetap satu garis bersih. Karakter `anime_v1` tidak berubah.
+
+Tato, bekas luka, dan garis lain digambar dengan `paint_character`, mis. `{"index": i, "strokes":
+[{"path": [{"anchor": "cheek_l", "offset": [0.03, 0.03, 0]}, "cheek_l"], "color": "#3FD8A8",
+"width": 0.004}]}` (`width` dalam meter; satu titik = noktah; `fill`, `curve`, `opacity`, `softness`,
+`mirror`; `surface`: `face`, `skin`, `top`, `bottom`, `shoes`, `accessory`). Lengan, kaki, dan sepatu kiri/kanan
+memakai tekstur yang sama, jadi gambar di sana muncul di kedua sisi. Detail mata lewat `edit_character`:
+`"details": {"pupil": "slit"}` dan warna opsional `eyePrimaryRight`, `eyeSecondaryRight` (mata kanan
+karakter), `eyelash`, `eyebrow` (`""` = kembali ke bawaan).
+
 Bentuk yang tidak terjangkau slider diubah dengan `sculpt_character`, mis.
 `{"index": i, "strokes": [{"tool": "move", "anchor": "jaw_l", "radius": 0.035,
 "delta": [-0.006, 0, 0]}]}`. Tool: `move`, `inflate`, `scale`, `rotate`, `smooth`,
@@ -985,7 +1013,7 @@ Titik ditentukan dengan `anchor` (nama titik), `pick` (`{"view": "face", "x": 0.
 karakter, termasuk `closeup`. Mask: `"protect": [{"anchor": "cheek_l", "radius": 0.03}]` melindungi
 area itu dari goresan, `only` membatasi goresan ke area itu. Hasilnya memuat `faceShape` dan
 `warnings`, mis. `smooth` yang menghapus `crease` atau slider yang melawan goresan. Urutannya:
-slider dulu, lalu bentuk besar (`move`, `scale`), terakhir tepi tajam. Goresan tersimpan di recipe; hapus dengan `remove`/`clear`.
+`matchReference` atau slider dulu, lalu bentuk besar (`move`, `scale`), terakhir tepi tajam. Goresan tersimpan di recipe; hapus dengan `remove`/`clear`.
 
 Bloom (glow lampu/neon, scene v1.21): `set_scene_environment {"bloomPreset":
 "neon_night"}` (`subtle`, `neon_night`, `dreamy`, `off`) atau `{"bloom":

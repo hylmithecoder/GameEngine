@@ -72,6 +72,7 @@ private:
   ilmeee::chargen::CharacterRecipe recipe_;
   bool recipeReady_ = false; // recipe_ holds a preset or a loaded file
   std::string presetChoice_; // selected in the combo, not applied yet
+  std::string styleChoice_;  // same for the face style
   char name_[48] = "Character";
   bool nameEditing_ = false;
 

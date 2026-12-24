@@ -11,6 +11,8 @@
 //
 // Renderer-independent; no Vulkan or UI dependency.
 #include "../../vendor/nlohmann/json.hpp"
+#include "CharacterFaceFit.hpp"
+#include "CharacterPaint.hpp"
 #include "CharacterSculpt.hpp"
 #include <map>
 #include <string>
@@ -32,9 +34,12 @@ struct CharacterRecipe {
   float eyeliner = 0.55f;
   float freckles = 0.0f;
   float lipTint = 0.30f;
+  std::string pupil = "round";               // round | slit
   std::string topPattern = "solid"; // solid | plaid | stripe | gradient
   std::string bottomPattern = "solid";
+  FaceFit faceFit;                  // match to a reference, before the strokes
   std::vector<SculptStroke> sculpt; // applied after the morphs, in order
+  std::vector<PaintStroke> paint;   // on top of the textures, in order
 };
 
 struct PartOption {
@@ -47,7 +52,18 @@ struct MorphSpec {
 };
 struct CharacterPreset {
   std::string id, label, description;
+  std::string faceStyle; // whose face it has, "" = none
   CharacterRecipe recipe;
+};
+// A proportioned face to start from or to learn from: faces/styles.json.
+struct FaceStyle {
+  std::string id, label, description;
+  FaceShape shape;                   // size does not matter
+  std::map<std::string, float> face; // sliders that belong to the look
+  std::map<std::string, std::string> parts, colors; // of the example picture
+  // Pictures next to styles.json: <id>_face.png and <id>_face_side.png are the
+  // bare head, <id>.png is the example with its proportions drawn in.
+  std::string folder;
 };
 struct CharacterTemplate {
   std::string id, name;
@@ -55,11 +71,15 @@ struct CharacterTemplate {
   std::string baseMeshPath; // full path
   float defaultHeightMeters = 1.6f;
   std::vector<std::string> bones, expressions, eyeStyles, patterns;
+  HeadCurves head; // if the head was built from curves
   std::vector<MorphSpec> faceMorphs, bodyMorphs;
   std::map<std::string, std::vector<PartOption>> partsBySlot;
   std::vector<CharacterPreset> presets;
+  std::vector<FaceStyle> faceStyles;
+  std::vector<std::string> facePrinciples; // how a well-proportioned face is built
 
   const CharacterPreset *FindPreset(const std::string &id) const;
+  const FaceStyle *FindFaceStyle(const std::string &id) const;
   const PartOption *FindPart(const std::string &slot, const std::string &id) const;
 };
 struct CharacterCatalog {
@@ -72,6 +92,8 @@ struct CharacterCatalog {
 // The slots and color ids every recipe uses, in display order.
 const std::vector<std::string> &PartSlots();
 const std::vector<std::string> &ColorIds();
+// Colors that follow from the others unless a recipe sets them.
+const std::vector<std::string> &OptionalColorIds();
 
 nlohmann::json RecipeToJson(const CharacterRecipe &recipe);
 // Replaces `recipe` (defaults for absent fields); unchanged on failure.
@@ -111,6 +133,7 @@ struct BakeResult {
   std::vector<std::string> generatedFiles; // everything belonging to the asset
   SculptReport sculpt;                     // what the strokes did
   Landmarks landmarks;                     // as the strokes left them
+  std::vector<size_t> painted;             // pixels colored per paint stroke
 };
 
 // Files whose content did not change are left alone, so re-baking a color edit
@@ -122,6 +145,17 @@ bool BakeCharacter(const CharacterRecipe &recipe, const CharacterCatalog &catalo
 // model, after its sculpt strokes: where new strokes are anchored.
 bool CharacterLandmarks(const CharacterRecipe &recipe, const CharacterCatalog &catalog,
                         Landmarks &out, std::string &error, SculptReport *report = nullptr);
+
+// Shapes the face like the measured one: outline, profile and distance of the
+// eyes, by `strength` (0 removes it). Sliders and strokes are taken into account
+// as they are now; other changes to them later add up.
+bool FitFaceToReference(CharacterRecipe &recipe, const CharacterCatalog &catalog, const FaceShape &reference,
+                        float strength, std::string &error);
+
+// Gives the recipe the face of a built-in style: its sliders and, by `strength`,
+// its shape. "" goes back to the plain face with the sliders as they are.
+bool ApplyFaceStyle(CharacterRecipe &recipe, const CharacterCatalog &catalog, const std::string &style,
+                    float strength, std::string &error);
 
 // What works against the look the strokes from number `first` on are after:
 // strokes that reach nothing, smoothing over sharp edges, sliders pushing the

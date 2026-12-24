@@ -233,6 +233,25 @@ json CharacterLook(const json &args) {
   return look;
 }
 
+// faceStyle: a built-in face; sliders given in the same call win over its own.
+bool ApplyStyleArgument(const json &args, ilmeee::chargen::CharacterRecipe &recipe,
+                        const ilmeee::chargen::CharacterCatalog &catalog, std::string &error) {
+  if (!args.contains("faceStyle"))
+    return true;
+  if (!args["faceStyle"].is_string()) {
+    error = "faceStyle must be a string";
+    return false;
+  }
+  const std::map<std::string, float> own = recipe.faceMorphs;
+  if (!ilmeee::chargen::ApplyFaceStyle(recipe, catalog, args["faceStyle"].get<std::string>(), 1.0f, error))
+    return false;
+  if (args.contains("face") && args["face"].is_object())
+    for (const auto &[id, value] : args["face"].items())
+      if (const auto it = own.find(id); it != own.end())
+        recipe.faceMorphs[id] = it->second;
+  return true;
+}
+
 json ReferenceJson(const ilmeee::chargen::CharacterReference &reference) {
   json out = json::object();
   for (const auto &[view, v] : reference.views)
@@ -1292,6 +1311,41 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
     }
     return ilmeee::chargen::CatalogToJson(catalog);
   }
+  if (name == "get_face_guide") {
+    using namespace ilmeee::chargen;
+    std::string id, error;
+    if (const std::string bad = UnknownKey(args, {"style"}); !bad.empty())
+      return Error("Unknown argument: " + bad);
+    if (!Optional(args, "style", id))
+      return Error("style must be a string");
+    CharacterCatalog catalog;
+    if (!LoadCharacterTemplates(catalog, error))
+      return Error(error);
+    const auto tpl = std::find_if(catalog.templates.begin(), catalog.templates.end(),
+                                  [](const CharacterTemplate &t) { return !t.faceStyles.empty(); });
+    if (tpl == catalog.templates.end())
+      return Error("The character templates have no face styles");
+    const FaceStyle *one = tpl->FindFaceStyle(id);
+    if (!id.empty() && !one)
+      return Error("Unknown face style '" + id + "' (call get_face_guide without style for the list)");
+    json styles = json::array();
+    for (const FaceStyle &s : tpl->faceStyles)
+      if (!one || &s == one)
+        styles.push_back({{"id", s.id}, {"label", s.label}, {"description", s.description},
+                          {"proportions", FaceProportions(s.shape)}});
+    const FaceStyle &any = one ? *one : tpl->faceStyles.front();
+    const std::filesystem::path picture =
+        std::filesystem::path(any.folder) / ((one ? one->id : std::string("overview")) + ".png");
+    std::ifstream file(picture, std::ios::binary);
+    const std::vector<unsigned char> png((std::istreambuf_iterator<char>(file)), {});
+    if (png.empty())
+      return Error("Cannot read " + picture.string());
+    return {{"principles", tpl->facePrinciples},
+            {"styles", std::move(styles)},
+            {"use", "faceStyle in generate_character or edit_character gives a character this face; in "
+                    "set_character_reference it becomes the reference to compare with and to matchReference"},
+            {"_mcpImages", json::array({{{"data", Base64Bytes(png)}, {"mimeType", "image/png"}}})}};
+  }
   if (!sceneRenderer)
     return Error("Scene is not ready");
   const size_t count = sceneRenderer->GetMesh3DCount();
@@ -1328,7 +1382,7 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
   if (name == "set_character_reference" || name == "compare_character_reference") {
     const bool set = name == "set_character_reference";
     if (const std::string bad =
-            set ? UnknownKey(args, {"index", "model", "frontYaw", "images", "faceCrop", "clear"})
+            set ? UnknownKey(args, {"index", "model", "faceStyle", "frontYaw", "images", "faceCrop", "clear"})
                 : UnknownKey(args, {"index", "views", "overlay", "hideHair"});
         !bad.empty())
       return Error("Unknown argument: " + bad);
@@ -1357,6 +1411,22 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
         return Error("Invalid argument type");
       if (!input.model.empty())
         input.model = resolve(input.model);
+      if (!Optional(args, "faceStyle", input.styleId))
+        return Error("faceStyle must be a string");
+      if (!input.styleId.empty()) {
+        ilmeee::chargen::CharacterCatalog catalog;
+        ilmeee::chargen::CharacterRecipe recipe;
+        if (!LoadCharacterTemplates(catalog, error) ||
+            !ilmeee::chargen::LoadCharacterRecipe(ilmeee::chargen::FindCharacterRecipeForAsset(modelPath),
+                                                  recipe, error))
+          return Error(error);
+        const auto *tpl = catalog.FindTemplate(recipe.templateId);
+        const auto *style = tpl ? tpl->FindFaceStyle(input.styleId) : nullptr;
+        if (!style)
+          return Error("Unknown face style '" + input.styleId + "' (see get_face_guide)");
+        input.styleFolder = style->folder;
+        input.styleShape = style->shape;
+      }
       if (args.contains("images")) {
         if (!args["images"].is_object())
           return Error("images must be an object: view -> path");
@@ -2457,7 +2527,7 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
   }
   if (name == "generate_character") {
     if (const std::string bad = UnknownKey(
-            args, {"name", "template", "preset", "body", "face", "parts", "colors", "details",
+            args, {"name", "template", "preset", "body", "face", "parts", "colors", "details", "faceStyle",
                    "position", "rotation", "scale", "parent", "autoIdleAnimation",
                    "enableSpringBones"});
         !bad.empty())
@@ -2501,6 +2571,8 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
     ilmeee::chargen::BakeResult baked;
     if (!ilmeee::chargen::ApplyCharacterRecipePatch(recipe, look, &catalog, error))
       return Error(error + " (see list_character_catalog)");
+    if (!ApplyStyleArgument(args, recipe, catalog, error))
+      return Error(error);
     const int created = CharacterCreatorPanel::Spawn(*this, recipe, catalog, options, baked,
                                                      warning, error);
     if (created < 0)
@@ -2515,7 +2587,7 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
   }
   if (name == "edit_character") {
     if (const std::string bad = UnknownKey(args, {"index", "preset", "body", "face", "parts",
-                                                  "colors", "details", "refreshSpringBones"});
+                                                  "colors", "details", "faceStyle", "refreshSpringBones"});
         !bad.empty())
       return Error("Unknown argument: " + bad);
     size_t i;
@@ -2525,8 +2597,8 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
     if (!Optional(args, "refreshSpringBones", refreshSprings))
       return Error("refreshSpringBones must be a boolean");
     const json look = CharacterLook(args);
-    if (look.empty() && !refreshSprings)
-      return Error("Provide preset, body, face, parts, colors, details or refreshSpringBones");
+    if (look.empty() && !refreshSprings && !args.contains("faceStyle"))
+      return Error("Provide preset, body, face, parts, colors, details, faceStyle or refreshSpringBones");
     const std::string recipePath =
         ilmeee::chargen::FindCharacterRecipeForAsset(sceneRenderer->GetMesh3DPath(i));
     if (recipePath.empty())
@@ -2541,6 +2613,8 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
       return Error(error);
     if (!ilmeee::chargen::ApplyCharacterRecipePatch(recipe, look, &catalog, error))
       return Error(error + " (see list_character_catalog)");
+    if (!ApplyStyleArgument(args, recipe, catalog, error))
+      return Error(error);
     ilmeee::chargen::BakeResult baked;
     if (!CharacterCreatorPanel::Rebake(*this, i, recipe, catalog, baked, error))
       return Error(error);
@@ -2561,12 +2635,14 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
       out["warning"] = warning;
     return out;
   }
-  if (name == "sculpt_character") {
+  if (name == "sculpt_character" || name == "paint_character") {
+    // Same workflow; painting draws on the surface instead of moving it.
+    const bool painting = name == "paint_character";
     if (const std::string bad =
             UnknownKey(args, {"index", "strokes", "remove", "clear", "views", "closeup", "overlay",
-                              "hideHair"});
-        !bad.empty())
-      return Error("Unknown argument: " + bad);
+                              "hideHair", "matchReference"});
+        !bad.empty() || (painting && args.contains("matchReference")))
+      return Error("Unknown argument: " + (bad.empty() ? "matchReference" : bad));
     size_t i;
     if (!Index(args, "index", count, i))
       return Error("Invalid object index");
@@ -2574,7 +2650,11 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
     const std::string recipePath = ilmeee::chargen::FindCharacterRecipeForAsset(modelPath);
     if (recipePath.empty())
       return Error("This object is not a generated character (no .ilmeeechar.json next to its model)");
-    bool clear = false, overlay = true, hideHair = false;
+    bool clear = false, overlay = !painting, hideHair = false;
+    float match = -1.0f; // keep
+    if (args.contains("matchReference") &&
+        (!Optional(args, "matchReference", match) || !(match >= 0.0f && match <= 1.0f)))
+      return Error("matchReference must be a number from 0 to 1");
     if (!Optional(args, "clear", clear) || !Optional(args, "overlay", overlay) ||
         !Optional(args, "hideHair", hideHair))
       return Error("clear, overlay and hideHair must be booleans");
@@ -2637,7 +2717,7 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
         return Error("At most 4 views");
 
       // Strokes to drop, by their current number.
-      std::vector<bool> drop(recipe.sculpt.size(), clear);
+      std::vector<bool> drop(painting ? recipe.paint.size() : recipe.sculpt.size(), clear);
       if (args.contains("remove"))
         for (const json &v : args["remove"]) {
           if (!v.is_number_integer() || v.get<int64_t>() < 0 ||
@@ -2647,39 +2727,60 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
         }
       const bool dropped = std::find(drop.begin(), drop.end(), true) != drop.end();
       std::vector<SculptStroke> strokes;
+      std::vector<PaintStroke> paint;
       for (size_t k = 0; k < drop.size(); ++k)
-        if (!drop[k])
+        if (!drop[k] && painting)
+          paint.push_back(recipe.paint[k]);
+        else if (!drop[k])
           strokes.push_back(recipe.sculpt[k]);
-      const size_t firstNew = strokes.size();
+      const size_t firstNew = painting ? paint.size() : strokes.size();
+      const auto place = [&](const SculptStroke &s, const json &at) {
+        glm::vec3 center(0.0f);
+        if (at.is_array()) // checked by StrokeFromJson
+          return glm::vec3(at[0].get<float>(), at[1].get<float>(), at[2].get<float>());
+        float x = -1.0f, y = -1.0f;
+        if (!at.is_object() || !at.contains("view") || !Optional(at, "x", x) ||
+            !Optional(at, "y", y) || !(x >= 0 && x <= 1 && y >= 0 && y <= 1))
+          throw std::runtime_error("pick needs view, x and y (0..1)");
+        std::vector<std::string> materials;
+        for (const std::string &id : SculptSurfaces())
+          if (StrokeTouchesSurface(s, id))
+            materials.push_back(SurfaceMaterial(id));
+        if (!before.Pick(checkView(at["view"]), camera, x, y, materials, center))
+          throw std::runtime_error("pick " + at.dump() + " does not hit the character (or not "
+                                   "the surfaces of this stroke)");
+        return center;
+      };
       if (args.contains("strokes"))
-        for (const json &j : args["strokes"])
-          strokes.push_back(StrokeFromJson(j, &landmarks, [&](const SculptStroke &s, const json &at) {
-            glm::vec3 center(0.0f);
-            if (at.is_array()) // checked by StrokeFromJson
-              return glm::vec3(at[0].get<float>(), at[1].get<float>(), at[2].get<float>());
-            float x = -1.0f, y = -1.0f;
-            if (!at.is_object() || !at.contains("view") || !Optional(at, "x", x) ||
-                !Optional(at, "y", y) || !(x >= 0 && x <= 1 && y >= 0 && y <= 1))
-              throw std::runtime_error("pick needs view, x and y (0..1)");
-            std::vector<std::string> materials;
-            for (const std::string &id : SculptSurfaces())
-              if (StrokeTouchesSurface(s, id))
-                materials.push_back(SurfaceMaterial(id));
-            if (!before.Pick(checkView(at["view"]), camera, x, y, materials, center))
-              throw std::runtime_error("pick " + at.dump() + " does not hit the character (or not "
-                                       "the surfaces of this stroke)");
-            return center;
-          }));
-      const bool changed = dropped || strokes.size() > firstNew;
-      if (strokes.size() > kMaxSculptStrokes)
-        return Error("A character can have at most " + std::to_string(kMaxSculptStrokes) + " strokes");
+        for (const json &j : args["strokes"]) {
+          if (painting)
+            paint.push_back(PaintFromJson(j, &landmarks, place));
+          else
+            strokes.push_back(StrokeFromJson(j, &landmarks, place));
+        }
+      const size_t total = painting ? paint.size() : strokes.size(),
+                   most = painting ? kMaxPaintStrokes : kMaxSculptStrokes;
+      const bool changed = dropped || total > firstNew || match >= 0.0f;
+      if (total > most)
+        return Error("A character can have at most " + std::to_string(most) + " strokes");
+      const std::string referenceDir = ReferenceDirForAsset(modelPath);
+      const CharacterReference reference = LoadCharacterReference(referenceDir);
+      if (match > 0.0f && !reference.face.Valid())
+        return Error("matchReference needs a 3D model with a recognizable face or a faceStyle as reference" +
+                     (reference.faceNote.empty() ? std::string(" (set_character_reference with model or faceStyle)")
+                                                 : ": " + reference.faceNote));
 
       BakeResult baked;
       CharacterViewer after;
       if (changed) {
         if (CollabLockedByOther(i))
           return Error("This object is being edited by someone else in the room");
-        recipe.sculpt = strokes;
+        if (painting)
+          recipe.paint = paint;
+        else
+          recipe.sculpt = strokes;
+        if (match >= 0.0f && !FitFaceToReference(recipe, catalog, reference.face, match, error))
+          return Error(error);
         if (!CharacterCreatorPanel::Rebake(*this, i, recipe, catalog, baked, error) ||
             !after.Load(modelPath, 0.0f, error))
           return Error(error);
@@ -2690,7 +2791,16 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
       json out = {{"index", i}, {"changed", changed}};
       json list = json::array();
       // Just looking: about every stroke; else about the new ones.
-      std::vector<std::string> warnings = SculptWarnings(recipe, report, changed ? firstNew : 0);
+      std::vector<std::string> warnings;
+      if (!painting)
+        warnings = SculptWarnings(recipe, report, changed ? firstNew : 0);
+      for (size_t k = 0; k < paint.size(); ++k) {
+        json j = PaintToJson(paint[k]);
+        j["number"] = k;
+        list.push_back(std::move(j));
+        if (k >= firstNew && k < baked.painted.size() && baked.painted[k] == 0)
+          warnings.push_back("stroke " + std::to_string(k) + " colored nothing: check its surface and width");
+      }
       for (size_t k = 0; k < strokes.size(); ++k) {
         json j = StrokeToJson(strokes[k]);
         j["number"] = k;
@@ -2699,9 +2809,9 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
         list.push_back(std::move(j));
       }
       out["strokes"] = std::move(list);
-      const std::string referenceDir = ReferenceDirForAsset(modelPath);
-      const CharacterReference reference = LoadCharacterReference(referenceDir);
-      if (!reference.views.empty()) {
+      if (!painting)
+        out["matchedToReference"] = !recipe.faceFit.Empty();
+      if (!painting && !reference.views.empty()) {
         const CharacterViewer &now = changed ? after : before;
         if (const std::string note = FaceShapeProblem(reference, now); !note.empty()) {
           out["faceShapeNote"] = note;
@@ -2712,6 +2822,9 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
                             is = FaceShapeError(reference.face, now.Face());
             out["faceShape"]["meanDifferenceBefore"] = {{"front", std::round(was.x * 10.0f) / 10.0},
                                                         {"profile", std::round(was.y * 10.0f) / 10.0}};
+            if (reference.face.HasEyes() && before.Face().HasEyes())
+              out["faceShape"]["meanDifferenceBefore"]["eyesAndMouth"] =
+                  std::round(FaceDetailError(reference.face, before.Face()) * 10.0f) / 10.0;
             if (is.x > was.x + 0.1f || is.y > was.y + 0.1f)
               warnings.push_back(std::string("this call moved the ") +
                                  (is.x > was.x + 0.1f ? "front outline" : "profile") +

@@ -1,8 +1,10 @@
 #include "../../../include/core_engine/CharacterGenerator.hpp"
+#include "../../../include/core_engine/CharacterFaceShape.hpp"
 #include "../../../include/core_engine/GltfModel.hpp"
 #include "../../../include/core_engine/UserDataDir.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
@@ -119,6 +121,7 @@ void CheckOneOf(const std::vector<std::string> &list, const std::string &value,
 }
 
 const std::vector<std::string> kEyeStyles = {"starry", "classic", "soft"};
+const std::vector<std::string> kPupils = {"round", "slit"};
 const std::vector<std::string> kPatterns = {"solid", "plaid", "stripe", "gradient"};
 
 void PatchDetail(CharacterRecipe &r, const std::string &key, const json &v) {
@@ -128,6 +131,7 @@ void PatchDetail(CharacterRecipe &r, const std::string &key, const json &v) {
   else if (key == "freckles") r.freckles = unit();
   else if (key == "lipTint") r.lipTint = unit();
   else if (key == "eyeStyle") CheckOneOf(kEyeStyles, r.eyeStyle = Str(v, key), key);
+  else if (key == "pupil") CheckOneOf(kPupils, r.pupil = Str(v, key), key);
   else if (key == "topPattern") CheckOneOf(kPatterns, r.topPattern = Str(v, key), key);
   else if (key == "bottomPattern") CheckOneOf(kPatterns, r.bottomPattern = Str(v, key), key);
   else Fail("unknown recipe field '" + key + "'");
@@ -209,7 +213,14 @@ void Patch(CharacterRecipe &r, const json &p, const CharacterCatalog *catalog) {
       if (!v.is_object())
         Fail("colors must be an object");
       for (const auto &[id, color] : v.items()) {
-        CheckOneOf(ColorIds(), id, "color");
+        if (Contains(OptionalColorIds(), id)) {
+          if (color.is_null() || color == "") { // back to the usual color
+            r.colors.erase(id);
+            continue;
+          }
+        } else {
+          CheckOneOf(ColorIds(), id, "color");
+        }
         r.colors[id] = NormalizeColor(Str(color, "colors." + id), id);
       }
     } else if (key == "sculpt") {
@@ -218,6 +229,14 @@ void Patch(CharacterRecipe &r, const json &p, const CharacterCatalog *catalog) {
       r.sculpt.clear();
       for (const json &stroke : v)
         r.sculpt.push_back(StrokeFromJson(stroke));
+    } else if (key == "paint") {
+      if (!v.is_array() || v.size() > kMaxPaintStrokes)
+        Fail("paint must be a list of at most " + std::to_string(kMaxPaintStrokes) + " strokes");
+      r.paint.clear();
+      for (const json &stroke : v)
+        r.paint.push_back(PaintFromJson(stroke));
+    } else if (key == "faceFit") {
+      r.faceFit = FaceFitFromJson(v);
     } else if (key == "details") {
       if (!v.is_object())
         Fail("details must be an object");
@@ -255,6 +274,42 @@ std::vector<MorphSpec> ReadMorphs(const json &list) {
   return out;
 }
 
+// Optional: styles.json (written by hand) and presets.json, the styles already
+// fitted to the presets by TestCharacterReference.
+void ReadFaceStyles(const fs::path &dir, CharacterTemplate &t) {
+  std::string text;
+  if (!ReadFile(dir / "styles.json", text))
+    return;
+  const json m = json::parse(text);
+  t.facePrinciples = m.value("principles", std::vector<std::string>{});
+  for (const json &s : m.at("styles")) {
+    FaceStyle style;
+    style.id = s.at("id").get<std::string>();
+    if (style.id.empty() || CharacterFileStem(style.id) != style.id) // also names its pictures
+      Fail("face style id '" + style.id + "' may only have letters, digits, - and _");
+    style.label = s.value("label", style.id);
+    style.description = s.value("description", "");
+    style.shape = FaceShapeFromSketch(s.at("shape"));
+    PatchMorphs(style.face, s.value("face", json::object()), "face", &t.faceMorphs);
+    if (s.contains("preview")) {
+      style.parts = s["preview"].value("parts", style.parts);
+      style.colors = s["preview"].value("colors", style.colors);
+    }
+    style.folder = dir.string();
+    t.faceStyles.push_back(std::move(style));
+  }
+  const json styles = m.value("presets", json::object());
+  for (CharacterPreset &p : t.presets)
+    if (p.faceStyle = styles.value(p.id, ""); !p.faceStyle.empty() && !t.FindFaceStyle(p.faceStyle))
+      Fail("unknown face style '" + p.faceStyle + "'");
+  if (!ReadFile(dir / "presets.json", text))
+    return;
+  const json fits = json::parse(text);
+  for (CharacterPreset &p : t.presets)
+    if (fits.contains(p.id))
+      p.recipe.faceFit = FaceFitFromJson(fits[p.id]);
+}
+
 CharacterTemplate ReadTemplate(const fs::path &dir) {
   std::string text;
   if (!ReadFile(dir / "manifest.json", text))
@@ -270,6 +325,8 @@ CharacterTemplate ReadTemplate(const fs::path &dir) {
   t.expressions = m.value("expressions", std::vector<std::string>{});
   t.eyeStyles = m.value("eyeStyles", kEyeStyles);
   t.patterns = m.value("patterns", kPatterns);
+  if (m.contains("head"))
+    t.head = HeadCurvesFromJson(m["head"]);
   t.faceMorphs = ReadMorphs(m.at("faceMorphs"));
   t.bodyMorphs = ReadMorphs(m.at("bodyMorphs"));
   for (const auto &[slot, options] : m.at("parts").items())
@@ -297,6 +354,7 @@ CharacterTemplate ReadTemplate(const fs::path &dir) {
   }
   if (t.presets.empty())
     Fail("no presets");
+  ReadFaceStyles(dir / "faces", t);
   return t;
 }
 
@@ -356,9 +414,9 @@ float Ellipse(float u, float v, float cu, float cv, float ru, float rv) {
 }
 float Disc(float r, float soft) { return Fade(1.0f - soft, 1.0f + soft, r); }
 
-template <typename Shader> std::string PaintPng(int size, const Shader &shader) {
-  std::vector<unsigned char> rgb((size_t)size * size * 3);
-  unsigned char *out = rgb.data();
+template <typename Shader> Image Paint(int size, const Shader &shader) {
+  Image image{size, size, std::vector<unsigned char>((size_t)size * size * 3)};
+  unsigned char *out = image.rgb.data();
   for (int y = 0; y < size; ++y)
     for (int x = 0; x < size; ++x) {
       const Color c = glm::clamp(shader(((float)x + 0.5f) / (float)size,
@@ -367,29 +425,34 @@ template <typename Shader> std::string PaintPng(int size, const Shader &shader) 
       for (int k = 0; k < 3; ++k)
         *out++ = (unsigned char)(c[k] * 255.0f + 0.5f);
     }
+  return image;
+}
+
+std::string EncodePng(const Image &image) {
   std::string png;
   stbi_write_png_to_func(
       [](void *ctx, void *data, int n) { ((std::string *)ctx)->append((const char *)data, (size_t)n); },
-      &png, size, size, 3, rgb.data(), size * 3);
+      &png, image.width, image.height, 3, image.rgb.data(), image.width * 3);
   return png;
 }
 
 struct Palette {
   std::map<std::string, Color> c;
   const Color &operator[](const char *id) const { return c.at(id); }
+  Color Or(const char *id, const Color &usual) const { return c.count(id) ? c.at(id) : usual; }
 };
 
 Color SkinShade(const Color &skin) { return skin * Color(0.88f, 0.73f, 0.72f); }
 
 // The UV landmarks below come from scripts/build_anime_template.py.
-std::string PaintFace(const CharacterRecipe &r, const Palette &pal) {
+Image PaintFace(const CharacterRecipe &r, const Palette &pal, int size) {
   const Color skin = pal["skin"], blush = pal["blush"], shade = SkinShade(skin);
   const Color warmWhite(1.0f, 0.985f, 0.965f);
   const Color warmShade = glm::mix(shade, skin * Color(0.97f, 0.79f, 0.70f), 0.45f);
   const Color warmDark = glm::mix(skin * Color(0.50f, 0.27f, 0.25f), pal["hairRoot"], 0.15f);
   const Color crease = glm::mix(skin * Color(0.66f, 0.42f, 0.36f), pal["hairRoot"], 0.08f);
-  const Color lash = glm::mix(Color(0.105f, 0.060f, 0.064f), pal["hairRoot"] * 0.45f, 0.35f);
-  const Color brow = glm::mix(pal["hairRoot"] * 0.68f, warmDark, 0.28f);
+  const Color lash = pal.Or("eyelash", glm::mix(Color(0.105f, 0.060f, 0.064f), pal["hairRoot"] * 0.45f, 0.35f));
+  const Color brow = pal.Or("eyebrow", glm::mix(pal["hairRoot"] * 0.68f, warmDark, 0.28f));
   const Color peach = skin * Color(0.97f, 0.76f, 0.66f);
   const Color lip = glm::mix(blush, Color(0.93f, 0.42f, 0.40f), 0.50f);
   const Color lipLine = glm::mix(skin * Color(0.72f, 0.38f, 0.36f), lip * 0.72f, 0.40f);
@@ -397,7 +460,7 @@ std::string PaintFace(const CharacterRecipe &r, const Palette &pal) {
   const float browAngle = morph("brow_angle"), browThickness = morph("brow_thickness");
   const float liner = r.eyeliner, px = 1.0f / 1024.0f;
 
-  return PaintPng(1024, [&](float u, float v) {
+  return Paint(size, [&](float u, float v) {
     // Swatches in the top strip.
     if (v < 0.115f) {
       if (u < 0.115f)
@@ -532,8 +595,12 @@ std::string PaintFace(const CharacterRecipe &r, const Palette &pal) {
   });
 }
 
-std::string PaintEyes(const CharacterRecipe &r, const Palette &pal) {
-  const Color primary = pal["eyePrimary"], secondary = pal["eyeSecondary"];
+// How the eye surface was fitted to the opening of the lids.
+struct EyeLook {
+  float scale = 1.0f, iris = 1.0f;
+  float lidDrop = 0.0f; // in texture heights of the plain eye
+};
+Image PaintEye(const CharacterRecipe &r, const Color &primary, const Color &secondary, const EyeLook &look) {
   const Color rich = Saturate(primary, 1.15f), white(1.0f);
   const Color limbal = glm::mix(rich * 0.34f, Color(0.10f, 0.06f, 0.14f), 0.25f);
   // The top of the iris sits under the lid, so no white shows above it.
@@ -542,8 +609,16 @@ std::string PaintEyes(const CharacterRecipe &r, const Palette &pal) {
     const float d = std::sqrt(std::abs(u - cu) / size) + std::sqrt(std::abs(v - cv) / size);
     return Fade(0.86f, 1.08f, d);
   };
-  return PaintPng(512, [&](float u, float v) {
+  return Paint(512, [&](float u, float v) {
     const float side = std::abs(u - 0.5f);
+    float lidU = u, lidV = v; // on the plain eye, with its lid in the usual place
+    if (look.scale != 1.0f || look.iris != 1.0f || look.lidDrop != 0.0f) {
+      lidU = 0.5f + (u - 0.5f) * look.scale;
+      v = 0.5f + (v - 0.5f) * look.scale;
+      lidV = v - look.lidDrop;
+      u = cx + (lidU - cx) / look.iris;
+      v = cy + (v - cy) / look.iris;
+    }
     Color c(0.982f, 0.978f, 0.985f);
     Blend(c, Color(0.80f, 0.80f, 0.89f), 0.55f * Smooth(0.24f, 0.52f, side));      // round eyeball
     Blend(c, Color(0.93f, 0.78f, 0.79f), 0.28f * Smooth(0.38f, 0.50f, side));      // warm corners
@@ -566,7 +641,11 @@ std::string PaintEyes(const CharacterRecipe &r, const Palette &pal) {
       Blend(iris, glm::mix(secondary, white, 0.42f), 0.66f * low * low * Gauss(q, 0.68f, 0.17f));
       Blend(iris, limbal, 0.86f * Smooth(0.80f, 0.98f, q));
       Blend(iris, glm::mix(rich, secondary, 0.65f), 0.34f * Gauss(q, 0.835f, 0.045f) * glm::mix(0.30f, 1.0f, low));
-      const float pupil = Ellipse(u, v, cx, cy - 0.002f, 0.098f, 0.132f);
+      float pupil = Ellipse(u, v, cx, cy - 0.002f, 0.098f, 0.132f);
+      if (r.pupil == "slit") { // a lens with pointed ends, like a cat's
+        const float along = (v - cy) / 0.200f, body = 1.0f - along * along;
+        pupil = body > 0.02f ? std::abs(u - cx) / (0.052f * body) : 9.0f;
+      }
       Blend(iris, rich * 0.34f, 0.62f * Fade(0.85f, 1.45f, pupil));
       Blend(iris, glm::mix(rich, secondary, 0.55f), 0.36f * Gauss(pupil, 1.42f, 0.20f) * glm::mix(0.35f, 1.0f, low));
       Blend(iris, limbal * 0.42f, Disc(pupil, 0.10f));
@@ -574,7 +653,7 @@ std::string PaintEyes(const CharacterRecipe &r, const Palette &pal) {
     }
     // Cast shadow of the upper lid over the white and the iris: a soft grade
     // with a slightly denser core right below the lashes.
-    const float lid = v - 0.20f * (u - 0.5f) * (u - 0.5f);
+    const float lid = lidV - 0.20f * (lidU - 0.5f) * (lidU - 0.5f);
     c *= glm::mix(Color(1.0f), Color(0.66f, 0.63f, 0.78f), 0.88f * Fade(0.13f, 0.40f, lid));
     c *= glm::mix(Color(1.0f), Color(0.74f, 0.69f, 0.76f), 0.70f * Fade(0.12f, 0.27f, lid));
 
@@ -603,13 +682,30 @@ std::string PaintEyes(const CharacterRecipe &r, const Palette &pal) {
   });
 }
 
-std::string PaintHair(const Palette &pal) {
+// The character's left eye; with a color of its own, the right one beside it.
+bool TwoEyeColors(const Palette &pal) { return pal.c.count("eyePrimaryRight") || pal.c.count("eyeSecondaryRight"); }
+Image PaintEyes(const CharacterRecipe &r, const Palette &pal, const EyeLook &look) {
+  const Image left = PaintEye(r, pal["eyePrimary"], pal["eyeSecondary"], look);
+  if (!TwoEyeColors(pal))
+    return left;
+  const Image right = PaintEye(r, pal.Or("eyePrimaryRight", pal["eyePrimary"]),
+                               pal.Or("eyeSecondaryRight", pal["eyeSecondary"]), look);
+  const size_t row = (size_t)left.width * 3;
+  Image both{left.width * 2, left.height, {}};
+  for (int y = 0; y < left.height; ++y)
+    for (const Image *eye : {&left, &right})
+      both.rgb.insert(both.rgb.end(), eye->rgb.begin() + (long)((size_t)y * row),
+                      eye->rgb.begin() + (long)((size_t)(y + 1) * row));
+  return both;
+}
+
+Image PaintHair(const Palette &pal) {
   const Color root = pal["hairRoot"], tip = pal["hairTip"], warmWhite(1.0f, 0.975f, 0.945f);
   const Color mid = glm::mix(root, tip, 0.55f) * 1.08f + Color(0.012f);
   const Color ends = tip * Color(1.13f, 1.07f, 1.02f) + Color(0.022f, 0.014f, 0.006f);
   const Color light = glm::mix(tip, warmWhite, 0.30f);
   const Color groove = glm::mix(root, tip, 0.25f) * Color(0.70f, 0.66f, 0.74f);
-  return PaintPng(512, [&](float u, float v) { // seamless in u: back hair repeats it
+  return Paint(512, [&](float u, float v) { // seamless in u: back hair repeats it
     const float w = u + 0.0045f * std::sin(2 * kPi * (1.1f * v + u)) + 0.002f * std::sin(2 * kPi * (2.3f * v + 3.0f * u));
     // Strands at four scales; the finer ones also come and go along their length.
     const float lock = Noise(w, 11, 21), broad = Noise2(w, 0.5f * v, 27, 3, 22);
@@ -639,9 +735,9 @@ std::string PaintHair(const Palette &pal) {
 }
 
 // Islands: torso 0.02..0.48 (front centre 0.25), arm 0.52..0.72, leg 0.76..0.98.
-std::string PaintSkin(const Palette &pal) {
+Image PaintSkin(const Palette &pal) {
   const Color skin = pal["skin"], shade = SkinShade(skin), blush = pal["blush"];
-  return PaintPng(512, [&](float u, float v) {
+  return Paint(512, [&](float u, float v) {
     Color c = skin;
     if (u < 0.50f) {
       const float x = std::abs(u - 0.25f) / 0.23f; // 0 front, 0.5 side, 1 back
@@ -747,9 +843,9 @@ Color Fabric(const std::string &pattern, const Color &main, const Color &second,
 // Islands of a body_cage garment: torso 0..0.60 (front centre 0.30), sleeve
 // 0.63..0.80, trouser leg 0.83..1, all with v = 0 at the top and the hem at
 // 0.9; plain details (cuffs, pockets, bands) in the strip below 0.915.
-std::string PaintGarment(const std::string &pattern, const Color &main, const Color &second,
+Image PaintGarment(const std::string &pattern, const Color &main, const Color &second,
                          bool skirt) {
-  return PaintPng(512, [&](float u, float v) {
+  return Paint(512, [&](float u, float v) {
     Color c;
     float ao = 1.0f;
     if (skirt) { // waistband 0.01..0.08, sixteen pleats below, hem at 0.98
@@ -806,9 +902,9 @@ std::string PaintGarment(const std::string &pattern, const Color &main, const Co
 // Atlas of anime_template_clothes.py: shirt, collar, tie, trim, lining, cord.
 constexpr float kTieRect[4] = {0.51f, 0.26f, 0.99f, 0.49f};
 
-std::string PaintTopAccent(const Palette &pal) {
+Image PaintTopAccent(const Palette &pal) {
   const Color second = pal["topSecondary"], tie = pal["accessory"], lining = Tone(pal["topPrimary"], 0.34f);
-  return PaintPng(512, [&](float u, float v) {
+  return Paint(512, [&](float u, float v) {
     Color c;
     float ao = 1.0f;
     if (v < 0.50f && u < 0.50f) { // shirt front, centre at 0.25
@@ -847,9 +943,9 @@ std::string PaintTopAccent(const Palette &pal) {
 
 // Upper 0..0.70 (u = 0 instep, v = shaft to toe), sole 0.72..1 x 0..0.5,
 // straps 0.72..1 x 0.5..0.7.
-std::string PaintShoes(const Palette &pal) {
+Image PaintShoes(const Palette &pal) {
   const Color main = pal["shoes"], sole = Luma(main) > 0.60f ? Tone(main, 0.16f) : Tone(main, 0.30f);
-  return PaintPng(512, [&](float u, float v) {
+  return Paint(512, [&](float u, float v) {
     Color c = main;
     float ao = 1.0f;
     if (u < 0.71f) {
@@ -874,12 +970,14 @@ std::string PaintShoes(const Palette &pal) {
   });
 }
 
-std::string PaintAccessory(const std::string &part, const Palette &pal) {
+Image PaintAccessory(const std::string &part, const Palette &pal) {
   const Color main = pal["accessory"];
-  const bool ears = part == "cat_ears", hard = part == "glasses" || part == "headphones";
+  const bool ears = part == "cat_ears", fins = part == "fin_ears",
+             hard = fins || part == "glasses" || part == "headphones";
+  const Color light = pal["topSecondary"];
   // Fur ears look best in the hair's own hue; the recess (u > 0.5) is pink.
   const Color inner = glm::mix(pal["blush"], Color(1.0f, 0.90f, 0.88f), 0.35f);
-  return PaintPng(512, [&](float u, float v) {
+  return Paint(512, [&](float u, float v) {
     Color c = main;
     float ao = 1.0f;
     if (ears) {
@@ -888,6 +986,13 @@ std::string PaintAccessory(const std::string &part, const Palette &pal) {
       ao -= 0.16f * Fade(0.0f, 0.25f, v);
       ao += 0.13f * (Noise2(u, v, 90, 9, 31) - 0.5f) + 0.07f * (Noise2(u, v, 180, 16, 32) - 0.5f);
       return Shaded(c, ao);
+    }
+    if (fins) { // u runs around the band: a glowing strip along both faces, framed by a thin line
+      const float across = std::abs(std::cos(u * 2.0f * kPi));
+      Blend(c, light, 0.90f * Gauss(across, 0.56f, 0.055f));
+      Blend(c, light, Fade(0.24f, 0.34f, across));
+      Blend(c, Color(1.0f), 0.55f * Fade(0.02f, 0.20f, across));
+      return c;
     }
     Blend(c, Color(1.0f, 0.985f, 0.97f), (hard ? 0.28f : 0.09f) * Gauss(std::fmod(u + 0.25f, 1.0f), 0.5f, 0.12f));
     ao -= (hard ? 0.16f : 0.20f) * Smooth(0.30f, 0.50f, std::abs(v - 0.5f));
@@ -919,11 +1024,11 @@ Limb LimbOf(const std::string &bone) {
 
 // Displacement of the four eye morphs at a base-space point (eye_affine in the
 // template builder). Needed for the eye joints and to rescale the blink.
-constexpr float kChin = 1.370f, kEyeX = 0.0365f, kEyeY = 0.0970f;
-glm::vec3 EyeMorph(const glm::vec3 &p, const std::map<std::string, float> &face) {
+constexpr float kChin = 1.370f, kEyeY = 0.0970f;
+glm::vec3 EyeMorph(const glm::vec3 &p, const std::map<std::string, float> &face, float eyeX) {
   if (p.z < 0.015f)
     return glm::vec3(0.0f);
-  const float x = std::abs(p.x) - kEyeX, y = p.y - kChin - kEyeY;
+  const float x = std::abs(p.x) - eyeX, y = p.y - kChin - kEyeY;
   const float k = Fade(1.0f, 1.75f, std::hypot(x / 0.0290f, y / 0.0285f)) *
                   Smooth(0.0005f, 0.0070f, std::abs(p.x));
   const auto w = [&](const char *id) {
@@ -934,6 +1039,14 @@ glm::vec3 EyeMorph(const glm::vec3 &p, const std::map<std::string, float> &face)
   const float dx = 0.13f * x * w("eye_size") - 0.6f * slant * y + 0.0038f * w("eye_spacing");
   const float dy = 0.19f * y * w("eye_size") + slant * x + 0.0060f * w("eye_height");
   return {(p.x < 0 ? -dx : dx) * k, dy * k, 0.0f};
+}
+
+// Distance of the eyes from the middle of the plain face.
+float EyeX(const std::vector<SkeletonBone> &skeleton) {
+  for (const SkeletonBone &b : skeleton)
+    if (b.name == "LeftEye")
+      return std::round(b.bindPosition.x * 1e4f) / 1e4f;
+  return 0.0365f;
 }
 
 // The template's body morph fields evaluated for a vertex that follows one
@@ -948,6 +1061,7 @@ public:
       Fail(std::string("the base mesh has no bone ") + name);
     };
     head_ = at("Head");
+    eyeX_ = EyeX(bones);
     hip_ = at("LeftUpLeg").y;
     arm_ = at("LeftArm");
     armDir_ = glm::normalize(at("LeftHand") - arm_);
@@ -960,7 +1074,7 @@ public:
       if (weight != 0.0f)
         d += weight * Morph(id, limb, p);
     if (bone == "LeftEye" || bone == "RightEye")
-      d += EyeMorph(p, r.faceMorphs);
+      d += EyeMorph(p, r.faceMorphs, eyeX_);
     return d;
   }
 
@@ -1023,7 +1137,7 @@ private:
   }
 
   glm::vec3 head_{0.0f}, arm_{0.0f}, armDir_{0.0f};
-  float hip_ = 0.0f;
+  float hip_ = 0.0f, eyeX_ = 0.0f;
 };
 
 // ------------------------------------------------------------------ mesh
@@ -1039,12 +1153,13 @@ struct Surface { // one output material
   std::vector<uint32_t> indices;
   std::vector<Expression> expressions; // aligned with the template's list
   std::vector<glm::vec3> neutral;      // positions before any morph
+  std::vector<glm::vec2> head;         // place on the surface of HeadCurves; row -1 = none
 };
 
 std::vector<Surface> MakeSurfaces() {
   std::vector<Surface> out;
   const auto add = [&](const char *material, const char *texture, bool doubleSided, double roughness) {
-    out.push_back({material, texture, doubleSided, roughness, {}, {}, {}, {}});
+    out.push_back({material, texture, doubleSided, roughness, {}, {}, {}, {}, {}});
   };
   add("Face", "face", false, 0.92);
   add("Eyes", "eyes", false, 0.45);
@@ -1101,6 +1216,9 @@ void AddModel(const gltf::Model &model, const std::string &file, const std::stri
                                  [&](const gltf::MorphTarget &t) { return t.name == name; });
     targets.push_back(it == model.morphTargets.end() ? nullptr : &*it);
   }
+  const auto places = std::find_if(model.morphTargets.begin(), model.morphTargets.end(),
+                                   [](const gltf::MorphTarget &t) { return t.name == "_head"; });
+  const float eyeX = EyeX(model.skeleton);
   // Expressions were sculpted on the neutral head: they grow with it.
   const float headScale = 1.0f + 0.13f * MorphWeight(recipe, "head_scale") + 0.03f * MorphWeight(recipe, "height");
 
@@ -1131,6 +1249,8 @@ void AddModel(const gltf::Model &model, const std::string &file, const std::stri
           v.joints[j] = v.weights[j] > 0.0f ? bones[(size_t)v.joints[j]] : 0;
         s.vertices.push_back(v);
         s.neutral.push_back(base);
+        const glm::vec3 place = places == model.morphTargets.end() ? glm::vec3(0.0f) : places->positionDeltas[i];
+        s.head.push_back(place.z > 0.5f ? glm::vec2(place) : glm::vec2(0.0f, -1.0f));
         for (size_t e = 0; e < targets.size(); ++e) {
           glm::vec3 dp(0.0f), dn(0.0f);
           if (targets[e]) {
@@ -1140,7 +1260,7 @@ void AddModel(const gltf::Model &model, const std::string &file, const std::stri
           if (dp != glm::vec3(0.0f)) {
             // The lid has to travel across the reshaped eye.
             if (expressions[e] == "blink")
-              dp += EyeMorph(base + dp, recipe.faceMorphs) - EyeMorph(base, recipe.faceMorphs);
+              dp += EyeMorph(base + dp, recipe.faceMorphs, eyeX) - EyeMorph(base, recipe.faceMorphs, eyeX);
             dp *= headScale;
           }
           s.expressions[e].positions.push_back(dp);
@@ -1377,9 +1497,144 @@ struct Geometry {
   std::vector<SkeletonBone> skeleton;
   Landmarks landmarks;
   SculptReport sculpt;
+  EyeLook eyes;
 };
 
-Geometry BuildGeometry(const CharacterRecipe &recipe, const CharacterTemplate &tpl) {
+// The bare face as it is now; `skin` gets the triangles of the face.
+FaceShape MeasureSurfaces(const std::vector<Surface> &surfaces, std::vector<glm::vec3> *skin = nullptr) {
+  PreviewMesh mesh;
+  for (const Surface &s : surfaces) {
+    const std::string name = s.material;
+    if (name != "Face" && name != "Eyes")
+      continue;
+    raster::Part part;
+    part.first = (uint32_t)mesh.positions.size();
+    part.count = (uint32_t)s.indices.size();
+    for (uint32_t i : s.indices) {
+      mesh.positions.push_back(s.vertices[i].pos);
+      mesh.vertices.push_back(i);
+      if (skin && name == "Face")
+        skin->push_back(s.vertices[i].pos);
+    }
+    mesh.parts.push_back(part);
+    mesh.partNames.push_back(name);
+  }
+  FaceShape shape;
+  std::string why;
+  if (!MeasureFace(mesh, 0.0f, shape, why))
+    Fail("the face cannot be measured: " + why);
+  return shape;
+}
+
+// The rows of the head from the edge of the jaw (0) to the top of the neck (3)
+// and one below it, each once around. Empty for another kind of head.
+constexpr float kChinRows[] = {0.9267f, 0.9369f, 0.9471f, 0.9556f, 0.9675f};
+
+std::array<std::vector<uint32_t>, 5> ChinRows(const Surface &face) {
+  std::array<std::vector<uint32_t>, 5> rows;
+  for (uint32_t i = 0; i < face.vertices.size(); ++i)
+    for (int k = 0; k < 5; ++k)
+      if (std::abs(face.vertices[i].uv.y - kChinRows[k]) < 0.0012f)
+        rows[k].push_back(i);
+  for (auto &row : rows) {
+    std::sort(row.begin(), row.end(), [&](uint32_t a, uint32_t b) { return face.vertices[a].uv.x < face.vertices[b].uv.x; });
+    if (row.size() != rows[0].size())
+      return {};
+  }
+  return rows;
+}
+
+// The columns there are narrow and uneven: without this the shade under the
+// chin has a frayed edge.
+void SmoothChinNormals(Surface &face) {
+  for (const auto &row : ChinRows(face)) {
+    for (int pass = 0; pass < 4; ++pass) {
+      std::vector<glm::vec3> n;
+      for (uint32_t i : row)
+        n.push_back(face.vertices[i].normal);
+      for (size_t i = 1; i + 1 < row.size(); ++i)
+        if (const glm::vec3 sum = n[i - 1] + 2.0f * n[i] + n[i + 1]; glm::length(sum) > 1e-3f)
+          face.vertices[row[i]].normal = glm::normalize(sum);
+    }
+  }
+}
+
+// Pulls the skin under the chin straight between the edge of the jaw and the
+// top of the neck, which moves up to `under`. The rows of the mesh there are
+// known by their texture height (face_uv in build_anime_template.py). The neck
+// takes its width back from `before` the face was fitted: it has to cover the
+// neck of the body.
+std::vector<std::pair<glm::vec3, glm::vec3>> StraightChin(const Surface &face, const std::vector<glm::vec3> &before,
+                                                          const FaceShape &now, float under) {
+  constexpr float kAlong[] = {0.0f, 0.353f, 0.706f, 1.0f};
+  const std::array<std::vector<uint32_t>, 5> rows = ChinRows(face);
+  if (rows[0].empty())
+    return {};
+  std::vector<std::pair<glm::vec3, glm::vec3>> out; // from, by
+  const float size = now.Height(), unit = size / 0.097f;
+  // The jaw as seen from the front: its height at a distance from the middle.
+  std::vector<glm::vec2> jaw;
+  for (uint32_t i : rows[0])
+    if (const glm::vec3 &p = face.vertices[i].pos; p.x > -1e-5f && face.neutral[i].z > now.eyeZ - 1.05f * size)
+      jaw.push_back({p.x, p.y});
+  std::sort(jaw.begin(), jaw.end(), [](const glm::vec2 &a, const glm::vec2 &b) { return a.x < b.x; });
+  // It only rises from the chin, and ever steeper: no dents beside the tip.
+  std::vector<glm::vec2> convex;
+  for (glm::vec2 p : jaw) {
+    if (!convex.empty())
+      p.y = std::max(p.y, convex.back().y);
+    while (convex.size() > 1) {
+      const glm::vec2 a = convex[convex.size() - 2], b = convex.back();
+      if ((b.y - a.y) * (p.x - a.x) <= (p.y - a.y) * (b.x - a.x))
+        break;
+      convex.pop_back();
+    }
+    convex.push_back(p);
+  }
+  for (glm::vec2 &p : jaw) {
+    size_t i = 1;
+    while (i + 1 < convex.size() && convex[i].x < p.x)
+      ++i;
+    if (convex.size() > 1)
+      p.y = std::max(p.y - 0.0015f * unit, glm::mix(convex[i - 1].y, convex[i].y,
+                                                   (p.x - convex[i - 1].x) / std::max(convex[i].x - convex[i - 1].x, 1e-6f)));
+  }
+  const auto jawAt = [&](float x) {
+    for (size_t i = 1; i < jaw.size(); ++i)
+      if (x < jaw[i].x)
+        return glm::mix(jaw[i - 1].y, jaw[i].y, glm::clamp((x - jaw[i - 1].x) / std::max(jaw[i].x - jaw[i - 1].x, 1e-6f), 0.0f, 1.0f));
+    return jaw.empty() ? now.chinY : jaw.back().y;
+  };
+  // Nor does the skin above the edge hang below it (0.80: not the ears or the mouth).
+  for (size_t i = 0; i < face.vertices.size(); ++i) {
+    const glm::vec3 &p = face.vertices[i].pos;
+    const float v = face.vertices[i].uv.y, y = jawAt(std::abs(p.x));
+    if (v > 0.80f && v < kChinRows[0] - 0.0012f && p.y < y && face.neutral[i].z > now.eyeZ - 1.05f * size)
+      out.push_back({p, glm::vec3(0.0f, y - p.y, 0.0f)});
+  }
+  for (size_t i = 0; i < rows[0].size(); ++i) {
+    const auto at = [&](int k) { return face.vertices[rows[k][i]].pos; };
+    glm::vec3 edge = at(0);
+    if (face.neutral[rows[0][i]].z > now.eyeZ - 1.05f * size) {
+      edge.y = jawAt(std::abs(edge.x));
+      out.push_back({at(0), edge - at(0)});
+    }
+    const glm::vec3 &was = before[rows[3][i]], &below = before[rows[4][i]];
+    glm::vec3 neck(was.x, at(3).y, was.z);
+    // In front never lower than the jaw, or it shows below the face. At the
+    // sides it stays low, so that the jaw runs into the neck without a step.
+    const float front = Smooth(-0.004f * unit, 0.016f * unit, neck.z);
+    const float high = std::max(now.chinY + under * size, jawAt(std::abs(neck.x)) + 0.002f * unit);
+    neck.y = glm::mix(neck.y, high, front);
+    for (int k = 1; k < 4; ++k)
+      out.push_back({at(k), glm::mix(edge, neck, kAlong[k]) - at(k)});
+    out.push_back({at(4), glm::vec3(below.x, at(4).y + 0.5f * (neck.y - at(3).y), below.z) - at(4)});
+  }
+  return out;
+}
+
+// bare: without clothes, hair and accessories.
+Geometry BuildGeometry(const CharacterRecipe &recipe, const CharacterTemplate &tpl, bool bare = false) {
   Geometry g;
   std::vector<Surface> &surfaces = g.surfaces;
   std::vector<SkeletonBone> &skeleton = g.skeleton;
@@ -1394,16 +1649,19 @@ Geometry BuildGeometry(const CharacterRecipe &recipe, const CharacterTemplate &t
     for (const Surface &s : surfaces)
       if (std::string(s.material) == m.material)
         surface = &s;
+    glm::vec3 at = m.at;
+    if (const std::string name = m.name; name == "eye_l" || name == "brow_l")
+      at.x += EyeX(skeleton) - 0.0365f;
     if (!surface || surface->neutral.empty())
       Fail(std::string("the base mesh has no ") + m.material);
     for (size_t i = 1; i < surface->neutral.size(); ++i)
-      if (glm::distance(surface->neutral[i], m.at) < glm::distance(surface->neutral[best], m.at))
+      if (glm::distance(surface->neutral[i], at) < glm::distance(surface->neutral[best], at))
         best = i;
     marks.push_back({surface, best});
   }
   for (const std::string &slot : PartSlots()) {
     const PartOption *part = tpl.FindPart(slot, recipe.parts.at(slot));
-    if (part->relPath.empty())
+    if (bare || part->relPath.empty())
       continue;
     const std::string path = (fs::path(tpl.rootDir) / part->relPath).string();
     AddModel(LoadModel(path), path, slot, recipe, tpl.expressions, skeleton, surfaces);
@@ -1443,6 +1701,106 @@ Geometry BuildGeometry(const CharacterRecipe &recipe, const CharacterTemplate &t
       at.x = 0.0f; // the nearest vertex may sit beside the middle
     mark(kSurfaceMarks[i].name, at);
   }
+  const glm::vec3 eyeMark[2] = {g.landmarks["eye_l"], g.landmarks["eye_r"]};
+  const auto targets = [&] {
+    std::vector<SculptTarget> out;
+    for (Surface &s : surfaces) {
+      if (s.vertices.empty())
+        continue;
+      SculptTarget t{s.texture, &s.vertices, &s.indices, {}};
+      for (Expression &e : s.expressions)
+        t.expressions.push_back(&e.positions);
+      out.push_back(std::move(t));
+    }
+    return out;
+  };
+  Surface *face = nullptr;
+  for (Surface &s : surfaces)
+    if (std::string(s.material) == "Face")
+      face = &s;
+  std::vector<glm::vec3> before;
+  if (face && recipe.faceFit.HasUnder() && !tpl.head.Valid())
+    for (const gltf::Vertex &v : face->vertices)
+      before.push_back(v.pos);
+  const bool contour = !recipe.faceFit.Empty() || HasContour(recipe.faceMorphs);
+  const auto eyeBones = [&] {
+    for (SkeletonBone &b : skeleton)
+      if (b.name == "LeftEye" || b.name == "RightEye")
+        b.bindPosition = g.landmarks[b.name == "LeftEye" ? "eye_l" : "eye_r"] +
+                         (b.bindPosition - eyeMark[b.name != "LeftEye"]);
+  };
+  if (contour && tpl.head.Valid()) {
+    const HeadField field(tpl.head, MeasureSurfaces(surfaces), recipe.faceFit, recipe.faceMorphs);
+    std::map<std::array<float, 3>, glm::vec3> moves;
+    for (const Surface &s : surfaces)
+      for (size_t i = 0; i < s.vertices.size(); ++i)
+        if (const glm::vec3 &p = s.vertices[i].pos; s.head[i].y >= 0.0f)
+          moves[{p.x, p.y, p.z}] = field.Offset(p, s.head[i]);
+    std::vector<SculptTarget> skin = targets(), around = skin;
+    std::erase_if(skin, [](const SculptTarget &t) { return t.surface != "face" && t.surface != "eyes"; });
+    std::erase_if(around, [](const SculptTarget &t) { return t.surface != "hair" && t.surface != "accessory"; });
+    BendTargets(skin, [&](const glm::vec3 &p) {
+      const auto it = moves.find({p.x, p.y, p.z});
+      return it == moves.end() ? glm::vec3(0.0f) : it->second;
+    }, 0.35f, false);
+    BendTargets(around, [&](const glm::vec3 &p) { return field.Around(p); }, 0.35f);
+    for (size_t i = 0; i < marks.size(); ++i) {
+      glm::vec3 at = marks[i].first->vertices[marks[i].second].pos;
+      if (kSurfaceMarks[i].at.x == 0.0f)
+        at.x = 0.0f;
+      mark(kSurfaceMarks[i].name, at);
+    }
+    eyeBones();
+  } else if (contour) {
+    const FaceField field(MeasureSurfaces(surfaces), recipe.faceFit, recipe.faceMorphs);
+    std::vector<SculptTarget> head = targets();
+    std::erase_if(head, [](const SculptTarget &t) {
+      return t.surface != "face" && t.surface != "eyes" && t.surface != "hair" && t.surface != "accessory";
+    });
+    BendTargets(head, [&](const glm::vec3 &p) { return field.Offset(p); }, 0.35f);
+    for (auto &[name, at] : g.landmarks)
+      at += field.Offset(at);
+    eyeBones();
+  }
+  if (const auto iris = recipe.faceMorphs.find("eye_iris"); iris != recipe.faceMorphs.end())
+    g.eyes.iris = 1.0f + 0.25f * iris->second;
+  if (!before.empty()) {
+    const auto moves = StraightChin(*face, before, MeasureSurfaces(surfaces), recipe.faceFit.under);
+    std::vector<SculptTarget> skin = targets();
+    std::erase_if(skin, [](const SculptTarget &t) { return t.surface != "face"; });
+    BendTargets(skin, [&](const glm::vec3 &p) {
+      for (const auto &[from, by] : moves)
+        if (from == p)
+          return by;
+      return glm::vec3(0.0f);
+    }, 1.0f, false);
+    SmoothChinNormals(*face);
+  }
+  if (HasDetail(recipe.faceFit, recipe.faceMorphs)) {
+    std::vector<glm::vec3> skin;
+    const FaceShape now = MeasureSurfaces(surfaces, &skin);
+    const DetailField field(now, recipe.faceFit, recipe.faceMorphs, skin);
+    std::vector<SculptTarget> face = targets(), eyes = face;
+    std::erase_if(face, [](const SculptTarget &t) { return t.surface != "face"; });
+    std::erase_if(eyes, [](const SculptTarget &t) { return t.surface != "eyes"; });
+    std::map<std::array<float, 3>, float> lips; // the jaw line stays where it is
+    if (tpl.head.Valid())
+      for (const Surface &s : surfaces)
+        for (size_t i = 0; i < s.vertices.size(); ++i)
+          if (const glm::vec3 &p = s.vertices[i].pos; s.head[i].y > 0.0f)
+            lips[{p.x, p.y, p.z}] = 1.0f - glm::smoothstep(tpl.head.jawRow - 0.9f, tpl.head.jawRow - 0.1f, s.head[i].y);
+    BendTargets(face, [&](const glm::vec3 &p) {
+      const auto it = lips.find({p.x, p.y, p.z});
+      return field.Offset(p, it == lips.end() ? 1.0f : it->second);
+    }, 0.35f);
+    if (field.EyeScale() > 1.0f)
+      BendTargets(eyes, [&](const glm::vec3 &p) { return field.EyeOffset(p); }, 0.35f);
+    for (auto &[name, at] : g.landmarks)
+      if (name.rfind("eye_", 0) != 0)
+        at += field.Offset(at);
+    g.eyes.scale = field.EyeScale();
+    g.eyes.lidDrop = field.LidDrop() / (0.055f * now.Height() / 0.097f);
+  }
   const auto joint = [&](const char *name) {
     for (const SkeletonBone &b : skeleton)
       if (b.name == name)
@@ -1453,16 +1811,8 @@ Geometry BuildGeometry(const CharacterRecipe &recipe, const CharacterTemplate &t
     mark(m.name, glm::mix(joint(m.from), joint(m.to), m.t));
 
   if (!recipe.sculpt.empty()) {
-    std::vector<SculptTarget> targets;
-    for (Surface &s : surfaces) {
-      if (s.vertices.empty())
-        continue;
-      SculptTarget t{s.texture, &s.vertices, &s.indices, {}};
-      for (Expression &e : s.expressions)
-        t.expressions.push_back(&e.positions);
-      targets.push_back(std::move(t));
-    }
-    g.sculpt = ApplySculpt(recipe.sculpt, g.landmarks, targets, skeleton);
+    std::vector<SculptTarget> all = targets();
+    g.sculpt = ApplySculpt(recipe.sculpt, g.landmarks, all, skeleton);
     for (Surface &s : surfaces) // subdivision adds vertices
       for (Expression &e : s.expressions)
         e.normals.resize(e.positions.size(), glm::vec3(0.0f));
@@ -1476,7 +1826,7 @@ void Bake(const CharacterRecipe &input, const CharacterCatalog &catalog, const f
   const CharacterRecipe recipe = Resolve(input, catalog);
   const CharacterTemplate &tpl = *catalog.FindTemplate(recipe.templateId);
   Geometry geometry = BuildGeometry(recipe, tpl);
-  const std::vector<Surface> &surfaces = geometry.surfaces;
+  std::vector<Surface> &surfaces = geometry.surfaces;
   const std::vector<SkeletonBone> &skeleton = geometry.skeleton;
 
   BakeResult out;
@@ -1503,14 +1853,30 @@ void Bake(const CharacterRecipe &input, const CharacterCatalog &catalog, const f
       Fail(why);
     out.generatedFiles.push_back((dir / file).string());
   };
-  const auto png = [&](const char *name, const std::string &bytes) {
+  out.painted.assign(recipe.paint.size(), 0);
+  const auto png = [&](const char *name, Image image) {
+    for (const Surface &s : surfaces)
+      if (std::string(s.texture) == name) {
+        const std::vector<size_t> pixels =
+            ApplyPaint(recipe.paint, name, s.vertices, s.indices, out.landmarks, image);
+        for (size_t k = 0; k < pixels.size(); ++k)
+          out.painted[k] += pixels[k];
+      }
+    const std::string bytes = EncodePng(image);
     if (bytes.empty())
       Fail(std::string("cannot encode texture ") + name);
     write(stem + "_" + name + ".png", bytes);
   };
   const Color second = pal["topSecondary"];
-  png("face", PaintFace(recipe, pal));
-  png("eyes", PaintEyes(recipe, pal));
+  if (TwoEyeColors(pal))
+    for (Surface &s : surfaces)
+      if (std::string(s.material) == "Eyes")
+        for (gltf::Vertex &v : s.vertices)
+          v.uv.x = v.uv.x * 0.5f + (v.pos.x < 0.0f ? 0.5f : 0.0f);
+  const bool drawn = std::any_of(recipe.paint.begin(), recipe.paint.end(),
+                                 [](const PaintStroke &p) { return p.surface == "face"; });
+  png("face", PaintFace(recipe, pal, drawn ? 2048 : 1024)); // fine lines need more pixels
+  png("eyes", PaintEyes(recipe, pal, geometry.eyes));
   png("hair", PaintHair(pal));
   png("skin", PaintSkin(pal));
   png("top", PaintGarment(recipe.topPattern, pal["topPrimary"], second, false));
@@ -1547,10 +1913,22 @@ const std::vector<std::string> &ColorIds() {
   return ids;
 }
 
+const std::vector<std::string> &OptionalColorIds() {
+  static const std::vector<std::string> ids = {"eyePrimaryRight", "eyeSecondaryRight", "eyelash", "eyebrow"};
+  return ids;
+}
+
 const CharacterPreset *CharacterTemplate::FindPreset(const std::string &wanted) const {
   for (const CharacterPreset &p : presets)
     if (p.id == wanted)
       return &p;
+  return nullptr;
+}
+
+const FaceStyle *CharacterTemplate::FindFaceStyle(const std::string &id) const {
+  for (const FaceStyle &s : faceStyles)
+    if (s.id == id)
+      return &s;
   return nullptr;
 }
 
@@ -1590,6 +1968,7 @@ json RecipeToJson(const CharacterRecipe &r) {
             {"eyeliner", Tidy(r.eyeliner)},
             {"freckles", Tidy(r.freckles)},
             {"lipTint", Tidy(r.lipTint)},
+            {"pupil", r.pupil},
             {"topPattern", r.topPattern},
             {"bottomPattern", r.bottomPattern}}}};
   if (!r.sculpt.empty()) {
@@ -1598,6 +1977,10 @@ json RecipeToJson(const CharacterRecipe &r) {
       strokes.push_back(StrokeToJson(s));
     out["sculpt"] = std::move(strokes);
   }
+  if (!r.faceFit.Empty())
+    out["faceFit"] = FaceFitToJson(r.faceFit);
+  for (const PaintStroke &s : r.paint)
+    out["paint"].push_back(PaintToJson(s));
   return out;
 }
 
@@ -1702,13 +2085,18 @@ json CatalogToJson(const CharacterCatalog &catalog) {
   };
   json templates = json::array();
   for (const CharacterTemplate &t : catalog.templates) {
-    json parts = json::object(), presets = json::array();
+    json parts = json::object(), presets = json::array(), styles = json::array();
+    for (const FaceStyle &s : t.faceStyles)
+      styles.push_back({{"id", s.id}, {"label", s.label}, {"description", s.description}});
     for (const auto &[slot, options] : t.partsBySlot)
       for (const PartOption &p : options)
         parts[slot].push_back({{"id", p.id}, {"label", p.label}});
-    for (const CharacterPreset &p : t.presets)
+    for (const CharacterPreset &p : t.presets) {
+      json recipe = RecipeToJson(p.recipe);
+      recipe.erase("faceFit"); // long lists of numbers; faceStyle says it
       presets.push_back({{"id", p.id}, {"label", p.label}, {"description", p.description},
-                         {"recipe", RecipeToJson(p.recipe)}});
+                         {"faceStyle", p.faceStyle}, {"recipe", std::move(recipe)}});
+    }
     templates.push_back({{"id", t.id},
                          {"name", t.name},
                          {"defaultHeightMeters", Tidy(t.defaultHeightMeters)},
@@ -1716,9 +2104,12 @@ json CatalogToJson(const CharacterCatalog &catalog) {
                          {"expressions", t.expressions},
                          {"eyeStyles", t.eyeStyles},
                          {"patterns", t.patterns},
+                         {"pupils", kPupils},
                          {"colors", ColorIds()},
+                         {"optionalColors", OptionalColorIds()},
                          {"faceMorphs", morphs(t.faceMorphs)},
                          {"bodyMorphs", morphs(t.bodyMorphs)},
+                         {"faceStyles", std::move(styles)},
                          {"parts", std::move(parts)},
                          {"presets", std::move(presets)}});
   }
@@ -1768,6 +2159,64 @@ bool CharacterLandmarks(const CharacterRecipe &recipe, const CharacterCatalog &c
   }
 }
 
+bool ApplyFaceStyle(CharacterRecipe &recipe, const CharacterCatalog &catalog, const std::string &id,
+                    float strength, std::string &error) {
+  const CharacterTemplate *tpl = catalog.FindTemplate(recipe.templateId);
+  if (id.empty()) {
+    recipe.faceFit = {};
+    return true;
+  }
+  const FaceStyle *style = tpl ? tpl->FindFaceStyle(id) : nullptr;
+  if (!style) {
+    std::vector<std::string> known;
+    if (tpl)
+      for (const FaceStyle &s : tpl->faceStyles)
+        known.push_back(s.id);
+    error = "unknown face style '" + id + "' (use " + Join(known) + ")";
+    return false;
+  }
+  CharacterRecipe r = recipe;
+  for (const auto &[slider, value] : style->face)
+    r.faceMorphs[slider] = value;
+  if (!FitFaceToReference(r, catalog, style->shape, strength, error))
+    return false;
+  recipe = std::move(r);
+  return true;
+}
+
+bool FitFaceToReference(CharacterRecipe &recipe, const CharacterCatalog &catalog, const FaceShape &reference,
+                        float strength, std::string &error) {
+  try {
+    CharacterRecipe r = Resolve(recipe, catalog);
+    const CharacterTemplate &tpl = *catalog.FindTemplate(r.templateId);
+    r.faceFit = {};
+    if (strength > 0.0f) {
+      const auto measure = [&] { return MeasureSurfaces(BuildGeometry(r, tpl, true).surfaces); };
+      FaceShape now = measure(), target = TowardsShape(now, reference, strength), best = now;
+      const auto off = [&](const FaceShape &s) {
+        const glm::vec2 e = FaceShapeError(target, s);
+        return e.x + e.y + std::abs(target.eyeDistance - s.eyeDistance) * 200.0f + FaceDetailError(target, s) +
+               JawError(target, s);
+      };
+      FaceFit found = r.faceFit;
+      for (int round = 0; round < 10; ++round) {
+        ImproveFit(r.faceFit, target, now, tpl.head.Valid());
+        now = measure();
+        if (off(now) < off(best)) {
+          best = now;
+          found = r.faceFit;
+        }
+      }
+      r.faceFit = found;
+    }
+    recipe.faceFit = r.faceFit;
+    return true;
+  } catch (const std::exception &e) {
+    error = e.what();
+    return false;
+  }
+}
+
 std::vector<std::string> SculptWarnings(const CharacterRecipe &recipe, const SculptReport &report,
                                         size_t first) {
   std::vector<std::string> out;
@@ -1776,6 +2225,18 @@ std::vector<std::string> SculptWarnings(const CharacterRecipe &recipe, const Scu
     if (report.touched[k] < 3)
       out.push_back(stroke(k) + " reached only " + std::to_string(report.touched[k]) +
                     " points: use a larger radius, subdivide or another center");
+  for (size_t k = first; k < report.moved.size() && k < recipe.sculpt.size(); ++k) {
+    const SculptStroke &s = recipe.sculpt[k];
+    const float wanted = s.tool == "move" ? glm::length(s.value) : s.tool == "inflate" ? std::abs(s.amount) : 0.0f;
+    if (report.touched[k] < 3 || wanted < 0.0005f || report.moved[k] >= 0.6f * wanted ||
+        !s.only.empty() || !s.protect.empty())
+      continue;
+    char text[200];
+    std::snprintf(text, sizeof text, " moved the surface only %.1f of %.1f mm: its center is off the surface or "
+                  "the mesh is sparse there; use subdivide 1, a larger radius or pick", report.moved[k] * 1000.0f,
+                  wanted * 1000.0f);
+    out.push_back(stroke(k) + text);
+  }
   std::map<size_t, std::string> blunted; // smooth stroke -> edges
   for (const auto &[smooth, edge] : report.blunted)
     if (smooth >= first)

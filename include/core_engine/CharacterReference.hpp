@@ -23,7 +23,7 @@ namespace ilmeee::chargen {
 const std::vector<std::string> &ReferenceViews();
 
 struct ReferenceView {
-  std::string kind;   // "model" | "image"
+  std::string kind;   // "model" | "image" | "style" (built-in face)
   std::string source; // file name it came from (no folder: projects are shared)
 };
 struct CharacterReference {
@@ -34,6 +34,10 @@ struct CharacterReference {
 
 struct ReferenceInput {
   std::string model;                         // "" = none; fills every view
+  // Built-in face: a folder with <id>_face.png and <id>_face_side.png, and its
+  // shape. Fills the face views, instead of a model.
+  std::string styleId, styleFolder;
+  FaceShape styleShape;
   float frontYaw = 0.0f;                     // degrees, for models not facing +Z
   std::map<std::string, std::string> images; // view -> path, wins over the model
   // x, y, width, height as 0..1 of the front image, used as the face view.
@@ -80,6 +84,8 @@ public:
   // Empty if the reference has no outline for this view.
   std::vector<unsigned char> RenderOverlay(const std::string &referenceDir, const std::string &view,
                                            const Closeup *closeup = nullptr);
+  // The bare head with its proportions drawn in: view face or face_side.
+  std::vector<unsigned char> RenderProportions(const std::string &view);
   // The surface point at x, y (0..1 from the top left of that picture), looking
   // only at the given materials (all if empty). False if there is nothing.
   bool Pick(const std::string &view, const Closeup *closeup, float x, float y,
@@ -115,6 +121,8 @@ struct ReferenceComparison {
 bool CompareCharacterReference(const std::string &modelPath, const std::string &referenceDir,
                                const CompareOptions &options, ReferenceComparison &out,
                                std::string &error);
+// The measured proportions in face heights, for people and agents to read.
+nlohmann::json FaceProportions(const FaceShape &shape);
 // Why reference and character cannot be compared by numbers, "" if they can.
 std::string FaceShapeProblem(const CharacterReference &reference, const CharacterViewer &character);
 
