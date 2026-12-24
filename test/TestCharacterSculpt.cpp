@@ -1,8 +1,8 @@
-// Sculpt strokes (core_engine/CharacterSculpt) on full bakes of anime_v1, and
+// Sculpt strokes (core_engine/CharacterSculpt) on full bakes of the default template (or the one given), and
 // picking a surface point from a picture (CharacterViewer).
 //
 //   cmake --build build --target TestCharacterSculpt && ./build/bin/TestCharacterSculpt
-//   TestCharacterSculpt base | sharp | paint  part of the checks, to run side by side
+//   TestCharacterSculpt base | sharp | paint | all [template]  part of the checks, to run side by side
 //   TestCharacterSculpt bake recipe.json dir  bakes a recipe and prints the warnings
 
 #include "../include/core_engine/CharacterGenerator.hpp"
@@ -387,7 +387,7 @@ static void TestSharp(const Landmarks &marks) {
 }
 
 int main(int argc, char **argv) {
-  const std::string mode = argc > 1 ? argv[1] : "";
+  const std::string mode = argc > 1 && std::string(argv[1]) != "all" ? argv[1] : "";
   if (mode == "bake" && argc == 4) {
     CharacterRecipe r;
     BakeResult b;
@@ -401,7 +401,9 @@ int main(int argc, char **argv) {
     std::fprintf(stderr, "%s\n", why.c_str());
     return 1;
   }
-  kOut += mode;
+  if (argc > 2) // TestCharacterSculpt <part or all> <template>
+    g_recipe.templateId = argv[2];
+  kOut += mode + "_" + g_recipe.templateId;
   fs::remove_all(kOut);
   std::string error;
   CHECK(LoadCharacterCatalog(ILMEEE_TEST_TEMPLATES, g_catalog, error));

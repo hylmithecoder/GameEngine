@@ -328,7 +328,7 @@ void CharacterCreatorPanel::Render(MainWindow &win) {
   }
   if (!recipeReady_ && mode_ == Mode::Create) {
     if (!Template())
-      recipe_.templateId = catalog_.templates.front().id;
+      recipe_.templateId = catalog_.DefaultTemplate()->id;
     const CharacterTemplate &tpl = *Template();
     if (tpl.FindPreset(recipe_.presetId))
       ApplyPreset(recipe_.presetId);

@@ -986,12 +986,13 @@ garis panduan dari depan dan samping. Pakai langsung dengan `"faceStyle": "sharp
 `edit_character` (`""` = wajah polos; slider di `face` tetap berlaku di atasnya), atau jadikan referensi
 dengan `set_character_reference {"index": i, "faceStyle": "sharp"}`. Di 3D Character Creator: tab Face > Face
 Style. Semua preset sudah memakai salah satunya. Bentuknya ada di
-`assets/character_templates/anime_v1/faces/styles.json`; setelah mengubahnya, buat ulang gambar dan `presets.json`
-dengan `./build/bin/TestCharacterReference faces assets/character_templates/anime_v1`.
+`assets/character_templates/anime_v2/faces/styles.json`; setelah mengubahnya, buat ulang gambar dan `presets.json`
+dengan `./build/bin/TestCharacterReference faces assets/character_templates/anime_v2`.
 
-Template `anime_v2` (`"template": "anime_v2"` di `generate_character`) punya kepala baru: lingkaran tengkorak ditambah
-satu garis rahang. Bentuk kepalanya dibuat dari kurva (`"head"` di `manifest.json`), jadi gaya wajah, slider, dan
-pencocokan referensi mengubah kurvanya dan rahang tetap satu garis bersih. Karakter `anime_v1` tidak berubah.
+Karakter baru memakai template `anime_v2`: kepalanya lingkaran tengkorak ditambah satu garis rahang. Bentuk kepalanya
+dibuat dari kurva (`"head"` di `manifest.json`), jadi gaya wajah, slider, dan pencocokan referensi mengubah kurvanya
+dan rahang tetap satu garis bersih. Karakter lama tetap di `anime_v1`, juga saat diedit; `"template": "anime_v1"` di
+`generate_character` masih bisa dipakai.
 
 Tato, bekas luka, dan garis lain digambar dengan `paint_character`, mis. `{"index": i, "strokes":
 [{"path": [{"anchor": "cheek_l", "offset": [0.03, 0.03, 0]}, "cheek_l"], "color": "#3FD8A8",

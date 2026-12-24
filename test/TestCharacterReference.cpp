@@ -34,8 +34,15 @@ static int g_failures = 0, g_checks = 0;
     }                                                                          \
   } while (0)
 
+// Most checks run on the older head; the "head built from curves" block has anime_v2.
+static CharacterRecipe V1() {
+  CharacterRecipe r;
+  r.templateId = "anime_v1";
+  return r;
+}
+
 static std::string Bake(const CharacterCatalog &catalog, const std::string &preset, const fs::path &dir) {
-  CharacterRecipe recipe;
+  CharacterRecipe recipe = V1();
   recipe.presetId = preset;
   recipe.name = preset;
   BakeResult baked;
@@ -293,7 +300,7 @@ int main(int argc, char **argv) {
   // model does not matter.
   FaceShape plainFace, turnedFace;
   Landmarks marks;
-  CharacterRecipe wide;
+  CharacterRecipe wide = V1();
   wide.presetId = "heroine_school";
   CHECK(Measure(girl, plainFace) && CharacterLandmarks(wide, catalog, marks, error));
   CHECK(std::abs(plainFace.eyeY - marks["eye_l"].y) < 0.004f && std::abs(plainFace.chinY - marks["chin"].y) < 0.004f);
@@ -326,7 +333,7 @@ int main(int argc, char **argv) {
   // mesh, with calm normals, its blink and a way back.
   {
     FaceShape goal, got, half;
-    CharacterRecipe fit;
+    CharacterRecipe fit = V1();
     fit.presetId = "heroine_school", fit.name = "fit";
     CHECK(Measure(boy, goal));
     for (size_t i = 0; i < goal.halfWidth.size(); ++i) // further away than any preset
@@ -388,7 +395,7 @@ int main(int argc, char **argv) {
 
     // The contour sliders do what their names say, at both ends and unfolded.
     const auto slide = [&](const char *id, float v) {
-      fit = {};
+      fit = V1();
       fit.presetId = "heroine_school", fit.name = "slide";
       CHECK(ApplyCharacterRecipePatch(fit, {{"face", {{id, v}}}}, &catalog, error));
       FaceShape s;
@@ -425,7 +432,7 @@ int main(int argc, char **argv) {
     old.erase("eyes"), old.erase("mouth");
     CHECK(FaceShapeFromJson(old).Valid() && !FaceShapeFromJson(old).HasEyes() && !FaceShapeFromJson(old).HasMouth());
     const auto shape = [&](const char *id, float v) {
-      CharacterRecipe r;
+      CharacterRecipe r = V1();
       r.name = "detail";
       BakeResult b;
       FaceShape s;
@@ -490,7 +497,7 @@ int main(int argc, char **argv) {
           cmp.faceShape.contains("eyes") && cmp.faceShape.contains("mouth") && RedPixels(pics[0]) > 300);
     in.model = girl; // one or the other
     CHECK(!SetCharacterReference(dir, in, ref, error));
-    CharacterRecipe r;
+    CharacterRecipe r = V1();
     const float before = FaceShapeError(style.shape, plainFace).x;
     CHECK(ApplyFaceStyle(r, catalog, "sharp", 1.0f, error) && !r.faceFit.lidTop.empty() && before > 1.0f);
     CHECK(RecipeToJson(r)["faceFit"].contains("eyeShape"));

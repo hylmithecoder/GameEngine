@@ -1,5 +1,5 @@
 // Character generator (core_engine/CharacterGenerator): catalog, recipes and
-// full bakes of the anime_v1 template, read back through the glTF importer.
+// full bakes of every template (or only the one given as argument), read back through the glTF importer.
 //
 //   cmake --build build --target TestCharacterGenerator && ./build/bin/TestCharacterGenerator
 
@@ -34,7 +34,8 @@ static int g_checks = 0;
     }                                                                          \
   } while (0)
 
-static const fs::path kOut = "/tmp/ilmeee_test_chargen";
+static fs::path kOut = "/tmp/ilmeee_test_chargen";
+static std::string g_template; // the one being tested
 static const std::vector<std::string> kTextures = {"face", "eyes", "hair", "skin", "top",
                                                    "top_accent", "bottom", "shoes", "accessory"};
 
@@ -119,7 +120,7 @@ static gltf::Model BakeAndCheck(const CharacterCatalog &catalog, const Character
   CHECK(r.triangleCount == m.indices.size() / 3);
   CHECK(r.vertexCount == m.vertices.size());
   CHECK(r.boneCount == m.skeleton.size());
-  CHECK(m.skeleton.size() == catalog.templates[0].bones.size());
+  CHECK(m.skeleton.size() == catalog.FindTemplate(g_template)->bones.size());
   CHECK(r.triangleCount > 5000 && r.triangleCount < 25000);
   CHECK(std::abs(m.boundsMin.y) < 1e-4f);
   bool finite = true, unit = true, weights = true;
@@ -230,7 +231,7 @@ static void TestCatalog(CharacterCatalog &catalog) {
   std::string error;
   CHECK(LoadCharacterCatalog(ILMEEE_TEST_TEMPLATES, catalog, error));
   CHECK(catalog.warnings.empty());
-  const CharacterTemplate *t = catalog.FindTemplate("anime_v1");
+  const CharacterTemplate *t = catalog.FindTemplate(g_template);
   CHECK(t != nullptr);
   if (!t)
     return;
@@ -245,8 +246,17 @@ static void TestCatalog(CharacterCatalog &catalog) {
   }
   CHECK(fs::is_regular_file(t->baseMeshPath));
   const json j = CatalogToJson(catalog);
-  CHECK(j["templates"][0]["presets"].size() == 6);
-  CHECK(j["templates"][0]["parts"].size() == 7);
+  int defaults = 0;
+  for (const json &one : j["templates"]) {
+    CHECK(one["presets"].size() == 6 && one["parts"].size() == 7);
+    CHECK(one["default"] == (one["id"] == kDefaultTemplateId));
+    defaults += one["default"] == true;
+  }
+  CHECK(defaults == 1 && catalog.DefaultTemplate()->id == kDefaultTemplateId);
+  // Without the default template the first one is used.
+  CharacterCatalog older = catalog;
+  std::erase_if(older.templates, [](const CharacterTemplate &x) { return x.id == kDefaultTemplateId; });
+  CHECK(older.DefaultTemplate() == &older.templates.front() && !CharacterCatalog{}.DefaultTemplate());
   CHECK(!DefaultTemplatesRoot().empty());
   CharacterCatalog none;
   CHECK(!LoadCharacterCatalog("/nonexistent", none, error) && !error.empty());
@@ -255,12 +265,17 @@ static void TestCatalog(CharacterCatalog &catalog) {
 static void TestRecipes(const CharacterCatalog &catalog) {
   std::printf("recipes\n");
   std::string error;
-  CharacterRecipe r = catalog.templates[0].FindPreset("heroine_school")->recipe;
+  CharacterRecipe r = catalog.FindTemplate(g_template)->FindPreset("heroine_school")->recipe;
   r.name = "Aiko";
   const json before = RecipeToJson(r);
   CharacterRecipe copy;
   CHECK(RecipeFromJson(before, copy));
   CHECK(RecipeToJson(copy) == before);
+  // New characters get the default template, a saved recipe without one keeps the older head.
+  json unnamed = before;
+  unnamed.erase("templateId");
+  CHECK(CharacterRecipe{}.templateId == kDefaultTemplateId);
+  CHECK(RecipeFromJson(unnamed, copy) && copy.templateId == "anime_v1");
 
   // Only the given fields change.
   CHECK(ApplyCharacterRecipePatch(r, json::parse(R"({"face":{"eye_size":0.6},"parts":{"top":"hoodie"},
@@ -294,7 +309,7 @@ static void TestRecipes(const CharacterCatalog &catalog) {
 
   // A preset seeds the look, overrides go on top, the name stays.
   CHECK(ApplyCharacterRecipePatch(r, json::parse(R"({"preset":"mage_fantasy","body":{"height":5}})"), &catalog, error));
-  const CharacterRecipe &mage = catalog.templates[0].FindPreset("mage_fantasy")->recipe;
+  const CharacterRecipe &mage = catalog.FindTemplate(g_template)->FindPreset("mage_fantasy")->recipe;
   CHECK(r.name == "Aiko" && r.presetId == "mage_fantasy");
   CHECK(r.parts == mage.parts && r.colors == mage.colors && r.faceMorphs == mage.faceMorphs);
   CHECK(r.bodyMorphs.at("height") == 1.0f); // clamped to the catalog range
@@ -310,7 +325,7 @@ static void TestRecipes(const CharacterCatalog &catalog) {
 static void TestBakes(const CharacterCatalog &catalog) {
   std::printf("bakes in %s\n", kOut.c_str());
   std::string error;
-  const CharacterTemplate &t = catalog.templates[0];
+  const CharacterTemplate &t = *catalog.FindTemplate(g_template);
   const auto preset = [&](const char *id, const char *name) {
     CharacterRecipe r = t.FindPreset(id)->recipe;
     r.name = name;
@@ -327,6 +342,7 @@ static void TestBakes(const CharacterCatalog &catalog) {
   CHECK(FindPart(shonen, "Accessory") == nullptr);
   CharacterRecipe sparse; // everything from the default preset
   sparse.name = "sparse";
+  sparse.templateId = t.id;
   BakeAndCheck(catalog, sparse);
 
   // Morph extremes. A neutral bake is the reference.
@@ -396,18 +412,24 @@ static void TestBakes(const CharacterCatalog &catalog) {
   CHECK(!BakeCharacter(again, catalog, (kOut / "plain_file").string(), r, error));
 }
 
-int main() {
-  std::error_code ec;
-  fs::remove_all(kOut, ec);
-  fs::create_directories(kOut);
-  CharacterCatalog catalog;
-  TestCatalog(catalog);
-  if (catalog.templates.empty()) {
-    std::fprintf(stderr, "no catalog, stopping\n");
-    return 1;
+int main(int argc, char **argv) {
+  const fs::path root = kOut;
+  for (const std::string &id : argc > 1 ? std::vector<std::string>{argv[1]}
+                                        : std::vector<std::string>{"anime_v1", "anime_v2"}) {
+    std::error_code ec;
+    g_template = id;
+    kOut = root / id;
+    fs::remove_all(kOut, ec);
+    fs::create_directories(kOut);
+    CharacterCatalog catalog;
+    TestCatalog(catalog);
+    if (!catalog.FindTemplate(id)) {
+      std::fprintf(stderr, "no template %s, stopping\n", id.c_str());
+      return 1;
+    }
+    TestRecipes(catalog);
+    TestBakes(catalog);
   }
-  TestRecipes(catalog);
-  TestBakes(catalog);
   std::printf("%d/%d checks passed\n", g_checks - g_failures, g_checks);
   return g_failures ? 1 : 0;
 }

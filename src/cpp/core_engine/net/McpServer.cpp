@@ -700,7 +700,7 @@ json ToolList() {
   add("generate_character",
       "Generate a rigged 3D anime character in the stopped editor: starts from a preset, applies your overrides, bakes a skinned glTF into assets/characters/<name>/ and spawns it at real size (about 1.6 m) with its feet at position. Records Undo. Workflow: list_character_catalog (original character without a reference: also get_face_guide, and pass faceStyle) -> generate_character -> look at it with spectate_world (target = returned index; it faces +Z, so yaw 0 is the front and 180 the back at rotation 0; for a face close-up use position + lookAt at head height, about 1.45 m) -> refine with edit_character until it matches -> save_scene.",
       ObjectSchema({{"name", {{"type", "string"}, {"minLength", 1}, {"maxLength", 63}, {"description", "Object and file name (default \"Character\")"}}},
-                    {"template", {{"type", "string"}, {"description", "Template id (default anime_v1; anime_v2 has the newer head: one clean jaw line in every face style)"}}},
+                    {"template", {{"type", "string"}, {"description", "Template id (default anime_v2: one clean jaw line in every face style; anime_v1 is the older head, kept for existing characters)"}}},
                     {"preset", characterPreset},
                     {"body", characterBody},
                     {"faceStyle", characterStyle},

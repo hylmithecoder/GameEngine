@@ -1321,10 +1321,9 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
     CharacterCatalog catalog;
     if (!LoadCharacterTemplates(catalog, error))
       return Error(error);
-    const auto tpl = std::find_if(catalog.templates.begin(), catalog.templates.end(),
-                                  [](const CharacterTemplate &t) { return !t.faceStyles.empty(); });
-    if (tpl == catalog.templates.end())
-      return Error("The character templates have no face styles");
+    const CharacterTemplate *tpl = catalog.DefaultTemplate();
+    if (!tpl || tpl->faceStyles.empty())
+      return Error("The character template has no face styles");
     const FaceStyle *one = tpl->FindFaceStyle(id);
     if (!id.empty() && !one)
       return Error("Unknown face style '" + id + "' (call get_face_guide without style for the list)");
@@ -2556,12 +2555,11 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
     ilmeee::chargen::CharacterCatalog catalog;
     if (!LoadCharacterTemplates(catalog, error))
       return Error(error);
-    ilmeee::chargen::CharacterRecipe recipe; // anime_v1 / heroine_school
+    ilmeee::chargen::CharacterRecipe recipe; // default template / heroine_school
     recipe.name = customName;
     json look = CharacterLook(args);
     if (!look.contains("template"))
-      look["template"] = catalog.FindTemplate(recipe.templateId) ? recipe.templateId
-                                                                 : catalog.templates.front().id;
+      look["template"] = catalog.DefaultTemplate()->id;
     if (!look.contains("preset") && look["template"].is_string()) {
       const auto *tpl = catalog.FindTemplate(look["template"].get<std::string>());
       if (tpl && !tpl->presets.empty())

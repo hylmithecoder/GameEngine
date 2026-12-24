@@ -20,8 +20,11 @@
 
 namespace ilmeee::chargen {
 
+// What new characters are made from.
+inline constexpr const char *kDefaultTemplateId = "anime_v2";
+
 struct CharacterRecipe {
-  std::string templateId = "anime_v1";
+  std::string templateId = kDefaultTemplateId;
   std::string presetId = "heroine_school";
   std::string name = "Character";
   // Anything missing from these maps is taken from the preset when baking.
@@ -87,6 +90,8 @@ struct CharacterCatalog {
   std::vector<std::string> warnings; // manifests that could not be read
 
   const CharacterTemplate *FindTemplate(const std::string &id) const;
+  // kDefaultTemplateId, or the first one if that is missing; null when empty.
+  const CharacterTemplate *DefaultTemplate() const;
 };
 
 // The slots and color ids every recipe uses, in display order.
@@ -96,7 +101,8 @@ const std::vector<std::string> &ColorIds();
 const std::vector<std::string> &OptionalColorIds();
 
 nlohmann::json RecipeToJson(const CharacterRecipe &recipe);
-// Replaces `recipe` (defaults for absent fields); unchanged on failure.
+// Replaces `recipe` (defaults for absent fields); unchanged on failure. A recipe
+// that names no template is an anime_v1 one: it must keep the head it was made with.
 bool RecipeFromJson(const nlohmann::json &json, CharacterRecipe &recipe,
                     std::string *error = nullptr);
 bool LoadCharacterRecipe(const std::string &path, CharacterRecipe &recipe, std::string &error);

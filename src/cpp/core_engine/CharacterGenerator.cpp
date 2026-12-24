@@ -1947,6 +1947,11 @@ const CharacterTemplate *CharacterCatalog::FindTemplate(const std::string &id) c
   return nullptr;
 }
 
+const CharacterTemplate *CharacterCatalog::DefaultTemplate() const {
+  const CharacterTemplate *t = FindTemplate(kDefaultTemplateId);
+  return t || templates.empty() ? t : &templates.front();
+}
+
 json RecipeToJson(const CharacterRecipe &r) {
   const auto morphs = [](const std::map<std::string, float> &m) {
     json out = json::object();
@@ -1986,6 +1991,7 @@ json RecipeToJson(const CharacterRecipe &r) {
 
 bool RecipeFromJson(const json &j, CharacterRecipe &recipe, std::string *error) {
   CharacterRecipe r;
+  r.templateId = "anime_v1";
   std::string why;
   if (!ApplyCharacterRecipePatch(r, j, why)) {
     if (error)
@@ -2099,6 +2105,7 @@ json CatalogToJson(const CharacterCatalog &catalog) {
     }
     templates.push_back({{"id", t.id},
                          {"name", t.name},
+                         {"default", &t == catalog.DefaultTemplate()},
                          {"defaultHeightMeters", Tidy(t.defaultHeightMeters)},
                          {"bones", t.bones},
                          {"expressions", t.expressions},
