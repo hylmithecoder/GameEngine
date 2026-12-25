@@ -108,8 +108,8 @@ void MainWindow::RenderLightingMenu() {
     return;
   }
   ilmeee::NprSettings npr = sceneRenderer->GetNpr();
-  bool changed = MenuItem("NPR (Toon) Lighting", nullptr, &npr.enabled);
-  if (BeginMenu("Presets")) {
+  bool changed = MenuItem(LC_BRUSH " NPR (Toon) Lighting", nullptr, &npr.enabled);
+  if (BeginMenu(LC_PALETTE " Presets")) {
     for (const auto &preset : kPresets) {
       if (MenuItem(preset.name)) {
         npr = preset.settings;
@@ -121,10 +121,10 @@ void MainWindow::RenderLightingMenu() {
     ImGui::EndMenu();
   }
   ilmeee::BloomSettings bloom = sceneRenderer->GetBloom();
-  if (MenuItem("Bloom", nullptr, &bloom.enabled))
+  if (MenuItem(LC_SPARKLES " Bloom", nullptr, &bloom.enabled))
     sceneRenderer->SetBloom(bloom);
   Separator();
-  MenuItem("Lighting Settings...", nullptr, &showLighting);
+  MenuItem(LC_SETTINGS_2 " Lighting Settings...", nullptr, &showLighting);
   if (changed)
     sceneRenderer->SetNpr(npr);
   ImGui::EndMenu();
@@ -162,7 +162,7 @@ void MainWindow::RenderLightingWindow() {
   }
 
   BeginDisabled(!npr.enabled);
-  SeparatorText("Shading");
+  SeparatorText(LC_CONTRAST " Shading");
   changed |= SliderInt("Bands", &npr.bands, 2, 5);
   changed |= SliderFloat("Softness", &npr.softness, 0.0f, 0.5f, "%.2f");
   changed |= ColorEdit3("Shadow Color", &npr.shadowColor.x);
@@ -183,7 +183,7 @@ void MainWindow::RenderLightingWindow() {
       SliderFloat("Strength", &npr.specularStrength, 0.0f, 2.0f, "%.2f");
   EndDisabled();
 
-  SeparatorText("Outline");
+  SeparatorText(LC_PENCIL " Outline");
   changed |= Checkbox("Outline##enabled", &npr.outline);
   BeginDisabled(!npr.outline);
   changed |= ColorEdit3("Outline Color", &npr.outlineColor.x);

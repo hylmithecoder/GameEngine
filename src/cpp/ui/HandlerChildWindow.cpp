@@ -1,3 +1,4 @@
+#include "../../../include/core_engine/AnsiText.hpp"
 #include "../../../include/core_engine/Debugger.hpp"
 #include "../../../include/core_engine/IlmeeeScene.hpp"
 #include "../../../include/core_engine/MovementScript.hpp"
@@ -8,7 +9,9 @@
 #include "../../../include/core_engine/UserDataDir.hpp"
 #include "../../../include/core_engine/core_editor/EditorDockSpace.hpp"
 #include "../../../include/core_engine/net/Protocol.hpp"
+#include "../../../include/ui/FlowLayout.hpp"
 #include "../../../include/ui/MainWindow.hpp"
+#include "../../../include/core_engine/CrashReporter.hpp"
 #include "../../../include/core_engine/CharacterGenerator.hpp"
 #include "CharacterCreatorPanel.hpp"
 #include <algorithm>
@@ -27,6 +30,14 @@ static const char *kSpawnNames[] = {"Cube",   "Sphere",       "Plane",
                                     "Light",  "Camera",       "Audio Source",
                                     "Video Screen", "Text (3D)", "Sprite",
                                     "Canvas"};
+// Icons of the create menu, same order as kSpawnNames.
+static const char *kSpawnIcons[] = {LC_BOX,      LC_CIRCLE, LC_SQUARE,
+                                    LC_LIGHTBULB, LC_CAMERA, LC_VOLUME_2,
+                                    LC_VIDEO,    LC_TYPE,   LC_IMAGE,
+                                    LC_APP_WINDOW};
+static std::string SpawnLabel(int kind) {
+  return std::string(kSpawnIcons[kind]) + " " + kSpawnNames[kind];
+}
 // Scene objects SpawnSceneObject can create; the entry after them is Canvas.
 static constexpr int kSpawnObjectCount = 9;
 static constexpr int kSpawnSprite = 8;
@@ -415,17 +426,17 @@ void MainWindow::RenderHierarchyWindow() {
     for (int row = 0; row < kSpawnObjectCount; ++row) {
       const int k =
           SpawnKindAt(row, sceneRenderer && sceneRenderer->IsContent2D());
-      if (MenuItem(kSpawnNames[k], nullptr, false, !locked)) {
+      if (MenuItem(SpawnLabel(k).c_str(), nullptr, false, !locked)) {
         op = Op::Spawn;
         opKind = k;
         opParent = parent;
       }
     }
-    if (parent < 0 && MenuItem(kSpawnNames[kSpawnObjectCount], nullptr, false,
+    if (parent < 0 && MenuItem(SpawnLabel(kSpawnObjectCount).c_str(), nullptr, false,
                                 !locked && !hasGameUiCanvas))
       op = Op::SpawnCanvas;
     Separator();
-    if (MenuItem("3D Character...", nullptr, false, !locked))
+    if (MenuItem(LC_PERSON_STANDING " 3D Character...", nullptr, false, !locked))
       CharacterCreator().OpenForCreate(parent);
   };
 
@@ -565,19 +576,19 @@ void MainWindow::RenderHierarchyWindow() {
       dropTarget((int)i);
 
       if (BeginPopupContextItem("HierarchyItemMenu")) {
-        if (MenuItem("Rename", "F2", false, !itemLocked))
+        if (MenuItem(LC_PENCIL " Rename", "F2", false, !itemLocked))
           BeginHierarchyRename((int)i, -1);
-        if (BeginMenu("Create Child", !itemLocked)) {
+        if (BeginMenu(LC_PLUS " Create Child", !itemLocked)) {
           createMenu((int)i);
           ImGui::EndMenu();
         }
         if (sceneRenderer->GetMesh3DParent(i) >= 0 &&
-            MenuItem("Unparent", nullptr, false, !itemLocked)) {
+            MenuItem(LC_UNLINK " Unparent", nullptr, false, !itemLocked)) {
           op = Op::Reparent;
           opIndex = (int)i;
           opParent = -1;
         }
-        if (MenuItem("Create Prefab", nullptr, false, !locked)) {
+        if (MenuItem(LC_PACKAGE_PLUS " Create Prefab", nullptr, false, !locked)) {
           op = Op::CreatePrefab;
           opIndex = (int)i;
         }
@@ -586,7 +597,7 @@ void MainWindow::RenderHierarchyWindow() {
                      "(or drag it onto a folder in the Explorer)");
         Separator();
         bool lastCam = DeletingRemovesLastCamera(i);
-        if (MenuItem("Delete", "Del", false, !itemLocked && !lastCam)) {
+        if (MenuItem(LC_TRASH_2 " Delete", "Del", false, !itemLocked && !lastCam)) {
           op = Op::Delete;
           opIndex = (int)i;
         }
@@ -618,7 +629,7 @@ void MainWindow::RenderHierarchyWindow() {
         TreeNodeEx(sceneRootLabel.c_str(),
                    nodeFlags | ImGuiTreeNodeFlags_DefaultOpen);
     if (BeginPopupContextItem("SceneRootMenu")) {
-      if (BeginMenu("Create", !locked)) {
+      if (BeginMenu(LC_PLUS " Create", !locked)) {
         createMenu(-1);
         ImGui::EndMenu();
       }
@@ -656,15 +667,15 @@ void MainWindow::RenderHierarchyWindow() {
         EndDragDropTarget();
       }
       if (BeginPopupContextItem("CanvasMenu")) {
-        if (BeginMenu("Create Child", !locked)) {
-          if (MenuItem("Text")) op = Op::SpawnUiText;
-          if (MenuItem("Image")) op = Op::SpawnUiImage;
-          if (MenuItem("Button")) op = Op::SpawnUiButton;
-          if (MenuItem("Joystick")) op = Op::SpawnUiJoystick;
+        if (BeginMenu(LC_PLUS " Create Child", !locked)) {
+          if (MenuItem(LC_TYPE " Text")) op = Op::SpawnUiText;
+          if (MenuItem(LC_IMAGE " Image")) op = Op::SpawnUiImage;
+          if (MenuItem(LC_MOUSE_POINTER_CLICK " Button")) op = Op::SpawnUiButton;
+          if (MenuItem(LC_GAMEPAD_2 " Joystick")) op = Op::SpawnUiJoystick;
           ImGui::EndMenu();
         }
         Separator();
-        if (MenuItem("Delete Canvas", "Del", false, !locked))
+        if (MenuItem(LC_TRASH_2 " Delete Canvas", "Del", false, !locked))
           op = Op::DeleteCanvas;
         EndPopup();
       }
@@ -736,9 +747,9 @@ void MainWindow::RenderHierarchyWindow() {
             EndDragDropTarget();
           }
           if (BeginPopupContextItem("UiItemMenu")) {
-            if (MenuItem("Rename", "F2", false, !locked))
+            if (MenuItem(LC_PENCIL " Rename", "F2", false, !locked))
               BeginHierarchyRename(-1, i);
-            if (MenuItem("Delete", "Del", false, !locked)) {
+            if (MenuItem(LC_TRASH_2 " Delete", "Del", false, !locked)) {
               op = Op::DeleteUi;
               opIndex = i;
             }
@@ -759,7 +770,7 @@ void MainWindow::RenderHierarchyWindow() {
     if (BeginPopupContextWindow("HierarchyEmptyMenu",
                                 ImGuiPopupFlags_MouseButtonRight |
                                     ImGuiPopupFlags_NoOpenOverItems)) {
-      if (BeginMenu("Create", !locked)) {
+      if (BeginMenu(LC_PLUS " Create", !locked)) {
         createMenu(-1);
         ImGui::EndMenu();
       }
@@ -1221,7 +1232,7 @@ void MainWindow::RenderInspectorWindow() {
   const bool isCamera =
       meshSelected && sceneRenderer->IsMesh3DCamera((size_t)meshIdx);
   const bool isWorldText = meshSelected && sceneRenderer->meshes3d[(size_t)meshIdx].isWorldText;
-  if (isWorldText && CollapsingHeader("Text (3D)", ImGuiTreeNodeFlags_DefaultOpen)) {
+  if (isWorldText && CollapsingHeader(LC_TYPE " Text (3D)", ImGuiTreeNodeFlags_DefaultOpen)) {
     auto &text = sceneRenderer->meshes3d[(size_t)meshIdx].worldText;
     char content[16385];
     std::snprintf(content, sizeof(content), "%s", text.text.c_str());
@@ -1242,7 +1253,7 @@ void MainWindow::RenderInspectorWindow() {
 
   // Mesh section: shown for any plain mesh (not a light/camera) by name.
   if (meshSelected && !isLight && !isCamera && !isWorldText) {
-    if (CollapsingHeader("Mesh", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (CollapsingHeader(LC_BOX " Mesh", ImGuiTreeNodeFlags_DefaultOpen)) {
       Text("Path: %s", sceneRenderer->GetMesh3DPath((size_t)meshIdx).c_str());
       Text("Vertices: %u",
            sceneRenderer->GetMesh3DVertexCount((size_t)meshIdx));
@@ -1257,7 +1268,7 @@ void MainWindow::RenderInspectorWindow() {
       if (const std::string recipe = ilmeee::chargen::FindCharacterRecipeForAsset(
               sceneRenderer->GetMesh3DPath((size_t)meshIdx));
           !recipe.empty()) {
-        if (Button("Edit 3D Character...", ImVec2(-1.0f, 0.0f)))
+        if (Button(LC_USER_ROUND_PEN " Edit 3D Character...", ImVec2(-1.0f, 0.0f)))
           CharacterCreator().OpenForEdit((size_t)meshIdx, recipe);
       }
 
@@ -1296,7 +1307,7 @@ void MainWindow::RenderInspectorWindow() {
             (size_t)meshIdx, (uint32_t)selectedSurface);
         TextWrapped("Texture: %s",
                     curTex.empty() ? "(none — diffuse color)" : curTex.c_str());
-        if (Button("Bind Texture...")) {
+        if (Button(LC_IMAGE_PLUS " Bind Texture...")) {
           NFD_Init();
           nfdchar_t *outPath = nullptr;
           nfdfilteritem_t filters[1] = {
@@ -1312,7 +1323,7 @@ void MainWindow::RenderInspectorWindow() {
           NFD_Quit();
         }
         SameLine();
-        if (Button("Clear Texture")) {
+        if (Button(LC_ERASER " Clear Texture")) {
           sceneRenderer->ClearMesh3DSubmeshTexture((size_t)meshIdx,
                                                    (uint32_t)selectedSurface);
           RecordEditorHistory();
@@ -1352,7 +1363,7 @@ void MainWindow::RenderInspectorWindow() {
         sceneRenderer->SetGrid3DVisible(s_gridVisible);
         RecordEditorHistory();
       }
-      if (Button("Reset Transform")) {
+      if (Button(LC_ROTATE_CCW " Reset Transform")) {
         sceneRenderer->SetMesh3DTransform((size_t)meshIdx, glm::vec3(0.0f),
                                           glm::vec3(0.0f), glm::vec3(1.0f));
         RecordEditorHistory();
@@ -1367,7 +1378,7 @@ void MainWindow::RenderInspectorWindow() {
   if (hasMovementScript) {
     auto &mesh = sceneRenderer->meshes3d[(size_t)meshIdx];
     bool keep = true;
-    const bool open = CollapsingHeader("Movement Script", &keep,
+    const bool open = CollapsingHeader(LC_FOOTPRINTS " Movement Script", &keep,
                                        ImGuiTreeNodeFlags_DefaultOpen);
     if (SceneStructureLocked())
       BeginDisabled();
@@ -1395,7 +1406,7 @@ void MainWindow::RenderInspectorWindow() {
         if (IsItemDeactivatedAfterEdit())
           RecordEditorHistory();
 
-        SeparatorText("Camera");
+        SeparatorText(LC_CAMERA " Camera");
         auto &rig = mesh.movementRig;
         const auto cameraLabel = [&](int index) -> std::string {
           if (index < 0)
@@ -1488,7 +1499,7 @@ void MainWindow::RenderInspectorWindow() {
 
   // Light Source section: only shown if selected object is a light
   if (isLight) {
-    if (CollapsingHeader("Light Source", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (CollapsingHeader(LC_LIGHTBULB " Light Source", ImGuiTreeNodeFlags_DefaultOpen)) {
       int type = sceneRenderer->GetMesh3DLightType((size_t)meshIdx);
       float gamma = sceneRenderer->GetMesh3DLightGamma((size_t)meshIdx);
       glm::vec3 color = sceneRenderer->GetMesh3DLightColor((size_t)meshIdx);
@@ -1540,7 +1551,7 @@ void MainWindow::RenderInspectorWindow() {
 
   // Camera section: only shown if the selected object is a player camera.
   if (isCamera) {
-    if (CollapsingHeader("Camera", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (CollapsingHeader(LC_CAMERA " Camera", ImGuiTreeNodeFlags_DefaultOpen)) {
       int proj = sceneRenderer->GetMesh3DCameraProjection((size_t)meshIdx);
       float fov = sceneRenderer->GetMesh3DCameraFov((size_t)meshIdx);
       float orthoSize =
@@ -1584,7 +1595,7 @@ void MainWindow::RenderInspectorWindow() {
   }
 
   if (!isLight && !isCamera) {
-    if (CollapsingHeader("Material")) {
+    if (CollapsingHeader(LC_PALETTE " Material")) {
       static float color[4] = {1.0f, 1.0f, 1.0f, 1.0f};
       ColorEdit4("Color", color);
 
@@ -1611,7 +1622,7 @@ void MainWindow::RenderInspectorWindow() {
   if (meshSelected && sceneRenderer->meshes3d[meshIdx].hasPhysics) {
     auto &mesh = sceneRenderer->meshes3d[meshIdx];
     bool keep = true;
-    if (CollapsingHeader("Physics Body", &keep, ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (CollapsingHeader(LC_WEIGHT " Physics Body", &keep, ImGuiTreeNodeFlags_DefaultOpen)) {
       bool record = Checkbox("Use Gravity", &mesh.useGravity);
       record |= Checkbox("Is Kinematic", &mesh.isKinematic);
       DragFloat("Mass", &mesh.mass, 0.05f, 0.001f, 100000.0f, "%.3f kg",
@@ -1632,7 +1643,7 @@ void MainWindow::RenderInspectorWindow() {
       if (!mesh.collider.enabled) {
         TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f),
                     "No Collider: falls through everything.");
-        if (Button("Add Collider")) {
+        if (Button(LC_PLUS " Add Collider")) {
           mesh.collider.enabled = true;
           fitCollider(mesh.collider);
           record = true;
@@ -1654,7 +1665,7 @@ void MainWindow::RenderInspectorWindow() {
     auto &mesh = sceneRenderer->meshes3d[meshIdx];
     auto &c = mesh.collider;
     bool keep = true;
-    if (CollapsingHeader("Collider", &keep, ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (CollapsingHeader(LC_SQUARE_DASHED " Collider", &keep, ImGuiTreeNodeFlags_DefaultOpen)) {
       bool record = false;
       int shape = static_cast<int>(c.shape);
       if (Combo("Shape", &shape, ilmeee::kColliderShapeNames)) {
@@ -1698,7 +1709,7 @@ void MainWindow::RenderInspectorWindow() {
         record |= IsItemDeactivatedAfterEdit();
         break;
       }
-      if (Button("Fit to Mesh")) {
+      if (Button(LC_SHRINK " Fit to Mesh")) {
         fitCollider(c);
         record = true;
       }
@@ -1770,7 +1781,7 @@ void MainWindow::RenderInspectorWindow() {
                     (video ? "video" : "audio") + " path or URL: " + entered);
       }
     }
-    if (Button("Browse...")) {
+    if (Button(LC_FOLDER_OPEN " Browse...")) {
       NFD_Init();
       nfdchar_t *outPath = nullptr;
       nfdfilteritem_t audioFilter[1] = {
@@ -1786,7 +1797,7 @@ void MainWindow::RenderInspectorWindow() {
       NFD_Quit();
     }
     SameLine();
-    if (Button("Clear") && !clip.empty()) {
+    if (Button(LC_X " Clear") && !clip.empty()) {
       clip.clear();
       changed = true;
     }
@@ -1802,15 +1813,15 @@ void MainWindow::RenderInspectorWindow() {
     auto &mesh = sceneRenderer->meshes3d[meshIdx];
     auto &a = mesh.audio;
     bool keep = true;
-    if (CollapsingHeader("Audio Source", mesh.isAudioEmitter ? nullptr : &keep,
+    if (CollapsingHeader(LC_VOLUME_2 " Audio Source", mesh.isAudioEmitter ? nullptr : &keep,
                          ImGuiTreeNodeFlags_DefaultOpen)) {
       bool record = clipField("audioClip", a.clip, false);
       if (!SceneStructureLocked() && !a.clip.empty()) {
         SameLine();
         if (media.IsPreviewing()) {
-          if (Button("Stop Preview"))
+          if (Button(LC_SQUARE " Stop Preview"))
             media.StopPreview();
-        } else if (Button("Preview")) {
+        } else if (Button(LC_PLAY " Preview")) {
           std::string err;
           if (!media.Preview(a.clip, &err))
             PushMessage("[WARNING] Cannot play " + a.clip + ": " + err);
@@ -1847,7 +1858,7 @@ void MainWindow::RenderInspectorWindow() {
     auto &mesh = sceneRenderer->meshes3d[meshIdx];
     auto &v = mesh.video;
     bool keep = true;
-    if (CollapsingHeader("Video Player", &keep,
+    if (CollapsingHeader(LC_VIDEO " Video Player", &keep,
                          ImGuiTreeNodeFlags_DefaultOpen)) {
       bool record = clipField("videoClip", v.clip, true);
       if (!ilmeee::MediaSystem::VideoSupported())
@@ -1912,7 +1923,7 @@ void MainWindow::RenderInspectorWindow() {
   if (BeginPopup("AddComponentPopup")) {
     Text("Components");
     BeginDisabled(!meshSelected || isLight || isCamera || hasMovementScript);
-    if (Selectable("Movement Script")) {
+    if (Selectable(LC_FOOTPRINTS " Movement Script")) {
       auto &mesh = sceneRenderer->meshes3d[(size_t)meshIdx];
       mesh.movable = true;
       mesh.movementScript = "WASD XZ";
@@ -1921,7 +1932,7 @@ void MainWindow::RenderInspectorWindow() {
     EndDisabled();
     BeginDisabled(!meshSelected || isLight || isCamera ||
                   sceneRenderer->meshes3d[meshIdx].hasPhysics);
-    if (Selectable("Physics Body")) {
+    if (Selectable(LC_WEIGHT " Physics Body")) {
       auto &mesh = sceneRenderer->meshes3d[meshIdx];
       mesh.hasPhysics = true;
       // A body without a collider falls through everything; give it one.
@@ -1934,20 +1945,20 @@ void MainWindow::RenderInspectorWindow() {
     EndDisabled();
     BeginDisabled(!meshSelected || isLight || isCamera ||
                   sceneRenderer->meshes3d[meshIdx].collider.enabled);
-    if (Selectable("Collider")) {
+    if (Selectable(LC_SQUARE_DASHED " Collider")) {
       auto &collider = sceneRenderer->meshes3d[meshIdx].collider;
       collider.enabled = true;
       fitCollider(collider);
       RecordEditorHistory();
     }
     EndDisabled();
-    if (Selectable("Audio Source")) {
+    if (Selectable(LC_VOLUME_2 " Audio Source")) {
       if (meshSelected) {
         sceneRenderer->meshes3d[meshIdx].audio.enabled = true;
         RecordEditorHistory();
       }
     }
-    if (Selectable("Video Player")) {
+    if (Selectable(LC_VIDEO " Video Player")) {
       if (meshSelected) {
         sceneRenderer->meshes3d[meshIdx].video.enabled = true;
         RecordEditorHistory();
@@ -1955,21 +1966,21 @@ void MainWindow::RenderInspectorWindow() {
     }
     BeginDisabled(meshSelected &&
                   sceneRenderer->meshes3d[meshIdx].dialog.enabled);
-    if (Selectable("Dialog")) {
+    if (Selectable(LC_MESSAGE_SQUARE_TEXT " Dialog")) {
       if (meshSelected) {
         sceneRenderer->meshes3d[meshIdx].dialog.enabled = true;
         RecordEditorHistory();
       }
     }
     EndDisabled();
-    if (Selectable("Light")) {
+    if (Selectable(LC_LIGHTBULB " Light")) {
       if (meshSelected) {
         sceneRenderer->meshes3d[meshIdx].isLight = true;
         sceneRenderer->meshes3d[meshIdx].isCamera = false;
         RecordEditorHistory();
       }
     }
-    if (Selectable("Camera")) {
+    if (Selectable(LC_CAMERA " Camera")) {
       if (meshSelected) {
         sceneRenderer->meshes3d[meshIdx].isCamera = true;
         sceneRenderer->meshes3d[meshIdx].isLight = false;
@@ -1979,10 +1990,10 @@ void MainWindow::RenderInspectorWindow() {
 
     Separator();
     if (meshSelected) RenderNativeScriptAddMenu(static_cast<size_t>(meshIdx));
-    if (Selectable(nativeScripts.IsCompiling() ? "Compiling Scripts..." : "Compile Project Scripts", false,
+    if (Selectable(nativeScripts.IsCompiling() ? LC_FILE_COG " Compiling Scripts..." : LC_FILE_COG " Compile Project Scripts", false,
                    nativeScripts.IsCompiling() ? ImGuiSelectableFlags_Disabled : ImGuiSelectableFlags_None))
       nativeScripts.CompileAll();
-    if (Selectable("Create C++ Script..."))
+    if (Selectable(LC_FILE_CODE " Create C++ Script..."))
       projectHandler.RequestCreateScript();
 
     EndPopup();
@@ -3069,11 +3080,11 @@ void MainWindow::RenderSceneWindow() {
           };
           for (int row = 0; row < kSpawnObjectCount; ++row) {
             const int k = SpawnKindAt(row, sceneRenderer->IsContent2D());
-            if (MenuItem(kSpawnNames[k]))
+            if (MenuItem(SpawnLabel(k).c_str()))
               SpawnSceneObject(k, -1, groundPoint());
           }
           Separator();
-          if (MenuItem("3D Character...")) {
+          if (MenuItem(LC_PERSON_STANDING " 3D Character...")) {
             const glm::vec3 world = groundPoint();
             CharacterCreator().OpenForCreate(-1, &world);
           }
@@ -3083,7 +3094,7 @@ void MainWindow::RenderSceneWindow() {
         if (sel >= 0) {
           Separator();
           bool lastCam = DeletingRemovesLastCamera((size_t)sel);
-          std::string del = "Delete '" + std::string(objectName) + "'";
+          std::string del = LC_TRASH_2 " Delete '" + std::string(objectName) + "'";
           if (MenuItem(del.c_str(), "Del", false, !locked && !lastCam))
             DeleteSceneObject((size_t)sel);
         }
@@ -3323,7 +3334,7 @@ void MainWindow::RenderGameUiEditor() {
       TextDisabled("Drop an image here or onto the Scene canvas");
       if (e.kind == ilmeee::UiKind::Button) {
         TextDisabled("Empty: plain Background colour. Held: darker.");
-        if (!e.imagePath.empty() && SmallButton("Clear sprite"))
+        if (!e.imagePath.empty() && SmallButton(LC_ERASER " Clear sprite"))
           e.imagePath.clear();
       }
     }
@@ -3348,17 +3359,17 @@ void MainWindow::RenderGameUiEditor() {
     if (IsItemDeactivatedAfterEdit()) RecordEditorHistory();
     Separator();
     RenderNativeScriptBindings(e.scripts);
-    if (Button("Add Component", ImVec2(-1, 0))) OpenPopup("UiAddScript");
+    if (Button(LC_PLUS " Add Component", ImVec2(-1, 0))) OpenPopup("UiAddScript");
     if (BeginPopup("UiAddScript")) {
       RenderNativeScriptChoices(e.scripts);
-      if (Selectable("Compile Project Scripts", false,
+      if (Selectable(LC_FILE_COG " Compile Project Scripts", false,
                      nativeScripts.IsCompiling() ? ImGuiSelectableFlags_Disabled : ImGuiSelectableFlags_None))
         nativeScripts.CompileAll();
-      if (Selectable("Create C++ Script...")) projectHandler.RequestCreateScript();
+      if (Selectable(LC_FILE_CODE " Create C++ Script...")) projectHandler.RequestCreateScript();
       if (nativeScripts.Sources().empty()) TextDisabled("Create a C++ script in Explorer first");
       EndPopup();
     }
-    if (Button("Delete element") && !SceneStructureLocked()) {
+    if (Button(LC_TRASH_2 " Delete element") && !SceneStructureLocked()) {
       gameUi.elements.erase(gameUi.elements.begin() + selectedUiElement);
       selectedUiElement = -2;
       RecordEditorHistory();
@@ -3366,7 +3377,7 @@ void MainWindow::RenderGameUiEditor() {
   }
   Separator();
   TextDisabled("Preview in Game. Save with Ctrl+S.");
-  if (Button("Save Scene")) Save3DScene();
+  if (Button(LC_SAVE " Save Scene")) Save3DScene();
 }
 
 void MainWindow::RenderViewportToolbar() {
@@ -3410,7 +3421,7 @@ void MainWindow::RenderViewportToolbar() {
 
   // Camera controls
   SameLine(0, 20);
-  if (Button("Reset Camera")) {
+  if (Button(LC_ROTATE_CCW " Reset Camera")) {
     sceneRenderer->ResetCamera();
   }
 
@@ -3558,14 +3569,11 @@ void MainWindow::RenderConsoleWindow() {
     static char consoleSearch[128] = "";
 
     PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6, 4));
-    BeginChild("ConsoleToolbar", ImVec2(0, 28), false);
-
     if (Button(ICON_UI_TRASH " Clear")) {
       ClearMessages();
     }
 
     // Unity-style clickable severity badge counters
-    SameLine();
     auto drawSeverityPill = [&](int filterVal, const char *iconGlyph, int cnt,
                                 const ImVec4 &activeCol, const char *tip) {
       bool active = (currentFilter == filterVal);
@@ -3573,6 +3581,7 @@ void MainWindow::RenderConsoleWindow() {
         PushStyleColor(ImGuiCol_Button, activeCol);
       char buf[48];
       std::snprintf(buf, sizeof(buf), "%s %d##sev%d", iconGlyph, cnt, filterVal);
+      ilmeee::ui::FlowNext(ilmeee::ui::ButtonWidth(buf));
       if (Button(buf)) {
         currentFilter = active ? 0 : filterVal;
       }
@@ -3584,23 +3593,25 @@ void MainWindow::RenderConsoleWindow() {
 
     drawSeverityPill(1, ICON_UI_INFO, infoCount,
                      ImVec4(0.18f, 0.36f, 0.62f, 0.90f), "Info messages");
-    SameLine(0, 4);
     drawSeverityPill(2, ICON_UI_WARN, warnCount,
                      ImVec4(0.55f, 0.38f, 0.10f, 0.92f), "Warnings");
-    SameLine(0, 4);
     drawSeverityPill(3, ICON_UI_ERROR, errCount,
                      ImVec4(0.58f, 0.16f, 0.18f, 0.92f), "Errors");
 
-    SameLine();
+    // Fills the rest of the row, or its own row when little is left.
+    ilmeee::ui::FlowNext(160);
     SetNextItemWidth(-1);
     InputTextWithHint("##consoleSearch", ICON_UI_SEARCH " Search console...",
                       consoleSearch, IM_ARRAYSIZE(consoleSearch));
 
-    EndChild();
     PopStyleVar();
 
-    BeginChild("ConsoleOutput", ImVec2(0, -4), true);
+    BeginChild("ConsoleOutput",
+               ImVec2(0, std::max(GetContentRegionAvail().y - 4.0f,
+                                  GetTextLineHeightWithSpacing() * 4)),
+               true);
     PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4, 2));
+    PushTextWrapPos(0.0f);
 
     std::string queryLower = consoleSearch;
     std::transform(queryLower.begin(), queryLower.end(), queryLower.begin(),
@@ -3632,6 +3643,7 @@ void MainWindow::RenderConsoleWindow() {
 
       TextColored(col, "[%d] %s", number++, line.c_str());
     }
+    PopTextWrapPos();
 
     if (wasAtBottom)
       SetScrollHereY(1.0f);
@@ -3659,59 +3671,59 @@ void MainWindow::RenderMenuBar() {
   if (BeginMainMenuBar()) {
     DEBUG_TRACE_PANEL("Main menu bar");
     if (BeginMenu("File")) {
-      if (MenuItem("New Scene", "Ctrl+N")) {
+      if (MenuItem(LC_FILE_PLUS " New Scene", "Ctrl+N")) {
         projectHandler.SaveNewScene();
       }
-      if (MenuItem("Open Project...", "Ctrl+O")) {
+      if (MenuItem(LC_FOLDER_OPEN " Open Project...", "Ctrl+O")) {
         projectHandler.isOpenedProject = true;
         projectHandler.OpenFolder();
       }
-      if (MenuItem("Load Scene...", nullptr)) {
+      if (MenuItem(LC_FOLDER_INPUT " Load Scene...", nullptr)) {
         RequestEngineSceneLoad();
       }
       Separator();
       if (MenuItem(ICON_UI_SAVE " Save", "Ctrl+S")) {
         Save3DScene();
       }
-      if (MenuItem("Save As...", "Ctrl+Shift+S")) {
+      if (MenuItem(LC_SAVE_ALL " Save As...", "Ctrl+Shift+S")) {
         SaveAs3DScene();
       }
       Separator();
-      if (MenuItem("Exit", "Alt+F4"))
+      if (MenuItem(LC_LOG_OUT " Exit", "Alt+F4"))
         isRunning = false;
       ImGui::EndMenu();
     }
 
     if (BeginMenu("Edit")) {
-      if (MenuItem("Undo", "Ctrl+Z")) {
+      if (MenuItem(LC_UNDO_2 " Undo", "Ctrl+Z")) {
         UndoEditor();
       }
-      if (MenuItem("Redo", "Ctrl+Y")) {
+      if (MenuItem(LC_REDO_2 " Redo", "Ctrl+Y")) {
         RedoEditor();
       }
       Separator();
-      if (MenuItem("Cut", "Ctrl+X")) {
+      if (MenuItem(LC_SCISSORS " Cut", "Ctrl+X")) {
       }
-      if (MenuItem("Copy", "Ctrl+C")) {
+      if (MenuItem(LC_COPY " Copy", "Ctrl+C")) {
       }
-      if (MenuItem("Paste", "Ctrl+V")) {
+      if (MenuItem(LC_CLIPBOARD_PASTE " Paste", "Ctrl+V")) {
       }
       Separator();
-      if (MenuItem("Code Editor..."))
+      if (MenuItem(LC_CODE_XML " Code Editor..."))
         projectHandler.RequestCodeEditorSettings();
       ImGui::EndMenu();
     }
 
     if (BeginMenu("View")) {
-      if (MenuItem("Toggle Dark/Light Theme", "Ctrl+T")) {
+      if (MenuItem(LC_SUN_MOON " Toggle Dark/Light Theme", "Ctrl+T")) {
         darkTheme = !darkTheme;
         setTheme(darkTheme);
       }
-      if (MenuItem("Toggle Fullscreen", "F")) {
+      if (MenuItem(LC_MAXIMIZE " Toggle Fullscreen", "F")) {
         fullscreen = !fullscreen;
         SDL_SetWindowFullscreen(window, fullscreen);
       }
-      if (MenuItem("Scene Focus (fly camera)", "Ctrl+Shift+F", sceneFocusMode,
+      if (MenuItem(LC_FOCUS " Scene Focus (fly camera)", "Ctrl+Shift+F", sceneFocusMode,
                    builder.IsStopped()))
         SetSceneFocusMode(!sceneFocusMode);
       ImGui::EndMenu();
@@ -3719,19 +3731,29 @@ void MainWindow::RenderMenuBar() {
 
     RenderBuildMenu();
     if (BeginMenu("Tools")) {
-      if (MenuItem("Compile Project Scripts", nullptr, false,
+      if (MenuItem(LC_FILE_COG " Compile Project Scripts", nullptr, false,
                    !SceneStructureLocked() && !nativeScripts.IsCompiling()))
         nativeScripts.CompileAll();
       Separator();
-      if (MenuItem("Secondary Window", nullptr, &showSecondary)) {
+      if (MenuItem(LC_APP_WINDOW " Secondary Window", nullptr, &showSecondary)) {
       }
       ImGui::EndMenu();
     }
 
     if (BeginMenu("Help")) {
-      if (MenuItem("Documentation")) {
+      if (MenuItem(LC_BOOK_OPEN " Documentation")) {
       }
-      if (MenuItem("About")) {
+      if (MenuItem(LC_BUG " Report a Bug...")) {
+        std::string error;
+        if (!ilmeee::crash::OpenInBrowser(
+                ilmeee::crash::BugIssueUrl("GameEngineSDL"), error))
+          projectHandler.ShowNotification("Report a Bug", error,
+                                          ImVec4(1.0f, 0.4f, 0.4f, 1.0f));
+      }
+      if (IsItemHovered())
+        SetTooltip("Opens a new GitHub issue in your browser");
+      Separator();
+      if (MenuItem(LC_INFO " About")) {
       }
       ImGui::EndMenu();
     }
@@ -3758,12 +3780,12 @@ void MainWindow::RenderMenuBar() {
       MenuItem(ICON_UI_ANIMATION " Animation", nullptr, &showAnimation);
       MenuItem(ICON_UI_LIGHTING " Lighting", nullptr, &showLighting);
       MenuItem(ICON_UI_DEVICE " Device Monitor", nullptr, &showDeviceMonitor);
-      MenuItem("Realtime Collab", nullptr, &showCollab);
-      MenuItem("Collab Chat & Voice", nullptr, &showCollabChat);
-      MenuItem("AI Agent (ACP)", nullptr, &showAcpAgent);
+      MenuItem(LC_USERS " Realtime Collab", nullptr, &showCollab);
+      MenuItem(LC_MESSAGES_SQUARE " Collab Chat & Voice", nullptr, &showCollabChat);
+      MenuItem(LC_BOT " AI Agent (ACP)", nullptr, &showAcpAgent);
       {
         const bool open = characterCreator && characterCreator->IsOpen();
-        if (MenuItem("3D Character Creator", nullptr, open)) {
+        if (MenuItem(LC_PERSON_STANDING " 3D Character Creator", nullptr, open)) {
           if (open)
             characterCreator->Close();
           else
@@ -3772,7 +3794,7 @@ void MainWindow::RenderMenuBar() {
       }
       panelManager.RenderWindowMenuItems();
       Separator();
-      if (MenuItem("Reset Default Layout")) {
+      if (MenuItem(LC_LAYOUT_TEMPLATE " Reset Default Layout")) {
         Ilmeee::EditorDockSpace::ResetLayout();
       }
       ImGui::EndMenu();
@@ -4215,7 +4237,7 @@ void MainWindow::RequestEngineSceneLoad() {
 
 void MainWindow::PushMessage(const string &message) {
   lock_guard<mutex> lock(messagesMutex);
-  messages.push_back(message);
+  messages.push_back(ilmeee::StripAnsi(message));
 
   // Limit buffer size
   if (messages.size() > MAX_MESSAGES) {

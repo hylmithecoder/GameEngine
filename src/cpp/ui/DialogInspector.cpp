@@ -117,7 +117,7 @@ void MainWindow::RenderDialogInspector(size_t meshIndex) {
   auto &mesh = sceneRenderer->meshes3d[meshIndex];
   auto &d = mesh.dialog;
   bool keep = true;
-  if (CollapsingHeader("Dialog", &keep, ImGuiTreeNodeFlags_DefaultOpen)) {
+  if (CollapsingHeader(LC_MESSAGE_SQUARE_TEXT " Dialog", &keep, ImGuiTreeNodeFlags_DefaultOpen)) {
     PushID("dialog");
     bool record = false;
     int trigger = static_cast<int>(d.trigger);
@@ -140,7 +140,7 @@ void MainWindow::RenderDialogInspector(size_t meshIndex) {
       SetTooltip("Shown only while the player is in range. Pick a Button "
                  "with action \"Interact\" to make it the talk button.");
     BeginDisabled(SceneStructureLocked());
-    if (Button("Create Dialog UI")) {
+    if (Button(LC_PLUS " Create Dialog UI")) {
       CreateDialogUi(d);
       record = true;
       PushMessage("[INFO] Dialog UI added to the Canvas. Save with Ctrl+S.");
@@ -148,7 +148,7 @@ void MainWindow::RenderDialogInspector(size_t meshIndex) {
     if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
       SetTooltip("Adds the missing Box / Text / Name elements and a Talk "
                  "button (action Interact) as the Prompt");
-    if (Button("Make Dialog UI Responsive")) {
+    if (Button(LC_WAND_SPARKLES " Make Dialog UI Responsive")) {
       LoadGameUiForProject();
       for (uint64_t link : {d.box, d.text})
         if (auto *element = ilmeee::FindUiElement(gameUi, link))

@@ -1,4 +1,5 @@
 #include <hub/HubIcons.hpp>
+#include <ui/LucideIcons.hpp>
 
 #include <imgui.h>
 
@@ -21,7 +22,7 @@ namespace {
 
 struct Glyph {
   ImWchar cp;
-  const char *file; // under assets/icons/svg/
+  std::string file; // under assets/icons/
 };
 
 // Order = code points U+E200, U+E201, ... (keep in sync with HubIcons.hpp).
@@ -45,9 +46,19 @@ const Glyph kGlyphs[] = {
     {0xE220, "image.svg"},
 };
 
+// kGlyphs plus the Lucide set shared with the editor (LC_*).
+std::vector<Glyph> AllGlyphs() {
+  std::vector<Glyph> all;
+  for (const auto &g : kGlyphs)
+    all.push_back({g.cp, "svg/" + g.file});
+  for (const auto &g : ilmeee::kLucideGlyphs)
+    all.push_back({g.codepoint, std::string("lucide/") + g.name + ".svg"});
+  return all;
+}
+
 // RGBA, size x size, icon centred; nullptr when the file cannot be parsed.
-std::vector<unsigned char> Rasterize(const char *file, int size) {
-  const std::string path = std::string("assets/icons/svg/") + file;
+std::vector<unsigned char> Rasterize(const std::string &file, int size) {
+  const std::string path = "assets/icons/" + file;
   NSVGimage *img = nsvgParseFromFile(path.c_str(), "px", 96.0f);
   if (!img || img->width <= 0.0f || img->height <= 0.0f) {
     if (img)
@@ -73,8 +84,9 @@ int BakeHubIcons(ImFontAtlas *atlas, ImFont *font, float fontSizePx) {
   const int iconPx = std::max(12, (int)std::lround(fontSizePx));
   // Vertically centred on the text line; a little advance after the icon.
   const float offsetY = std::max(0.0f, (fontSizePx - (float)iconPx) * 0.5f + 1.0f);
+  const std::vector<Glyph> glyphs = AllGlyphs();
   std::vector<int> rects;
-  for (const auto &g : kGlyphs)
+  for (const auto &g : glyphs)
     rects.push_back(atlas->AddCustomRectFontGlyph(font, g.cp, iconPx, iconPx,
                                                   (float)iconPx + 1.0f, ImVec2(0.0f, offsetY)));
 
@@ -89,7 +101,7 @@ int BakeHubIcons(ImFontAtlas *atlas, ImFont *font, float fontSizePx) {
     const ImFontAtlasCustomRect *r = atlas->GetCustomRectByIndex(rects[i]);
     if (!r || !r->IsPacked())
       continue;
-    const auto px = Rasterize(kGlyphs[i].file, iconPx);
+    const auto px = Rasterize(glyphs[i].file, iconPx);
     if (px.empty())
       continue;
     for (int y = 0; y < iconPx; ++y)

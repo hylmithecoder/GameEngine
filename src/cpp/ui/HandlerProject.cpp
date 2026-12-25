@@ -573,7 +573,8 @@ void HandlerProject::DrawAssetTree(const AssetFile &node) {
   ImDrawList *drawList = ImGui::GetWindowDrawList();
 
   if (node.isDirectory) {
-    if (fileExplorerRenameTarget == node.fullPath) {
+    if (!fileExplorerRenameTarget.empty() &&
+        fileExplorerRenameTarget == node.fullPath) {
       HandleRenameFolder(node);
       return;
     }
@@ -619,29 +620,29 @@ void HandlerProject::DrawAssetTree(const AssetFile &node) {
 
     std::string popupId = "context_menu_dir_" + node.fullPath;
     if (ImGui::BeginPopupContextItem(popupId.c_str())) {
-      if (ImGui::MenuItem("Copy")) {
+      if (ImGui::MenuItem(LC_COPY " Copy")) {
         HandleCopy(node);
       }
-      if (ImGui::MenuItem("Paste", nullptr, false,
+      if (ImGui::MenuItem(LC_CLIPBOARD_PASTE " Paste", nullptr, false,
                           !fileExplorerCopyTargets.empty())) {
         HandlePaste(node.fullPath);
       }
-      if (ImGui::MenuItem("Import...")) {
+      if (ImGui::MenuItem(LC_FOLDER_INPUT " Import...")) {
         OpenFile();
       }
       ImGui::Separator();
-      if (ImGui::MenuItem("New Folder")) {
+      if (ImGui::MenuItem(LC_FOLDER_PLUS " New Folder")) {
         fileExplorerRenameBufferSet = true;
         HandleCreateNewFolder(node.fullPath);
       }
       HandleCreateNewFile(node.fullPath);
       ImGui::Separator();
-      if (ImGui::MenuItem("Rename")) {
+      if (ImGui::MenuItem(LC_PENCIL " Rename")) {
         fileExplorerRenameTarget = node.fullPath;
         strncpy(renameBuffer, node.name.c_str(), sizeof(renameBuffer) - 1);
         renameBuffer[sizeof(renameBuffer) - 1] = '\0';
       }
-      if (ImGui::MenuItem("Delete")) {
+      if (ImGui::MenuItem(LC_TRASH_2 " Delete")) {
         DeleteFolder(node.fullPath);
       }
       ImGui::EndPopup();
@@ -654,7 +655,8 @@ void HandlerProject::DrawAssetTree(const AssetFile &node) {
       ImGui::TreePop();
     }
   } else {
-    if (renamingPath == node.fullPath) {
+    // Without a project the root node and renamingPath are both empty.
+    if (!renamingPath.empty() && renamingPath == node.fullPath) {
       HandleRename(node);
       return;
     }
@@ -725,28 +727,28 @@ void HandlerProject::DrawAssetTree(const AssetFile &node) {
 
     std::string popupId = "context_menu_" + node.fullPath;
     if (ImGui::BeginPopupContextItem(popupId.c_str())) {
-      if (ImGui::MenuItem("Open")) {
+      if (ImGui::MenuItem(LC_EXTERNAL_LINK " Open")) {
         HandlerOpenFileWithExtensionName(const_cast<AssetFile &>(node));
         if (onFileClicked)
           onFileClicked(node);
       }
-      if (ImGui::MenuItem("Edit in Code Editor")) {
+      if (ImGui::MenuItem(LC_CODE_XML " Edit in Code Editor")) {
         OpenFile(node.fullPath);
       }
       ImGui::Separator();
-      if (ImGui::MenuItem("Copy")) {
+      if (ImGui::MenuItem(LC_COPY " Copy")) {
         HandleCopy(node);
       }
-      if (ImGui::MenuItem("Paste", nullptr, false,
+      if (ImGui::MenuItem(LC_CLIPBOARD_PASTE " Paste", nullptr, false,
                           !fileExplorerCopyTargets.empty())) {
         HandlePaste(fs::path(node.fullPath).parent_path().string());
       }
-      if (ImGui::MenuItem("Rename")) {
+      if (ImGui::MenuItem(LC_PENCIL " Rename")) {
         renamingPath = node.fullPath;
         strncpy(renameBuffer, node.name.c_str(), sizeof(renameBuffer) - 1);
         renameBuffer[sizeof(renameBuffer) - 1] = '\0';
       }
-      if (ImGui::MenuItem("Delete")) {
+      if (ImGui::MenuItem(LC_TRASH_2 " Delete")) {
         DeleteFileOrFolder(node.fullPath);
       }
       ImGui::EndPopup();
@@ -1088,11 +1090,11 @@ void HandlerProject::DrawFileExplorer(AssetFile &node) {
       if (!node.isDirectory) {
         if ((ilmeee::IsAnimationPath(node.fullPath) ||
              ilmeee::IsAnimationControllerPath(node.fullPath)) &&
-            ImGui::MenuItem("Preview Motion")) {
+            ImGui::MenuItem(LC_PLAY " Preview Motion")) {
           if (onFileClicked)
             onFileClicked(node);
         }
-        if (ImGui::MenuItem("Open")) {
+        if (ImGui::MenuItem(LC_EXTERNAL_LINK " Open")) {
           HandlerOpenFileWithExtensionName(const_cast<AssetFile &>(node));
           if ((ilmeee::IsAnimationPath(node.fullPath) ||
                ilmeee::IsAnimationControllerPath(node.fullPath)) &&
@@ -1101,29 +1103,29 @@ void HandlerProject::DrawFileExplorer(AssetFile &node) {
         }
         ImGui::Separator();
       } else {
-        if (ImGui::MenuItem("Open Folder")) {
+        if (ImGui::MenuItem(LC_FOLDER_OPEN " Open Folder")) {
           currentDirectory = node.fullPath;
           fileExplorerSelectedPaths.clear();
         }
         ImGui::Separator();
       }
 
-      if (ImGui::MenuItem("Copy")) {
+      if (ImGui::MenuItem(LC_COPY " Copy")) {
         HandleCopy(node);
       }
-      if (ImGui::MenuItem("Paste", nullptr, false,
+      if (ImGui::MenuItem(LC_CLIPBOARD_PASTE " Paste", nullptr, false,
                           !fileExplorerCopyTargets.empty())) {
         const std::string targetFolder =
             node.isDirectory ? node.fullPath
                              : fs::path(node.fullPath).parent_path().string();
         HandlePaste(targetFolder);
       }
-      if (ImGui::MenuItem("Rename")) {
+      if (ImGui::MenuItem(LC_PENCIL " Rename")) {
         fileExplorerRenameTarget = node.fullPath;
         strncpy(renameBuffer, node.name.c_str(), sizeof(renameBuffer) - 1);
         renameBuffer[sizeof(renameBuffer) - 1] = '\0';
       }
-      if (ImGui::MenuItem("Delete")) {
+      if (ImGui::MenuItem(LC_TRASH_2 " Delete")) {
         if (node.isDirectory) {
           DeleteFolder(node.fullPath);
         } else {
@@ -1224,22 +1226,22 @@ void HandlerProject::DrawFolderGridView() {
           fs::path(currentDirectory).lexically_normal() ==
           fs::path(rootDirectory).lexically_normal();
 
-      if (ImGui::BeginMenu("Create")) {
-        if (ImGui::MenuItem("Folder")) {
+      if (ImGui::BeginMenu(LC_PLUS " Create")) {
+        if (ImGui::MenuItem(LC_FOLDER_PLUS " Folder")) {
           HandleCreateNewFolder(currentDirectory);
         }
 
-        if (ImGui::BeginMenu("C++ Script")) {
+        if (ImGui::BeginMenu(LC_FILE_CODE " C++ Script")) {
           HandleCreateNewFile(currentDirectory);
           ImGui::EndMenu();
         }
 
-        if (renderCreateDataAssetMenu && ImGui::BeginMenu("Data Asset")) {
+        if (renderCreateDataAssetMenu && ImGui::BeginMenu(LC_FILE_BRACES " Data Asset")) {
           renderCreateDataAssetMenu(currentDirectory);
           ImGui::EndMenu();
         }
 
-        if (ImGui::MenuItem("Shader")) {
+        if (ImGui::MenuItem(LC_SPARKLES " Shader")) {
           ShowNotification("New Shader", "Creating new shader...",
                            ImVec4(0.4f, 0.7f, 1.0f, 1.0f));
         }
@@ -1247,23 +1249,23 @@ void HandlerProject::DrawFolderGridView() {
         ImGui::EndMenu();
       }
 
-      if (ImGui::MenuItem("Paste", nullptr, false,
+      if (ImGui::MenuItem(LC_CLIPBOARD_PASTE " Paste", nullptr, false,
                           !fileExplorerCopyTargets.empty())) {
         HandlePaste(currentDirectory);
       }
 
       ImGui::Separator();
-      if (ImGui::MenuItem("Import Files...")) {
+      if (ImGui::MenuItem(LC_FOLDER_INPUT " Import Files...")) {
         OpenFile();
       }
 
-      if (ImGui::MenuItem("Import Folder...")) {
+      if (ImGui::MenuItem(LC_FOLDER_INPUT " Import Folder...")) {
         ImportFolder();
       }
 
       if (!isInRootDirectory) {
         ImGui::Separator();
-        if (ImGui::MenuItem("Reveal in File Manager")) {
+        if (ImGui::MenuItem(LC_FOLDER_OPEN " Reveal in File Manager")) {
 #ifdef _WIN32
           ShellExecuteA(NULL, "explore", currentDirectory.c_str(), NULL, NULL,
                         SW_SHOW);
@@ -1772,8 +1774,8 @@ void HandlerProject::HandleCreateNewFile(const std::string &targetFolder) {
   static std::string createdFilePath;
   static char renameBuffer[256] = "";
 
-  if (ImGui::BeginMenu(" Create New File")) {
-    if (ImGui::MenuItem("Empty File")) {
+  if (ImGui::BeginMenu(LC_FILE_PLUS " Create New File")) {
+    if (ImGui::MenuItem(LC_FILE_TEXT " Empty File")) {
       std::string defaultName = "NewFile.txt";
       createdFilePath = targetFolder + "/" + defaultName;
       std::ofstream ofs(createdFilePath);
@@ -1782,8 +1784,8 @@ void HandlerProject::HandleCreateNewFile(const std::string &targetFolder) {
       isCreating = true;
     }
 
-    if (ImGui::BeginMenu("Scripts")) {
-      if (ImGui::MenuItem("C++ Script")) {
+    if (ImGui::BeginMenu(LC_CODE_XML " Scripts")) {
+      if (ImGui::MenuItem(LC_FILE_CODE " C++ Script")) {
         RequestCreateScript(targetFolder);
       }
       ImGui::EndMenu();
@@ -1850,8 +1852,6 @@ void HandlerProject::HandleRename(const AssetFile &node) {
   }
 
   ImGui::PopID();
-  ImGui::PopStyleColor();
-  ImGui::EndGroup();
 }
 
 void HandlerProject::HandleCreateNewFolder(const std::string &targetFolder) {
@@ -1916,8 +1916,6 @@ void HandlerProject::HandleRenameFolder(const AssetFile &node) {
   }
 
   ImGui::PopID();
-  ImGui::PopStyleColor();
-  // ImGui::EndGroup();
 }
 
 void HandlerProject::HandleCopy(const AssetFile &node) {

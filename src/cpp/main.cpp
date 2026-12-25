@@ -1,7 +1,9 @@
+#include "../../include/core_engine/CrashReporter.hpp"
 #include "../../include/core_engine/Debugger.hpp"
 #include "../../include/core_engine/SceneRenderer.hpp"
 #include "../../include/core_engine/TextureManager.hpp"
 #include "../../include/ui/Application.hpp"
+#include "../../include/ui/CrashMessageBox.hpp"
 #include "../../include/core_engine/UserDataDir.hpp"
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_platform.h>
@@ -42,9 +44,6 @@ void SignalHandler(int signal) {
   case SIGTERM:
     signal_name = "SIGTERM";
     break;
-  case SIGABRT:
-    signal_name = "SIGABRT";
-    break;
 #ifndef _WIN32
   case SIGQUIT:
     signal_name = "SIGQUIT";
@@ -71,13 +70,13 @@ void SignalHandler(int signal) {
   exit(signal);
 }
 
-// Setup signal handlers for Linux
+// Setup signal handlers for Linux. Crashes (SIGSEGV, SIGABRT, ...) belong to
+// ilmeee::crash::Install.
 void SetupSignalHandlers() {
 #ifdef _WIN32
   // The CRT only knows these; closing the console arrives as SIGINT/SIGTERM.
   std::signal(SIGINT, SignalHandler);
   std::signal(SIGTERM, SignalHandler);
-  std::signal(SIGABRT, SignalHandler);
   Log("Signal handlers configured for Windows");
   return;
 #else
@@ -89,7 +88,6 @@ void SetupSignalHandlers() {
   // Handle common termination signals
   sigaction(SIGINT, &sa, nullptr);  // Ctrl+C
   sigaction(SIGTERM, &sa, nullptr); // Termination request
-  sigaction(SIGABRT, &sa, nullptr); // Abort signal
   sigaction(SIGQUIT, &sa, nullptr); // Quit signal (Ctrl+\)
   sigaction(SIGHUP, &sa, nullptr);  // Hang up signal
 
@@ -226,6 +224,11 @@ int main(int argc, char *argv[]) {
   // directory; an installed editor started from elsewhere still finds them.
   ilmeee::EnterEngineDataDir();
 
+  // Started by our own crash handler when there is no Hub to show the report.
+  if (argc == 3 && std::strcmp(argv[1], ilmeee::crash::kReportFlag) == 0)
+    return ilmeee::crash::ShowMessageBox(argv[2]);
+  ilmeee::crash::Install("GameEngineSDL");
+
   // Print startup information
   PrintStartupInfo();
 
@@ -334,6 +337,7 @@ int main(int argc, char *argv[]) {
     Log("Launching engine...");
     if (!g_app->LaunchEngine()) {
       Log("Failed to launch engine", Debug::LogLevel::CRASH);
+      ilmeee::crash::ReportFatal("Startup failed: the engine process could not be started");
       return 1;
     }
 
@@ -341,6 +345,7 @@ int main(int argc, char *argv[]) {
     Log("Initializing application...");
     if (!g_app->Initialize()) {
       Log("Failed to initialize application", Debug::LogLevel::CRASH);
+      ilmeee::crash::ReportFatal("Startup failed: the editor window could not be initialized");
       return 1;
     }
     if (!g_app->StartMcpServer()) {
@@ -368,6 +373,7 @@ int main(int argc, char *argv[]) {
 
   } catch (const exception &e) {
     Log("Unhandled exception: " + string(e.what()), Debug::LogLevel::CRASH);
+    ilmeee::crash::ReportFatal("Unhandled exception: " + string(e.what()));
 
     if (g_app) {
       try {
@@ -384,6 +390,7 @@ int main(int argc, char *argv[]) {
 
   } catch (...) {
     Log("Unknown exception caught", Debug::LogLevel::CRASH);
+    ilmeee::crash::ReportFatal("Unhandled exception of unknown type");
 
     if (g_app) {
       try {

@@ -835,10 +835,10 @@ void RenderCodeBlockCard(const std::string &lang, const std::string &code,
              ImGuiWindowFlags_HorizontalScrollbar);
 
   TextColored(kColMuted, "%s", lang.empty() ? "code" : lang.c_str());
-  const float copyW = 54.0f;
+  const float copyW = 72.0f;
   SameLine(std::max(80.0f, GetWindowContentRegionMax().x - copyW));
   PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6.0f, 1.0f));
-  if (SmallButton("Copy")) {
+  if (SmallButton(LC_COPY " Copy")) {
     SetClipboardText(code.c_str());
   }
   PopStyleVar();
@@ -1359,7 +1359,7 @@ void MainWindow::RenderAcpWindow() {
   LoadSavedSessions(local, projectHandler.projectPath);
 
   SetNextWindowSize(ImVec2(580, 680), ImGuiCond_FirstUseEver);
-  if (!Begin("AI Agent (ACP)###AcpAgent", &showAcpAgent)) {
+  if (!Begin(LC_BOT " AI Agent (ACP)###AcpAgent", &showAcpAgent)) {
     End();
     return;
   }
@@ -1420,10 +1420,10 @@ void MainWindow::RenderAcpWindow() {
 
   SameLine();
   if (!connected && snap.state != ilmeee::net::AcpState::Connecting) {
-    if (Button("Connect"))
+    if (Button(LC_PLUG " Connect"))
       StartAcpAgent();
   } else {
-    if (Button("Disconnect")) {
+    if (Button(LC_UNPLUG " Disconnect")) {
       if (acpClient) {
         UpsertActiveSessionRecord(local, snap, projectHandler.projectPath);
         acpClient->Disconnect();
@@ -1439,8 +1439,8 @@ void MainWindow::RenderAcpWindow() {
     uniqueSessionIds.insert(ls.sessionId);
 
   SameLine();
-  char sessBtnLabel[40];
-  std::snprintf(sessBtnLabel, sizeof(sessBtnLabel), "Sessions (%zu)###AcpSessBtn",
+  char sessBtnLabel[48];
+  std::snprintf(sessBtnLabel, sizeof(sessBtnLabel), LC_HISTORY " Sessions (%zu)###AcpSessBtn",
                 uniqueSessionIds.size());
   const bool sessionsOpenBefore = local.showSessionsDrawer;
   if (sessionsOpenBefore) {
@@ -1460,7 +1460,7 @@ void MainWindow::RenderAcpWindow() {
 
   SameLine();
   BeginDisabled(snap.state != ilmeee::net::AcpState::Ready);
-  if (Button("+ New")) {
+  if (Button(LC_PLUS " New")) {
     UpsertActiveSessionRecord(local, snap, projectHandler.projectPath);
     std::string err;
     if (acpClient && !acpClient->NewSession(err))
@@ -1471,7 +1471,7 @@ void MainWindow::RenderAcpWindow() {
   EndDisabled();
 
   SameLine();
-  if (Button("Clear")) {
+  if (Button(LC_ERASER " Clear")) {
     if (acpClient)
       acpClient->ClearTranscript();
     local.offlineMessages.clear();
@@ -1480,7 +1480,7 @@ void MainWindow::RenderAcpWindow() {
 
   if (editorSessionHistory.CanUndo() && builder.IsStopped()) {
     SameLine();
-    if (Button("Undo"))
+    if (Button(LC_UNDO_2 " Undo"))
       UndoEditor();
     if (IsItemHovered())
       SetTooltip("Undo last scene edit (Ctrl+Z)");
@@ -1596,7 +1596,7 @@ void MainWindow::RenderAcpWindow() {
                ImGuiWindowFlags_NoScrollbar);
     TextColored(kColYellow, "Active project changed since ACP connected.");
     SameLine();
-    if (SmallButton("Reconnect to Project")) {
+    if (SmallButton(LC_PLUG " Reconnect to Project")) {
       StartAcpAgent();
     }
     EndChild();
@@ -1618,17 +1618,17 @@ void MainWindow::RenderAcpWindow() {
                     : fs::path(projectHandler.projectPath).filename().string().c_str());
 
     if (connected && snap.canListSessions) {
-      SameLine(std::max(160.0f, GetWindowContentRegionMax().x - 124.0f));
-      if (SmallButton("Refresh")) {
+      SameLine(std::max(160.0f, GetWindowContentRegionMax().x - 164.0f));
+      if (SmallButton(LC_REFRESH_CW " Refresh")) {
         std::string err;
         if (acpClient)
           acpClient->ListSessions(err);
       }
       SameLine();
     } else {
-      SameLine(std::max(160.0f, GetWindowContentRegionMax().x - 62.0f));
+      SameLine(std::max(160.0f, GetWindowContentRegionMax().x - 80.0f));
     }
-    if (SmallButton("Close"))
+    if (SmallButton(LC_X " Close"))
       local.showSessionsDrawer = false;
 
     Separator();
@@ -1701,12 +1701,12 @@ void MainWindow::RenderAcpWindow() {
       PushID(static_cast<int>(si));
 
       if (local.renamingSessionId == ms.sessionId) {
-        SetNextItemWidth(std::max(120.0f, GetContentRegionAvail().x - 115.0f));
+        SetNextItemWidth(std::max(120.0f, GetContentRegionAvail().x - 132.0f));
         const bool enter =
             InputText("##RenameSess", local.renameBuf, sizeof(local.renameBuf),
                       ImGuiInputTextFlags_EnterReturnsTrue);
         SameLine();
-        if (SmallButton("Save") || enter) {
+        if (SmallButton(LC_CHECK " Save") || enter) {
           commitRenameId = ms.sessionId;
           commitRenameVal = TrimSpaces(local.renameBuf);
           local.renamingSessionId.clear();
@@ -1768,7 +1768,7 @@ void MainWindow::RenderAcpWindow() {
         }
 
         if (ms.isLocal) {
-          if (SmallButton("Rename")) {
+          if (SmallButton(LC_PENCIL " Rename")) {
             local.renamingSessionId = ms.sessionId;
             std::snprintf(local.renameBuf, sizeof(local.renameBuf), "%s",
                           ms.title.c_str());
@@ -1777,7 +1777,7 @@ void MainWindow::RenderAcpWindow() {
         }
 
         if (!isActive) {
-          if (SmallButton("Delete")) {
+          if (SmallButton(LC_TRASH_2 " Delete")) {
             deleteSessionId = ms.sessionId;
             deleteWasRemote = ms.isRemote;
           }
@@ -1817,7 +1817,7 @@ void MainWindow::RenderAcpWindow() {
   }
 
   // ---- Collapsible Settings & Stderr ---------------------------------------
-  if (CollapsingHeader("Provider & Engine Tools Settings")) {
+  if (CollapsingHeader(LC_SETTINGS_2 " Provider & Engine Tools Settings")) {
     const auto prov = static_cast<ilmeee::net::AcpProvider>(acpProviderIndex);
     ilmeee::net::AcpProviderConfig cfg;
     cfg.customCommand = acpCustomCommands[acpProviderIndex];
@@ -1950,10 +1950,10 @@ void MainWindow::RenderAcpWindow() {
     }
 
     if (!msg.text.empty() && (isUser || isAssistant)) {
-      SameLine(std::max(100.0f, cardW - 46.0f));
+      SameLine(std::max(100.0f, cardW - 64.0f));
       PushStyleColor(ImGuiCol_Button, ImVec4(0.29f, 0.29f, 0.29f, 0.85f));
       PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6.0f, 1.0f));
-      if (SmallButton("Copy")) {
+      if (SmallButton(LC_COPY " Copy")) {
         SetClipboardText(msg.text.c_str());
       }
       PopStyleVar();
@@ -2041,8 +2041,8 @@ void MainWindow::RenderAcpWindow() {
   PopStyleColor();
 
   if (!acpStickToBottom && scrollMaxY > 40.0f) {
-    SetCursorPosX(std::max(12.0f, GetWindowContentRegionMax().x - 96.0f));
-    if (SmallButton("v Bottom")) {
+    SetCursorPosX(std::max(12.0f, GetWindowContentRegionMax().x - 100.0f));
+    if (SmallButton(LC_ARROW_DOWN " Bottom")) {
       acpStickToBottom = true;
       acpScrollToBottomNext = true;
     }
@@ -2071,7 +2071,7 @@ void MainWindow::RenderAcpWindow() {
       }
     }
     SameLine();
-    if (Button("Cancel##permCancel") && acpClient)
+    if (Button(LC_X " Cancel##permCancel") && acpClient)
       acpClient->RespondPermission(perm.rpcId, "");
     EndChild();
     PopStyleColor();
@@ -2099,7 +2099,7 @@ void MainWindow::RenderAcpWindow() {
 
     const int sel = SelectedMeshIndex();
     BeginDisabled(sel < 0);
-    if (SmallButton("Inspect Selected")) {
+    if (SmallButton(LC_SEARCH_CHECK " Inspect Selected")) {
       sendPromptNow(
           "Inspeksi object yang sedang dipilih saat ini (transform, komponen, "
           "dan script yang terpasang), lalu rangkum status serta potensi "
@@ -2108,7 +2108,7 @@ void MainWindow::RenderAcpWindow() {
     EndDisabled();
 
     SameLine();
-    if (SmallButton("Audit Scene")) {
+    if (SmallButton(LC_LAYERS " Audit Scene")) {
       sendPromptNow(
           "Audit scene aktif menggunakan `get_scene` dan `spectate_world`, "
           "lalu laporkan struktur scene, pencahayaan, dan hal yang bisa "
@@ -2116,7 +2116,7 @@ void MainWindow::RenderAcpWindow() {
     }
 
     SameLine();
-    if (SmallButton("Debug Log")) {
+    if (SmallButton(LC_BUG " Debug Log")) {
       sendPromptNow(
           "Cek `get_editor_log` (khusus error/warning terbaru) dan jelaskan "
           "akar masalah serta langkah perbaikannya.");
@@ -2164,14 +2164,14 @@ void MainWindow::RenderAcpWindow() {
   BeginGroup();
   if (snap.state == ilmeee::net::AcpState::Prompting) {
     PushStyleColor(ImGuiCol_Button, ImVec4(0.62f, 0.22f, 0.20f, 1.0f));
-    if (Button("Stop", ImVec2(btnWidth, 34.0f)) && acpClient)
+    if (Button(LC_SQUARE " Stop", ImVec2(btnWidth, 34.0f)) && acpClient)
       acpClient->CancelTurn();
     PopStyleColor();
   } else {
     const bool canSend = snap.state == ilmeee::net::AcpState::Ready &&
                          !IsBlankString(acpPromptInput);
     BeginDisabled(!canSend);
-    if ((Button("Send", ImVec2(btnWidth, 34.0f)) || (canSend && ctrlEnterSend)) &&
+    if ((Button(LC_SEND " Send", ImVec2(btnWidth, 34.0f)) || (canSend && ctrlEnterSend)) &&
         acpClient) {
       const std::string promptStr(acpPromptInput);
       acpPromptInput[0] = '\0';

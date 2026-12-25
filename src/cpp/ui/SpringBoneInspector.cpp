@@ -33,13 +33,13 @@ bool HasBone(const std::vector<SkeletonBone> &skeleton, const std::string &name)
 void MainWindow::RenderSpringBoneInspector(size_t index) {
   auto &mesh = sceneRenderer->meshes3d[index];
   auto &spring = mesh.springBones;
-  if (!TreeNodeEx("Spring Bones (Hair / Cloth Physics)", ImGuiTreeNodeFlags_DefaultOpen)) return;
+  if (!TreeNodeEx(LC_WIND " Spring Bones (Hair / Cloth Physics)", ImGuiTreeNodeFlags_DefaultOpen)) return;
   bool record = false, rebuild = false;
   const bool locked = SceneStructureLocked();
 
   record |= Checkbox("Spring Bones Enabled", &spring.enabled);
   BeginDisabled(locked);
-  if (Button("Auto Setup (Hair / Breast / Skirt)")) {
+  if (Button(LC_WAND_SPARKLES " Auto Setup (Hair / Breast / Skirt)")) {
     spring = AutoSetupSpringBones(mesh.skeleton);
     record = rebuild = true;
   }
@@ -48,14 +48,14 @@ void MainWindow::RenderSpringBoneInspector(size_t index) {
     SetTooltip("Finds hair, breast, skirt, ribbon and tail bones by name and\n"
                "adds head, chest and thigh colliders. Replaces current chains.");
   SameLine();
-  if (Button("Reset Simulation")) rebuild = true;
+  if (Button(LC_ROTATE_CCW " Reset Simulation")) rebuild = true;
   DragFloat3("Wind", &spring.wind.x, 0.05f, -20, 20, "%.2f");
   record |= IsItemDeactivatedAfterEdit();
   Text("Simulated bones: %zu", CountSpringJoints(mesh.skeleton, spring));
   if (spring.enabled && !mesh.animation.enabled)
     TextDisabled("Runs on the rest pose in Play mode.");
 
-  SeparatorText("Chains");
+  SeparatorText(LC_LINK " Chains");
   for (size_t c = 0; c < spring.chains.size(); ++c) {
     auto &chain = spring.chains[c];
     PushID(int(c));
@@ -64,10 +64,11 @@ void MainWindow::RenderSpringBoneInspector(size_t index) {
     std::snprintf(title, sizeof(title), "%s%s###chain", chain.rootBone.empty() ? "(no root)" : chain.rootBone.c_str(),
                   missing ? "  [bone not found]" : "");
     const bool open = TreeNode(title);
-    SameLine(GetContentRegionAvail().x + GetCursorPosX() - 60);
+    SameLine(GetContentRegionAvail().x + GetCursorPosX() - 28);
     BeginDisabled(locked);
-    const bool remove = SmallButton("Remove");
+    const bool remove = SmallButton(LC_TRASH_2 "##Remove");
     EndDisabled();
+    SetItemTooltip("Remove");
     if (open) {
       TextUnformatted("Root Bone");
       if (BoneCombo("##Root", chain.rootBone, mesh.skeleton)) record = rebuild = true;
@@ -92,13 +93,13 @@ void MainWindow::RenderSpringBoneInspector(size_t index) {
     }
   }
   BeginDisabled(locked);
-  if (Button("Add Chain")) {
+  if (Button(LC_PLUS " Add Chain")) {
     spring.chains.push_back({});
     record = rebuild = true;
   }
   EndDisabled();
 
-  SeparatorText("Colliders");
+  SeparatorText(LC_SQUARE_DASHED " Colliders");
   for (size_t c = 0; c < spring.colliders.size(); ++c) {
     auto &collider = spring.colliders[c];
     PushID(int(1000 + c));
@@ -107,10 +108,11 @@ void MainWindow::RenderSpringBoneInspector(size_t index) {
                   collider.bone.empty() ? "(no bone)" : collider.bone.c_str(),
                   collider.offset == collider.tailOffset ? "sphere" : "capsule");
     const bool open = TreeNode(title);
-    SameLine(GetContentRegionAvail().x + GetCursorPosX() - 60);
+    SameLine(GetContentRegionAvail().x + GetCursorPosX() - 28);
     BeginDisabled(locked);
-    const bool remove = SmallButton("Remove");
+    const bool remove = SmallButton(LC_TRASH_2 "##Remove");
     EndDisabled();
+    SetItemTooltip("Remove");
     if (open) {
       TextUnformatted("Bone");
       record |= BoneCombo("##Bone", collider.bone, mesh.skeleton);
@@ -131,7 +133,7 @@ void MainWindow::RenderSpringBoneInspector(size_t index) {
     }
   }
   BeginDisabled(locked);
-  if (Button("Add Collider")) {
+  if (Button(LC_PLUS " Add Collider")) {
     spring.colliders.push_back({});
     record = true;
   }

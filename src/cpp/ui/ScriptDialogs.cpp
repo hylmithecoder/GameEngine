@@ -1,5 +1,6 @@
 #include "../../../include/core_engine/UserDataDir.hpp"
 #include "../../../include/ui/HandlerProject.hpp"
+#include "../../../include/ui/LucideIcons.hpp"
 #include <cstdio>
 
 namespace {
@@ -100,7 +101,7 @@ void HandlerProject::RenderScriptDialogs() {
     }
     Separator();
     BeginDisabled(!validation.empty());
-    const bool create = Button("Create Script", ImVec2(130, 0));
+    const bool create = Button(LC_FILE_PLUS " Create Script", ImVec2(130, 0));
     EndDisabled();
     SameLine();
     const bool cancel =
@@ -158,7 +159,7 @@ void HandlerProject::RenderScriptDialogs() {
       InputTextWithHint("##EditorExecutable", "/path/to/editor",
                         codeEditorExecutableInput,
                         sizeof(codeEditorExecutableInput));
-      if (Button("Browse...")) {
+      if (Button(LC_FOLDER_OPEN " Browse...")) {
         NFD::Guard guard;
         NFD::UniquePath path;
         if (NFD::OpenDialog(path) == NFD_OKAY)
@@ -181,7 +182,7 @@ void HandlerProject::RenderScriptDialogs() {
     if (!codeEditorSettingsError.empty())
       TextWrapped("%s", codeEditorSettingsError.c_str());
     Separator();
-    if (Button("Save", ImVec2(100, 0))) {
+    if (Button(LC_SAVE " Save", ImVec2(100, 0))) {
       codeEditorDraft.executable = codeEditorExecutableInput;
       if (ilmeee::SaveCodeEditorSettings(
               ilmeee::UserDataRoot() / "editor-preferences.json",

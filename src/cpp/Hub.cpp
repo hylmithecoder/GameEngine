@@ -42,6 +42,8 @@
 #include <thread>
 #include <vector>
 
+#include <core_engine/AnsiText.hpp>
+#include <core_engine/CrashReporter.hpp>
 #include <core_engine/Process.hpp>
 #include <core_engine/ProjectIdentity.hpp>
 #include <core_engine/UserDataDir.hpp>
@@ -49,6 +51,8 @@
 #include <core_engine/net/CollabClient.hpp>
 #include <core_engine/net/ProjectSync.hpp>
 #include <hub/HubIcons.hpp>
+#include <ui/CrashMessageBox.hpp>
+#include <ui/LucideIcons.hpp>
 #include <json.hpp>
 #include <nfd.hpp>
 
@@ -272,28 +276,7 @@ private:
   std::vector<HubNotice> items;
 };
 
-// Strip ANSI escape sequences (the editor's Debug::Log writes colored
-// output via \x1b[...m). Without this the ImGui console would render
-// raw escape bytes.
-static std::string StripAnsi(const std::string &s) {
-  std::string out;
-  out.reserve(s.size());
-  for (size_t i = 0; i < s.size(); ++i) {
-    unsigned char c = (unsigned char)s[i];
-    if (c == 0x1b && i + 1 < s.size() && s[i + 1] == '[') {
-      i += 2;
-      while (i < s.size() &&
-             !((unsigned char)s[i] >= 0x40 && (unsigned char)s[i] <= 0x7e))
-        ++i;
-      // i is on the final byte of the CSI sequence; loop increment skips it.
-    } else if (c == 0x1b) {
-      // Lone ESC: skip.
-    } else {
-      out.push_back(s[i]);
-    }
-  }
-  return out;
-}
+using ilmeee::StripAnsi;
 
 struct ChildProc {
   std::shared_ptr<ilmeee::Process> proc;
@@ -872,7 +855,7 @@ public:
     ImGui::Dummy(ImVec2(ts.x + pad.x * 2, ts.y + pad.y * 2));
   }
 
-  void SetupTheme() {
+  static void SetupTheme() {
     ImGuiStyle &s = ImGui::GetStyle();
     ImVec4 *c = s.Colors;
     c[ImGuiCol_WindowBg] = ImVec4(0.075f, 0.080f, 0.088f, 1.0f);
@@ -1324,6 +1307,9 @@ private:
     ImGui::TextDisabled("HUB");
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 2);
     SidebarButton(HICON_SETTINGS, "Settings", Section::Settings);
+    if (SidebarItem(LC_BUG, "Report a Bug", false))
+      OpenBugIssue();
+    ImGui::SetItemTooltip("Opens a new GitHub issue in your browser");
 
     // Footer: what is running right now.
     int editors = 0;
@@ -1346,13 +1332,23 @@ private:
   }
 
   void SidebarButton(const char *icon, const char *label, Section sec) {
-    const bool active = currentSection == sec;
+    if (SidebarItem(icon, label, currentSection == sec))
+      currentSection = sec;
+  }
+
+  void OpenBugIssue(const std::string &title = "", const std::string &details = "") {
+    std::string error;
+    if (!ilmeee::crash::OpenInBrowser(
+            ilmeee::crash::BugIssueUrl("IlmeeeHub", title, details), error))
+      notices.Post({"Could not open the browser", error, "", true});
+  }
+
+  static bool SidebarItem(const char *icon, const char *label, bool active) {
     ImGui::SetCursorPosX(12);
     const float width = ImGui::GetContentRegionAvail().x - 12.0f;
     const ImVec2 p = ImGui::GetCursorScreenPos();
     ImGui::PushID(label);
-    if (ImGui::Selectable("##nav", active, 0, ImVec2(width, 36)))
-      currentSection = sec;
+    const bool clicked = ImGui::Selectable("##nav", active, 0, ImVec2(width, 36));
     ImGui::PopID();
     ImDrawList *dl = ImGui::GetWindowDrawList();
     if (active)
@@ -1365,6 +1361,7 @@ private:
                 ImGui::GetColorU32(active ? ImGui::GetStyleColorVec4(ImGuiCol_Text)
                                           : ImVec4(0.78f, 0.81f, 0.85f, 1.0f)),
                 label);
+    return clicked;
   }
 
   // ---------------- Main pane ----------------
@@ -1409,6 +1406,7 @@ private:
   // Banners posted by background work (editor crashed, Vulkan missing).
   void DrawNotices() {
     const auto list = notices.Snapshot();
+    HubNotice report; // clicked "Report"; opened after the loop
     for (size_t i = 0; i < list.size(); ++i) {
       const HubNotice &n = list[i];
       const ImVec4 col = n.error ? Pal::Error() : Pal::Warn();
@@ -1423,7 +1421,8 @@ private:
                         ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY |
                             ImGuiChildFlags_AlwaysUseWindowPadding);
       const float w = ImGui::GetWindowWidth();
-      const float buttonsW = (n.channel.empty() ? 0.0f : 110.0f) + ImGui::GetFrameHeight() + 8;
+      const float buttonsW = (n.channel.empty() ? 0.0f : 110.0f) +
+                             (n.error ? 90.0f : 0.0f) + ImGui::GetFrameHeight() + 8;
       // Text on the left ...
       ImGui::BeginGroup();
       ImGui::TextColored(col, "%s", n.error ? HICON_ERROR : HICON_WARN);
@@ -1444,6 +1443,12 @@ private:
         show = SmallButton(HICON_TERMINAL "  Show log");
         ImGui::SameLine(0, 6);
       }
+      if (n.error) {
+        if (SmallButton(LC_BUG "  Report"))
+          report = n;
+        ImGui::SetItemTooltip("Opens a prefilled GitHub issue; you submit it there");
+        ImGui::SameLine(0, 6);
+      }
       close = IconButton(HICON_CLOSE, "close", "Dismiss");
       ImGui::EndChild();
       ImGui::PopStyleVar(2);
@@ -1460,6 +1465,8 @@ private:
         break; // indices changed
       }
     }
+    if (!report.title.empty())
+      OpenBugIssue(report.title, report.title + "\n\n" + report.detail);
     if (!list.empty())
       ImGui::Spacing();
   }
@@ -2993,12 +3000,133 @@ private:
 };
 
 // ---------------------------------------------------------------------------
+// Crash report window (`IlmeeeHub --crash-report <file>`), started by the crash
+// handler of the editor or of the Hub itself.
+// ---------------------------------------------------------------------------
+
+class CrashReportView {
+public:
+  explicit CrashReportView(const std::string &path) : path(path) {
+    // Resolving symbols of a debug build takes seconds: not on the UI thread.
+    loader = std::thread([this] {
+      ok = ilmeee::crash::Load(this->path, report);
+      ready = true;
+    });
+  }
+  ~CrashReportView() {
+    if (loader.joinable())
+      loader.join();
+  }
+
+  // False once the user closed the window.
+  bool Render() {
+    using H = IlmeeeHub;
+    bool open = true;
+    const ImGuiViewport *vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->WorkPos);
+    ImGui::SetNextWindowSize(vp->WorkSize);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(24, 20));
+    ImGui::Begin("##CrashReport", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                     ImGuiWindowFlags_NoSavedSettings);
+    ImGui::PopStyleVar();
+
+    const bool loaded = ready;
+    const std::string app = loaded && ok ? report.app : std::string("Ilmeee Engine");
+    ImGui::PushStyleColor(ImGuiCol_Text, H::Pal::Error());
+    ImGui::SetWindowFontScale(1.35f);
+    ImGui::TextUnformatted((std::string(LC_TRIANGLE_ALERT "  ") + app +
+                            " stopped because of an error").c_str());
+    ImGui::SetWindowFontScale(1.0f);
+    ImGui::PopStyleColor();
+
+    const float footer = ImGui::GetFrameHeightWithSpacing() * 2 + 4;
+    if (!loaded) {
+      ImGui::TextDisabled(LC_HISTORY "  Reading the crash report...");
+      ImGui::Dummy(ImVec2(0, ImGui::GetContentRegionAvail().y - footer));
+    } else if (!ok) {
+      H::StatusText(HICON_WARN, H::Pal::Warn(), "The report could not be read: " + path);
+      ImGui::Dummy(ImVec2(0, ImGui::GetContentRegionAvail().y - footer));
+    } else {
+      ImGui::PushTextWrapPos(0.0f);
+      ImGui::TextUnformatted(report.reason.c_str());
+      ImGui::PopTextWrapPos();
+      ImGui::TextDisabled("%s (%s)  -  %s", report.version.c_str(), report.commit.c_str(),
+                          report.system.c_str());
+      H::Heading(LC_PENCIL, "What were you doing? (optional)");
+      ImGui::InputTextMultiline("##notes", notes, sizeof notes,
+                                ImVec2(-1, ImGui::GetTextLineHeight() * 3.5f));
+      H::Heading(LC_BUG, "Stack trace");
+      ImGui::PushStyleColor(ImGuiCol_ChildBg, H::Pal::Card());
+      ImGui::BeginChild("##stack", ImVec2(0, ImGui::GetContentRegionAvail().y - footer),
+                        ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar);
+      if (report.stack.empty())
+        ImGui::TextDisabled("(none)");
+      for (size_t i = 0; i < report.stack.size(); ++i) {
+        ImGui::TextDisabled("%2zu", i);
+        ImGui::SameLine();
+        ImGui::TextUnformatted(report.stack[i].c_str());
+      }
+      ImGui::EndChild();
+      ImGui::PopStyleColor();
+    }
+
+    if (message.empty())
+      ImGui::TextDisabled(LC_INFO "  Nothing is sent automatically: you review and submit the "
+                                  "issue on GitHub. The log stays in the report file.");
+    else
+      H::StatusText(failed ? HICON_ERROR : HICON_CHECK,
+                    failed ? H::Pal::Error() : H::Pal::Success(), message);
+
+    ImGui::BeginDisabled(!loaded || !ok);
+    if (H::Button(LC_EXTERNAL_LINK "  Report on GitHub", H::Btn::Primary)) {
+      std::string error;
+      failed = !ilmeee::crash::OpenInBrowser(ilmeee::crash::CrashIssueUrl(report, notes), error);
+      message = failed ? error : "Opened in your browser. Press Submit there to send it.";
+    }
+    ImGui::SameLine();
+    if (H::Button(LC_COPY "  Copy")) {
+      ImGui::SetClipboardText((ilmeee::crash::IssueTitle(report) + "\n\n" +
+                               ilmeee::crash::IssueBody(report, notes)).c_str());
+      failed = false;
+      message = "Copied to the clipboard.";
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (H::Button(LC_FOLDER_OPEN "  Open report folder")) {
+      const std::string url = "file://" + std::string(ilmeee::crash::ReportsDir()[0] == '/' ? "" : "/") +
+                              fs::path(ilmeee::crash::ReportsDir()).generic_string();
+      failed = !SDL_OpenURL(url.c_str());
+      message = failed ? SDL_GetError() : "Report file: " + fs::path(path).filename().string();
+    }
+    ImGui::SameLine();
+    if (H::Button(LC_X "  Close", H::Btn::Ghost) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+      open = false;
+    ImGui::End();
+    return open;
+  }
+
+private:
+  std::string path;
+  ilmeee::crash::Report report; // written by the loader until `ready`
+  std::atomic<bool> ready{false};
+  bool ok = false;
+  std::thread loader;
+  char notes[1024] = {};
+  std::string message;
+  bool failed = false;
+};
+
+// ---------------------------------------------------------------------------
 // SDL bootstrap
 // ---------------------------------------------------------------------------
 
 class HubApplication {
 public:
-  bool Initialize() {
+  // `crashReport`: only show that report instead of the Hub.
+  bool Initialize(const std::string &crashReport = "") {
+    if (crashReport.empty())
+      hub = std::make_unique<IlmeeeHub>();
     if (!SDL_Init(SDL_INIT_VIDEO)) {
       std::cerr << "SDL_Init failed: " << SDL_GetError() << "\n";
       return false;
@@ -3018,7 +3146,11 @@ public:
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
 
-    window = SDL_CreateWindow("Ilmeee Hub", std::getenv("ILMEEE_HUB_SCREENSHOT") ? 1360 : 1100,
+    if (!crashReport.empty())
+      window = SDL_CreateWindow("Ilmeee crash report", 820, 600,
+                                SDL_WINDOW_RESIZABLE | SDL_WINDOW_OPENGL);
+    else
+      window = SDL_CreateWindow("Ilmeee Hub", std::getenv("ILMEEE_HUB_SCREENSHOT") ? 1360 : 1100,
                               std::getenv("ILMEEE_HUB_SCREENSHOT")
                                   ? std::max(600, std::atoi(std::getenv("ILMEEE_HUB_SHOT_H")
                                                                 ? std::getenv("ILMEEE_HUB_SHOT_H")
@@ -3075,8 +3207,10 @@ public:
     ImGui_ImplSDL3_InitForOpenGL(window, glContext);
     ImGui_ImplOpenGL3_Init("#version 330");
 
-    hub.SetupTheme();
+    IlmeeeHub::SetupTheme();
     SetWindowIcon();
+    if (!crashReport.empty())
+      crash = std::make_unique<CrashReportView>(crashReport);
     return true;
   }
 
@@ -3085,9 +3219,9 @@ public:
     // framebuffer and quit (UI review without driving the desktop; pair with
     // SDL_VIDEO_DRIVER=offscreen).
     const char *shot = std::getenv("ILMEEE_HUB_SCREENSHOT");
-    if (shot && *shot) {
+    if (shot && *shot && hub) {
       const char *page = std::getenv("ILMEEE_HUB_PAGE");
-      hub.ShowPageForScreenshot(page ? page : "");
+      hub->ShowPageForScreenshot(page ? page : "");
     }
     const Uint64 start = SDL_GetTicks();
     while (running) {
@@ -3117,9 +3251,11 @@ public:
   }
 
   ~HubApplication() {
-    ImGui_ImplOpenGL3_Shutdown();
-    ImGui_ImplSDL3_Shutdown();
-    ImGui::DestroyContext();
+    if (ImGui::GetCurrentContext()) { // false when Initialize() failed early
+      ImGui_ImplOpenGL3_Shutdown();
+      ImGui_ImplSDL3_Shutdown();
+      ImGui::DestroyContext();
+    }
     if (glContext)
       SDL_GL_DestroyContext(glContext);
     if (window)
@@ -3130,7 +3266,8 @@ public:
 private:
   SDL_Window *window = nullptr;
   SDL_GLContext glContext = nullptr;
-  IlmeeeHub hub;
+  std::unique_ptr<IlmeeeHub> hub;         // one of the two
+  std::unique_ptr<CrashReportView> crash;
   bool running = true;
 
   void SetWindowIcon() {
@@ -3155,7 +3292,10 @@ private:
     ImGui_ImplSDL3_NewFrame();
     ImGui::NewFrame();
 
-    hub.Render();
+    if (crash)
+      running = crash->Render() && running;
+    else
+      hub->Render();
 
     ImGui::Render();
     int w, h;
@@ -3176,9 +3316,24 @@ int main(int argc, char *argv[]) {
       g_DebugMode = true;
     }
   }
+  // Started by a crash handler (ours or the editor's): only show the report.
+  // No handler is installed here, so a crash cannot loop.
+  if (argc == 3 && std::strcmp(argv[1], ilmeee::crash::kReportFlag) == 0) {
+    {
+      HubApplication reporter;
+      if (reporter.Initialize(argv[2])) {
+        reporter.Run();
+        return 0;
+      }
+    }
+    return ilmeee::crash::ShowMessageBox(argv[2]); // no OpenGL
+  }
+  ilmeee::crash::Install("IlmeeeHub");
+
   HubApplication app;
   if (!app.Initialize()) {
     std::cerr << "IlmeeeHub failed to initialize.\n";
+    ilmeee::crash::ReportFatal("Startup failed: the Hub window could not be created");
     return 1;
   }
   app.Run();

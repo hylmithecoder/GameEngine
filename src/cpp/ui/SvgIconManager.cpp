@@ -1,5 +1,6 @@
 #include "../../include/ui/SvgIconManager.hpp"
 #include "../../include/core_engine/Debugger.hpp"
+#include "../../include/ui/LucideIcons.hpp"
 
 #define NANOSVG_IMPLEMENTATION
 #include <nanosvg.h>
@@ -279,10 +280,10 @@ void SvgIconManager::BakeFontIcons(ImFontAtlas *atlas, ImFont *font,
 
   struct GlyphSpec {
     ImWchar codepoint;
-    const char *svgPath;
+    std::string svgPath;
   };
 
-  static const GlyphSpec kGlyphs[] = {
+  std::vector<GlyphSpec> glyphs = {
       {0xE100, "assets/icons/svg/ui_hierarchy.svg"},
       {0xE101, "assets/icons/svg/ui_scene.svg"},
       {0xE102, "assets/icons/svg/ui_game.svg"},
@@ -316,13 +317,15 @@ void SvgIconManager::BakeFontIcons(ImFontAtlas *atlas, ImFont *font,
       {0xE11E, "assets/icons/svg/box.svg"},
       {0xE11F, "assets/icons/svg/camera.svg"},
   };
+  for (const auto &g : ilmeee::kLucideGlyphs)
+    glyphs.push_back({g.codepoint, std::string("assets/icons/lucide/") + g.name + ".svg"});
 
   const int iconPx = std::max(12, (int)std::round(fontSizePx - 1.0f));
   const float offsetY = std::max(0.0f, (fontSizePx - (float)iconPx) * 0.5f + 0.5f);
 
   std::vector<int> rectIds;
-  rectIds.reserve(sizeof(kGlyphs) / sizeof(kGlyphs[0]));
-  for (const auto &g : kGlyphs) {
+  rectIds.reserve(glyphs.size());
+  for (const auto &g : glyphs) {
     int id = atlas->AddCustomRectFontGlyph(
         font, g.codepoint, iconPx, iconPx, (float)iconPx + 2.0f,
         ImVec2(0.0f, offsetY));
@@ -342,7 +345,7 @@ void SvgIconManager::BakeFontIcons(ImFontAtlas *atlas, ImFont *font,
     if (!rect || !rect->IsPacked())
       continue;
 
-    unsigned char *rgba = RasterizeSvg(kGlyphs[i].svgPath, iconPx);
+    unsigned char *rgba = RasterizeSvg(glyphs[i].svgPath, iconPx);
     if (!rgba)
       continue;
 

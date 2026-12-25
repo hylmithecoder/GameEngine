@@ -66,6 +66,16 @@ set(ILMEEE_ASSET_DIR  assets)
 set(ILMEEE_SHARE_DIR  share/ilmeeeengine)
 # Set output directories specifically for library targets
 
+# Crash reports name the exact build (all platforms; commit of the last configure).
+execute_process(COMMAND git rev-parse --short HEAD
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    OUTPUT_VARIABLE ILMEEE_GIT_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+if(NOT ILMEEE_GIT_COMMIT)
+    set(ILMEEE_GIT_COMMIT unknown)
+endif()
+set_source_files_properties(src/cpp/core_engine/CrashReporter.cpp PROPERTIES COMPILE_DEFINITIONS
+    "ILMEEE_VERSION=\"${PROJECT_VERSION}\";ILMEEE_GIT_COMMIT=\"${ILMEEE_GIT_COMMIT}\"")
+
 # Windows (MSYS2/MinGW) has its own, staged target graph: everything below
 # hard-requires GTK, libnotify, X11 and POSIX process APIs. See
 # cmake/Windows.cmake and .roadmap/claude/18-Roadmap_Port_Windows-23112026.md.
@@ -261,6 +271,7 @@ add_library(ilmeee_net STATIC
     src/cpp/core_engine/net/CollabFileSync.cpp
     src/cpp/core_engine/net/LanDiscovery.cpp
     src/cpp/core_engine/Process.cpp
+    src/cpp/core_engine/CrashReporter.cpp
 )
 target_include_directories(ilmeee_net PUBLIC ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(ilmeee_net PRIVATE ixwebsocket acp::acp)
@@ -304,6 +315,9 @@ target_link_libraries(TestLanDiscovery PRIVATE ilmeee_net)
 # Portable child process (Hub -> editor launch); spawns itself as the child.
 add_executable(TestProcess test/TestProcess.cpp)
 target_link_libraries(TestProcess PRIVATE ilmeee_net)
+# Crashes a child on purpose and checks the report and the issue URL.
+add_executable(TestCrashReporter test/TestCrashReporter.cpp)
+target_link_libraries(TestCrashReporter PRIVATE ilmeee_net)
 
 add_executable(TestMcpServer test/net/TestMcpServer.cpp)
 target_link_libraries(TestMcpServer PRIVATE ilmeee_net ixwebsocket)

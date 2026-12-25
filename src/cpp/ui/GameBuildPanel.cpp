@@ -1,10 +1,13 @@
 // Build menu and the Console's Build tab: turn the open project into a
 // runnable game (ilmeee::BuildGame) and start it.
 
+#include "../../../include/core_engine/AnsiText.hpp"
 #include "../../../include/core_engine/UserDataDir.hpp"
+#include "../../../include/ui/FlowLayout.hpp"
 #include "../../../include/ui/MainWindow.hpp"
 #include "../../../include/ui/SvgIconManager.hpp"
 #include "../../../include/core_engine/Process.hpp"
+#include <algorithm>
 #include <cstring>
 #include <cerrno>
 
@@ -143,7 +146,8 @@ std::string FileUrl(const fs::path &dir) {
 
 } // namespace
 
-void MainWindow::PushBuildLog(const std::string &line) {
+void MainWindow::PushBuildLog(const std::string &rawLine) {
+  const std::string line = ilmeee::StripAnsi(rawLine);
   {
     std::lock_guard<std::mutex> lock(gameBuildLogMutex);
     gameBuildLog.push_back(line);
@@ -154,7 +158,8 @@ void MainWindow::PushBuildLog(const std::string &line) {
   ::Log("[Build] " + line);
 }
 
-void MainWindow::HandleGameOutput(const std::string &line) {
+void MainWindow::HandleGameOutput(const std::string &rawLine) {
+  const std::string line = ilmeee::StripAnsi(rawLine);
   if (deviceMonitor.Feed(line, GetTime()))
     return;
   PushBuildLog("[GAME] " + line);
@@ -370,20 +375,20 @@ void MainWindow::RenderBuildMenu() {
                         : fs::path());
   const bool hasBuild = !launcher.empty() && fs::exists(launcher, ec);
 
-  if (MenuItem("Build Game", "Ctrl+B", false, !busy && hasProject))
+  if (MenuItem(LC_HAMMER " Build Game", "Ctrl+B", false, !busy && hasProject))
     StartGameBuild(false);
-  if (MenuItem("Build and Run", "Ctrl+Shift+B", false, !busy && hasProject))
+  if (MenuItem(LC_ROCKET " Build and Run", "Ctrl+Shift+B", false, !busy && hasProject))
     StartGameBuild(true);
-  if (MenuItem("Run Last Build", nullptr, false,
+  if (MenuItem(LC_PLAY " Run Last Build", nullptr, false,
                !busy && hasBuild && !GameRunning()))
     LaunchBuiltGame();
   Separator();
   const std::string desktopItem =
-      std::string("Target: ") + ilmeee::BuildTargetName(ilmeee::kDesktopTarget);
+      std::string(LC_MONITOR " Target: ") + ilmeee::BuildTargetName(ilmeee::kDesktopTarget);
   if (MenuItem(desktopItem.c_str(), nullptr,
                gameBuildTarget == ilmeee::kDesktopTarget, !busy))
     gameBuildTarget = ilmeee::kDesktopTarget;
-  if (MenuItem("Target: Android (APK)", nullptr,
+  if (MenuItem(LC_SMARTPHONE " Target: Android (APK)", nullptr,
                gameBuildTarget == ilmeee::BuildTarget::Android, !busy))
     gameBuildTarget = ilmeee::BuildTarget::Android;
   if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
@@ -392,20 +397,20 @@ void MainWindow::RenderBuildMenu() {
   Separator();
   const bool canBundle = !FindBundleScript().empty() &&
                          gameBuildTarget == ilmeee::BuildTarget::Linux;
-  MenuItem("Portable (bundle libraries)", nullptr, &gameBuildPortable,
+  MenuItem(LC_PACKAGE " Portable (bundle libraries)", nullptr, &gameBuildPortable,
            canBundle && !busy);
   if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
     SetTooltip(canBundle ? "Copy the libraries the game needs into it, so the "
                            "folder runs on other Linux machines too."
                          : "scripts/bundle-deps.sh was not found.");
-  MenuItem("Include unused assets", nullptr, &gameBuildIncludeUnused, !busy);
+  MenuItem(LC_PACKAGE_PLUS " Include unused assets", nullptr, &gameBuildIncludeUnused, !busy);
   if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
     SetTooltip("Off: the game gets only the files its scenes use (models with "
                "their textures, images, audio, video).\nOn: the whole "
                "assets/ folder, e.g. for files a script loads by name.");
   const fs::path folder =
       hasProject ? DefaultBuildDir(project, gameBuildTarget) : fs::path();
-  if (MenuItem("Open Build Folder", nullptr, false,
+  if (MenuItem(LC_FOLDER_OPEN " Open Build Folder", nullptr, false,
                hasProject && fs::exists(folder, ec))) {
     if (!SDL_OpenURL(FileUrl(folder).c_str()))
       PushBuildLog("Could not open " + folder.string() + ": " + SDL_GetError());
@@ -416,27 +421,28 @@ void MainWindow::RenderBuildMenu() {
 }
 
 void MainWindow::RenderBuildTab() {
+  using namespace ilmeee::ui;
   const bool busy = gameBuildRunning;
   const bool hasProject = !projectHandler.projectPath.empty();
 
   BeginDisabled(busy || !hasProject);
-  if (Button("Build"))
+  if (Button(LC_HAMMER " Build"))
     StartGameBuild(false);
-  SameLine();
-  if (Button("Build and Run"))
+  FlowNext(ButtonWidth(LC_ROCKET " Build and Run"));
+  if (Button(LC_ROCKET " Build and Run"))
     StartGameBuild(true);
   EndDisabled();
-  SameLine();
+  FlowNext(ButtonWidth(LC_PLAY " Run"));
   BeginDisabled(busy || GameRunning());
-  if (Button("Run"))
+  if (Button(LC_PLAY " Run"))
     LaunchBuiltGame();
   EndDisabled();
   if (GameRunning() && lastGameTarget == ilmeee::BuildTarget::Android) {
-    SameLine();
-    if (Button("Stop Log"))
+    FlowNext(ButtonWidth(LC_SQUARE " Stop Log"));
+    if (Button(LC_SQUARE " Stop Log"))
       gameProc->Terminate(); // the app keeps running on the phone
   }
-  SameLine();
+  FlowNext(110);
   BeginDisabled(busy);
   // 0 = this OS (desktop), 1 = Android.
   int target = gameBuildTarget == ilmeee::BuildTarget::Android ? 1 : 0;
@@ -451,10 +457,10 @@ void MainWindow::RenderBuildTab() {
       gameBuildTarget == ilmeee::BuildTarget::MacOS) {
     // Always self-contained (DLLs next to the exe / dylibs in the .app).
   } else if (gameBuildTarget == ilmeee::BuildTarget::Linux) {
-    SameLine();
+    FlowNext(CheckboxWidth("Portable"));
     Checkbox("Portable", &gameBuildPortable);
   } else {
-    SameLine();
+    FlowNext(130);
     static const int kHeights[] = {720, 1080, 0};
     static const char *kLabels[] = {"Video 720p", "Video 1080p",
                                     "Video original"};
@@ -469,18 +475,24 @@ void MainWindow::RenderBuildTab() {
                  "H.264 for the APK\n(cached, so only the first build is "
                  "slow). Your project files are not changed.");
   }
-  SameLine();
+  FlowNext(CheckboxWidth("Include unused assets"));
   Checkbox("Include unused assets", &gameBuildIncludeUnused);
   if (IsItemHovered())
     SetTooltip("Off: only the files the scenes use. On: all of assets/.");
-  SameLine();
-  if (busy)
-    TextColored(ImVec4(0.9f, 0.8f, 0.3f, 1.0f), "Building...");
-  else if (GameRunning())
-    TextColored(ImVec4(0.4f, 0.9f, 0.4f, 1.0f), "Game running");
+  if (busy || GameRunning()) {
+    const char *status = busy ? "Building..." : "Game running";
+    FlowNext(CalcTextSize(status).x);
+    AlignTextToFramePadding();
+    TextColored(busy ? ImVec4(0.9f, 0.8f, 0.3f, 1.0f)
+                     : ImVec4(0.4f, 0.9f, 0.4f, 1.0f),
+                "%s", status);
+  }
 
-  BeginChild("BuildLog", ImVec2(0, 0), true,
-             ImGuiWindowFlags_HorizontalScrollbar);
+  // In a very short panel keep a few lines visible; the panel scrolls instead.
+  const float logHeight =
+      std::max(GetContentRegionAvail().y, GetTextLineHeightWithSpacing() * 4);
+  BeginChild("BuildLog", ImVec2(0, logHeight), true);
+  PushTextWrapPos(0.0f);
   {
     std::lock_guard<std::mutex> lock(gameBuildLogMutex);
     if (gameBuildLog.empty())
@@ -494,6 +506,12 @@ void MainWindow::RenderBuildTab() {
                  line.find("  ! ") == 0 || line.rfind("Warning:", 0) == 0;
       if (bad)
         TextColored(ImVec4(1.0f, 0.6f, 0.3f, 1.0f), "%s", line.c_str());
+      else if (line.find("[ERROR]") != std::string::npos)
+        TextColored(ImVec4(0.98f, 0.42f, 0.42f, 1.0f), "%s", line.c_str());
+      else if (line.find("[WARNING]") != std::string::npos)
+        TextColored(ImVec4(0.98f, 0.78f, 0.32f, 1.0f), "%s", line.c_str());
+      else if (line.find("[SUCCESS]") != std::string::npos)
+        TextColored(ImVec4(0.45f, 0.88f, 0.60f, 1.0f), "%s", line.c_str());
       else
         TextUnformatted(line.c_str());
     }
@@ -502,6 +520,7 @@ void MainWindow::RenderBuildTab() {
       gameBuildScrollToEnd = false;
     }
   }
+  PopTextWrapPos();
   EndChild();
 }
 
@@ -626,7 +645,7 @@ void MainWindow::RenderDeviceMonitorWindow() {
                   maxMs * 1.1f, ImVec2(-1, 60));
   }
 
-  if (CollapsingHeader("Game log")) {
+  if (CollapsingHeader(LC_SCROLL_TEXT " Game log")) {
     static char filter[128] = "";
     SetNextItemWidth(-1);
     InputTextWithHint("##devfilter", "Filter...", filter, sizeof filter);

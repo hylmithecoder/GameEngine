@@ -1,6 +1,7 @@
 #include "../../../../../include/core_engine/core_editor/panels/VideoPlayerPanel.hpp"
 #include "../../../../../include/vulkan/vulkanhandler.hpp"
 
+#include "../../../../../include/ui/LucideIcons.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -174,25 +175,27 @@ void VideoPlayerPanel::DrawTransportBar() {
 
   const bool hasMedia = handler->isPlaying || handler->duration > 0.0;
 
-  if (ImGui::Button(paused ? "Play" : "Pause", ImVec2(72, 0))) {
+  if (ImGui::Button(paused ? LC_PLAY " Play" : LC_PAUSE " Pause", ImVec2(80, 0))) {
     if (hasMedia)
       TogglePause();
   }
   ImGui::SameLine();
-  if (ImGui::Button("Stop", ImVec2(60, 0))) {
+  if (ImGui::Button(LC_SQUARE " Stop", ImVec2(72, 0))) {
     if (hasMedia)
       Stop();
   }
   ImGui::SameLine();
-  if (ImGui::Button("-10s", ImVec2(50, 0))) {
+  if (ImGui::Button(LC_REWIND "##back10")) {
     if (hasMedia)
       SeekTo(handler->currentTime - 10.0);
   }
+  ImGui::SetItemTooltip("Back 10 seconds");
   ImGui::SameLine();
-  if (ImGui::Button("+10s", ImVec2(50, 0))) {
+  if (ImGui::Button(LC_FAST_FORWARD "##forward10")) {
     if (hasMedia)
       SeekTo(handler->currentTime + 10.0);
   }
+  ImGui::SetItemTooltip("Forward 10 seconds");
 
   ImGui::SameLine();
   ImGui::Checkbox("Loop", &loop);
@@ -221,7 +224,7 @@ void VideoPlayerPanel::OnImGuiRender() {
   ImGui::SetNextItemWidth(-110.0f);
   ImGui::InputText("##path", filePathBuf, IM_ARRAYSIZE(filePathBuf));
   ImGui::SameLine();
-  if (ImGui::Button("Open", ImVec2(100, 0))) {
+  if (ImGui::Button(LC_FOLDER_OPEN " Open", ImVec2(100, 0))) {
     if (filePathBuf[0] != '\0')
       Open(filePathBuf);
   }

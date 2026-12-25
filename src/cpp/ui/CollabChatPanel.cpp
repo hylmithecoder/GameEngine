@@ -158,7 +158,7 @@ size_t MainWindow::CollabUnreadChat() const {
 // ---- window --------------------------------------------------------------------
 
 void MainWindow::RenderCollabVoiceSection() {
-  SeparatorText("Voice");
+  SeparatorText(LC_HEADPHONES " Voice");
   if (!collab->VoiceSupported()) {
     TextDisabled("This server has no voice chat yet (update ilmeee-realtime / ilmeee-cloud).");
     return;
@@ -170,7 +170,7 @@ void MainWindow::RenderCollabVoiceSection() {
   bool settingsChanged = false, devicesChanged = false;
 
   if (!active) {
-    if (Button("Join voice"))
+    if (Button(LC_PHONE " Join voice"))
       StartCollabVoice();
     SameLine();
     TextDisabled("%zu in voice (max %zu)", inVoice, collab->VoiceMax());
@@ -186,19 +186,19 @@ void MainWindow::RenderCollabVoiceSection() {
       }
   } else {
     auto &v = *collabVoice;
-    if (Button(v.Muted() ? "Unmute" : "Mute")) {
+    if (Button(v.Muted() ? LC_MIC " Unmute" : LC_MIC_OFF " Mute")) {
       collabVoiceMuted = !v.Muted();
       v.SetMuted(collabVoiceMuted);
       settingsChanged = true;
     }
     SameLine();
-    if (Button(v.Deafened() ? "Undeafen" : "Deafen")) {
+    if (Button(v.Deafened() ? LC_HEADPHONES " Undeafen" : LC_HEADPHONE_OFF " Deafen")) {
       collabVoiceDeafened = !v.Deafened();
       v.SetDeafened(collabVoiceDeafened);
     }
     SetItemTooltip("Hear nobody and send nothing");
     SameLine();
-    if (Button("Leave voice"))
+    if (Button(LC_PHONE_OFF " Leave voice"))
       StopCollabVoice();
 
     // Microphone level, with the voice-activity threshold as a tick.
@@ -232,7 +232,7 @@ void MainWindow::RenderCollabVoiceSection() {
       TextColored(kWarn, "%s", v.LastError().c_str());
 
     // People in voice, with a talking light and a local volume each.
-    TextColored(v.Transmitting() ? kGreen : kGrey, "%s", v.Transmitting() ? "(o)" : "( )");
+    TextColored(v.Transmitting() ? kGreen : kGrey, "%s", v.Transmitting() ? LC_AUDIO_LINES : LC_MIC);
     SameLine();
     Text("%s (you)", collabName);
     for (const auto &p : collab->Peers()) {
@@ -240,7 +240,7 @@ void MainWindow::RenderCollabVoiceSection() {
         continue;
       PushID((int)p.id);
       const bool talking = v.PeerSpeaking(p.id);
-      TextColored(talking ? kGreen : kGrey, "%s", talking ? "(o)" : "( )");
+      TextColored(talking ? kGreen : kGrey, "%s", talking ? LC_AUDIO_LINES : LC_MIC);
       SameLine();
       TextColored(ColorOf(p.color), "%s", p.name.c_str());
       const auto st = v.Stats(p.id);
@@ -264,7 +264,7 @@ void MainWindow::RenderCollabVoiceSection() {
     }
   }
 
-  if (TreeNode("Voice settings")) {
+  if (TreeNode(LC_SETTINGS_2 " Voice settings")) {
     auto &c = collabVoiceCfg;
     int mode = (int)c.mode;
     const char *modes[] = {"Voice activity", "Push to talk", "Always on"};
@@ -291,7 +291,7 @@ void MainWindow::RenderCollabVoiceSection() {
     SliderFloat("Volume", &c.outputVolume, 0.0f, 2.0f, "%.2fx");
     settingsChanged |= IsItemDeactivatedAfterEdit();
 
-    if (!collabDevicesListed || SmallButton("Refresh devices")) {
+    if (!collabDevicesListed || SmallButton(LC_REFRESH_CW " Refresh devices")) {
       collabInputDevices = ilmeee::VoiceChat::InputDevices();
       collabOutputDevices = ilmeee::VoiceChat::OutputDevices();
       collabDevicesListed = true;
@@ -334,8 +334,8 @@ void MainWindow::RenderCollabChatWindow() {
     LoadCollabSettings();
   SetNextWindowSize(ImVec2(380, 520), ImGuiCond_FirstUseEver);
   const size_t unread = CollabUnreadChat();
-  const std::string title = unread ? "Collab Chat (" + std::to_string(unread) + ")###CollabChat"
-                                   : std::string("Collab Chat###CollabChat");
+  const std::string title = unread ? LC_MESSAGES_SQUARE " Collab Chat (" + std::to_string(unread) + ")###CollabChat"
+                                   : std::string(LC_MESSAGES_SQUARE " Collab Chat###CollabChat");
   if (!Begin(title.c_str(), &showCollabChat)) {
     End();
     return;
@@ -343,7 +343,7 @@ void MainWindow::RenderCollabChatWindow() {
   if (!CollabJoined()) {
     TextWrapped("Join a room first (Windows > Realtime Collab). Chat and voice work on the "
                 "online server and on a LAN server.");
-    if (Button("Open Realtime Collab"))
+    if (Button(LC_USERS " Open Realtime Collab"))
       showCollab = true;
     End();
     return;
@@ -351,7 +351,7 @@ void MainWindow::RenderCollabChatWindow() {
 
   RenderCollabVoiceSection();
 
-  SeparatorText(("Chat - " + collab->Options().room).c_str());
+  SeparatorText((LC_MESSAGES_SQUARE " Chat - " + collab->Options().room).c_str());
   if (!collab->ChatSupported()) {
     TextDisabled("This server has no chat yet (update ilmeee-realtime / ilmeee-cloud).");
     End();
@@ -368,7 +368,7 @@ void MainWindow::RenderCollabChatWindow() {
     if (collab->ChatHasMore()) {
       if (collab->ChatLoadingOlder())
         TextDisabled("Loading...");
-      else if (SmallButton("Load older messages"))
+      else if (SmallButton(LC_HISTORY " Load older messages"))
         collab->LoadOlderChat();
     }
     if (chat.empty())
@@ -413,7 +413,7 @@ void MainWindow::RenderCollabChatWindow() {
     SetKeyboardFocusHere();
     collabChatFocusInput = false;
   }
-  const float sendWidth = 64.0f;
+  const float sendWidth = 76.0f;
   const bool enter = InputTextMultiline(
       "##msg", collabChatInput, sizeof collabChatInput,
       ImVec2(-sendWidth - GetStyle().ItemSpacing.x, GetTextLineHeight() * 2.6f),
@@ -421,7 +421,7 @@ void MainWindow::RenderCollabChatWindow() {
   if (IsItemEdited() && !Blank(collabChatInput))
     collab->NotifyTyping();
   SameLine();
-  const bool click = Button("Send", ImVec2(sendWidth, GetTextLineHeight() * 2.6f));
+  const bool click = Button(LC_SEND " Send", ImVec2(sendWidth, GetTextLineHeight() * 2.6f));
   if ((enter || click) && !Blank(collabChatInput)) {
     collabChatError.clear();
     collab->SendChat(collabChatInput, [this](bool ok, const std::string &error) {

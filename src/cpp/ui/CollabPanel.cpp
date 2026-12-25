@@ -787,7 +787,7 @@ void MainWindow::RenderCollabMergeDialog() {
                 "cannot tell which one is newer.",
                 collabRoom);
     Spacing();
-    if (Button("Use the workspace's scene")) {
+    if (Button(LC_USERS " Use the workspace's scene")) {
       // Same as before: the room replaces ours.
       const std::vector<CollabOp> state = std::move(collabMergeState);
       collabMergePending = false;
@@ -806,7 +806,7 @@ void MainWindow::RenderCollabMergeDialog() {
     }
     SetItemTooltip("Your unsaved changes here are dropped; the file on disk stays until you save.");
     SameLine();
-    if (Button("Keep mine (send it to the workspace)")) {
+    if (Button(LC_SEND " Keep mine (send it to the workspace)")) {
       CollabFinishJoin({});
       PushMessage("Realtime collab: sent your scene to the workspace");
       CloseCurrentPopup();
@@ -848,7 +848,7 @@ void MainWindow::RenderCollabMergeDialog() {
       for (auto &c : collabConflicts)
         c.useRoom = false;
     Spacing();
-    if (Button("Apply")) {
+    if (Button(LC_CHECK " Apply")) {
       std::vector<std::string> wins = collabMergeRoomWins;
       std::set<std::string> roomKeys;
       for (const auto &c : collabConflicts)
@@ -867,7 +867,7 @@ void MainWindow::RenderCollabMergeDialog() {
     }
   }
   SameLine();
-  if (Button("Leave workspace")) {
+  if (Button(LC_LOG_OUT " Leave workspace")) {
     StopCollab();
     CloseCurrentPopup();
   }
@@ -1315,7 +1315,7 @@ void MainWindow::CollabApply(const CollabOp &op) {
 void MainWindow::RenderCollabWindow() {
   if (!collabSettingsLoaded)
     LoadCollabSettings();
-  if (!Begin("Realtime Collab###RealtimeCollab", &showCollab)) {
+  if (!Begin(LC_USERS " Realtime Collab###RealtimeCollab", &showCollab)) {
     End();
     return;
   }
@@ -1336,7 +1336,7 @@ void MainWindow::RenderCollabWindow() {
   const bool locked = SceneStructureLocked();
   if (!active) {
     BeginDisabled(locked || !sceneRenderer || collabRoom[0] == '\0');
-    if (Button("Join room")) {
+    if (Button(LC_LOG_IN " Join room")) {
       const std::string room = SanitizeRoom(collabRoom);
       std::snprintf(collabRoom, sizeof collabRoom, "%s", room.c_str());
       StartCollab();
@@ -1347,7 +1347,7 @@ void MainWindow::RenderCollabWindow() {
     TextWrapped("An empty room takes your scene. Otherwise only what changed since you "
                 "last saved in this room is taken from it; if both sides changed the same "
                 "object you choose which to keep.");
-  } else if (Button("Leave room")) {
+  } else if (Button(LC_LOG_OUT " Leave room")) {
     StopCollab();
   }
 
@@ -1369,8 +1369,8 @@ void MainWindow::RenderCollabWindow() {
          collabOpsSent, collabOpsApplied);
     {
       const size_t unread = CollabUnreadChat();
-      const std::string label = unread ? "Chat & voice (" + std::to_string(unread) + " new)###chatbtn"
-                                       : std::string("Chat & voice###chatbtn");
+      const std::string label = unread ? LC_MESSAGES_SQUARE " Chat & voice (" + std::to_string(unread) + " new)###chatbtn"
+                                       : std::string(LC_MESSAGES_SQUARE " Chat & voice###chatbtn");
       if (Button(label.c_str()))
         showCollabChat = true;
       if (collabVoice && collabVoice->Active()) {
@@ -1382,7 +1382,7 @@ void MainWindow::RenderCollabWindow() {
     if (locked && !collabQueue.empty())
       TextDisabled("%zu remote change(s) wait for Stop", collabQueue.size());
 
-    SeparatorText("People");
+    SeparatorText(LC_USERS " People");
     ColorButton("##me", ImVec4(collabColor[0], collabColor[1], collabColor[2], 1.0f),
                 ImGuiColorEditFlags_NoTooltip, ImVec2(12, 12));
     SameLine();
@@ -1395,7 +1395,7 @@ void MainWindow::RenderCollabWindow() {
       if (peer.voice.inVoice) {
         const bool talking = collabVoice && collabVoice->PeerSpeaking(peer.id);
         TextColored(talking ? ImVec4(0.3f, 0.95f, 0.4f, 1.0f) : ImVec4(0.6f, 0.6f, 0.6f, 1.0f),
-                    "%s", peer.voice.muted ? "[mic off]" : talking ? "[talking]" : "[voice]");
+                    "%s", peer.voice.muted ? LC_MIC_OFF : talking ? LC_AUDIO_LINES : LC_MIC);
         SameLine();
       }
       std::string selected, panel;
@@ -1423,7 +1423,7 @@ void MainWindow::RenderCollabWindow() {
              selected.c_str());
       if (hasCam) {
         SameLine();
-        if (SmallButton("Go to view")) {
+        if (SmallButton(LC_LOCATE " Go to view")) {
           sceneRenderer->camera3d.Set3DPose(glm::vec3(cam[0], cam[1], cam[2]),
                                             cam[3], cam[4]);
         }
@@ -1434,7 +1434,7 @@ void MainWindow::RenderCollabWindow() {
       PopID();
     }
 
-    SeparatorText("Show in Scene view");
+    SeparatorText(LC_EYE " Show in Scene view");
     Checkbox("Cameras", &collabShowCameras);
     SameLine();
     Checkbox("Cursors", &collabShowCursors);
@@ -1444,7 +1444,7 @@ void MainWindow::RenderCollabWindow() {
                  "read-only until you select something else (or after %d s idle\n"
                  "while someone waits).", (int)kLockIdleYield);
 
-    SeparatorText("Project files");
+    SeparatorText(LC_FOLDER_SYNC " Project files");
     if (Checkbox("Sync saves and imports", &collabFilesEnabled)) {
       if (collabFilesEnabled)
         StartCollabFiles();
@@ -1644,7 +1644,7 @@ bool MainWindow::RenderCollabInspectorBanner(int meshIndex) {
     TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "%zu waiting: %s", lock.queue.size(),
                 waiting.c_str());
     SameLine();
-    if (SmallButton("Hand over"))
+    if (SmallButton(LC_HAND " Hand over"))
       CollabYieldLock();
     SetItemTooltip("Let the next person edit this object; you queue behind them.\n"
                    "Happens on its own after %d s without changes.",

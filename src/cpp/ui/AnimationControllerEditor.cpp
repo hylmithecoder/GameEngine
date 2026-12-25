@@ -45,10 +45,10 @@ void AnimationEditor::OpenController(MainWindow &app, const std::string &path) {
 void MainWindow::RenderAnimationInspector(size_t index) {
   auto &mesh = sceneRenderer->meshes3d[index];
   auto &animation = mesh.animation;
-  if (Button("Edit Clip")) OpenAnimationEditor(index);
-  if (Button("Locomotion Controller")) OpenAnimationController(index);
+  if (Button(LC_PENCIL " Edit Clip")) OpenAnimationEditor(index);
+  if (Button(LC_FOOTPRINTS " Locomotion Controller")) OpenAnimationController(index);
   BeginDisabled(SceneStructureLocked());
-  if (Button("Choose Controller...")) {
+  if (Button(LC_FOLDER_OPEN " Choose Controller...")) {
     const auto path = Browse("Animation Controller", "ilmeeecontroller");
     if (!path.empty()) {
       std::error_code ec;
@@ -60,7 +60,7 @@ void MainWindow::RenderAnimationInspector(size_t index) {
   }
   if (!animation.controller.empty()) {
     TextWrapped("Controller: %s", animation.controller.c_str());
-    if (Button("Use Single Clip")) { animation.controller.clear(); mesh.locomotion = {}; RecordEditorHistory(); }
+    if (Button(LC_X " Use Single Clip")) { animation.controller.clear(); mesh.locomotion = {}; RecordEditorHistory(); }
   } else if (!animation.clip.empty()) TextWrapped("Clip: %s", animation.clip.c_str());
   if (!animation.clip.empty() || !animation.controller.empty()) {
     if (Checkbox("Animation Enabled", &animation.enabled)) RecordEditorHistory();
@@ -197,12 +197,12 @@ void AnimationEditor::ControllerPanel(MainWindow &app, int targetIndex) {
       if (controllerNew_) StarterController(app); else LoadControllerDraft(queuedController_);
       queuedController_.clear(); controllerNew_ = false; CloseCurrentPopup();
     };
-    if (Button("Save and continue") && SaveController(app, targetIndex, false)) proceed();
-    SameLine(); if (Button("Discard edits")) { controllerDirty_ = false; proceed(); }
+    if (Button(LC_SAVE " Save and continue") && SaveController(app, targetIndex, false)) proceed();
+    SameLine(); if (Button(LC_TRASH_2 " Discard edits")) { controllerDirty_ = false; proceed(); }
     SameLine(); if (Button("Cancel")) { queuedController_.clear(); controllerNew_ = false; CloseCurrentPopup(); }
     EndPopup();
   }
-  SetNextItemWidth(-160);
+  SetNextItemWidth(-200);
   InputText("##controllerPath", controllerPath_, sizeof(controllerPath_));
   if (BeginDragDropTarget()) {
     if (const auto *payload = AcceptDragDropPayload("ASSET_PATH")) {
@@ -211,14 +211,14 @@ void AnimationEditor::ControllerPanel(MainWindow &app, int targetIndex) {
     }
     EndDragDropTarget();
   }
-  SameLine(); if (Button("Open")) queuedController_ = controllerPath_;
-  SameLine(); if (Button("Browse...")) {
+  SameLine(); if (Button(LC_FOLDER_INPUT " Open")) queuedController_ = controllerPath_;
+  SameLine(); if (Button(LC_FOLDER_OPEN " Browse...")) {
     const auto path = Browse("Animation Controller", "ilmeeecontroller"); if (!path.empty()) queuedController_ = path;
   }
   if (!controllerMessage_.empty()) TextWrapped("%s", controllerMessage_.c_str());
   BeginChild("ControllerSettings", {300, 0}, ImGuiChildFlags_Borders);
   BeginDisabled(project_.empty());
-  if (Button("Use Starter Motions")) controllerNew_ = true;
+  if (Button(LC_SPARKLES " Use Starter Motions")) controllerNew_ = true;
   EndDisabled();
   TextWrapped("Assign Idle, Walk and Run. Clip paths are relative to the controller folder.");
   bool reload = false;
@@ -234,7 +234,7 @@ void AnimationEditor::ControllerPanel(MainWindow &app, int targetIndex) {
       }
       EndDragDropTarget();
     }
-    if (SmallButton("Choose Clip...")) {
+    if (SmallButton(LC_FOLDER_OPEN " Choose Clip...")) {
       const auto path = Browse("Motion clip", "vmd,ilmeeeanim");
       if (!path.empty()) { *slots[i] = path; controllerDirty_ = reload = true; }
     }
@@ -251,11 +251,11 @@ void AnimationEditor::ControllerPanel(MainWindow &app, int targetIndex) {
     TextWrapped("Keeps vertical bounce. Removes horizontal motion on Center, Groove, All Parent and this bone.");
   }
   if (reload) { if (controllerBase_.empty()) { controllerBase_ = Resolve(project_, controllerPath_).parent_path().string(); controllerProject_ = project_; } ReloadController(); }
-  if (Button("Reload Preview")) ReloadController();
+  if (Button(LC_REFRESH_CW " Reload Preview")) ReloadController();
   BeginDisabled(app.SceneStructureLocked() || project_.empty());
-  if (Button(controllerDirty_ ? "Save Controller *" : "Save Controller")) SaveController(app, targetIndex, false);
+  if (Button(controllerDirty_ ? LC_SAVE " Save Controller *" : LC_SAVE " Save Controller")) SaveController(app, targetIndex, false);
   BeginDisabled(targetIndex < 0 || !preview_);
-  if (Button("Save + Assign to Character")) SaveController(app, targetIndex, true);
+  if (Button(LC_USER_CHECK " Save + Assign to Character")) SaveController(app, targetIndex, true);
   EndDisabled(); EndDisabled();
   EndChild(); SameLine();
   BeginChild("ControllerPreview", {0, 0});
@@ -263,11 +263,11 @@ void AnimationEditor::ControllerPanel(MainWindow &app, int targetIndex) {
   SetNextItemWidth(-1);
   SliderFloat("##previewSpeed", &previewSpeed_, 0, std::max(1.0f, controller_.runSpeed * 1.5f), "Speed %.2f units/s");
   Checkbox("Play Preview", &controllerPlaying_); SameLine();
-  if (Button("Reset Preview")) { controllerPlayer_.Reset(); previewSpeed_ = 0; }
+  if (Button(LC_ROTATE_CCW " Reset Preview")) { controllerPlayer_.Reset(); previewSpeed_ = 0; }
   if (preview_ && controllerReady_) {
     std::string invalid;
     if (ValidateController(controller_, invalid)) {
-      if (CollapsingHeader("Rig Compatibility")) {
+      if (CollapsingHeader(LC_PERSON_STANDING " Rig Compatibility")) {
         for (int i = 0; i < 3; ++i) {
           size_t matches = 0;
           for (const auto &track : controllerClips_[i].tracks)

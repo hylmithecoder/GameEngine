@@ -42,7 +42,7 @@ void RenderScriptStatusText(ilmeee::NativeScripts &nativeScripts,
   }
   if (tc.state == ilmeee::ScriptToolchainState::Unavailable) {
     ImGui::TextWrapped("Compiler unavailable: %s", tc.error.c_str());
-    if (ImGui::SmallButton("Setup Zig / Re-check Compiler"))
+    if (ImGui::SmallButton(LC_REFRESH_CW " Setup Zig / Re-check Compiler"))
       nativeScripts.EnsureToolchainAsync(true, true);
     return;
   }
@@ -94,19 +94,19 @@ void MainWindow::RenderNativeScriptBindings(std::vector<ilmeee::NativeScriptBind
     auto &binding = bindings[index];
     PushID(static_cast<int>(index));
     bool keep = true;
-    if (CollapsingHeader((binding.className + " (Script)").c_str(), &keep,
+    if (CollapsingHeader((LC_FILE_CODE " " + binding.className + " (Script)").c_str(), &keep,
                          ImGuiTreeNodeFlags_DefaultOpen) &&
         keep) {
       if (Checkbox("Enabled", &binding.enabled))
         RecordEditorHistory();
       TextWrapped("%s", binding.source.c_str());
-      if (SmallButton("Open Script"))
+      if (SmallButton(LC_FILE_CODE " Open Script"))
         projectHandler.OpenFile(
             (std::filesystem::path(projectHandler.projectPath) / binding.source)
                 .string());
       SameLine();
       BeginDisabled(SceneStructureLocked() || nativeScripts.IsCompiling());
-      if (SmallButton("Recompile"))
+      if (SmallButton(LC_HAMMER " Recompile"))
         nativeScripts.CompileAll();
       EndDisabled();
       RenderScriptStatusText(
@@ -173,7 +173,7 @@ bool MainWindow::RenderScriptValueField(ilmeee::ScriptValue &value,
     size_t remove = value.items.size();
     for (size_t i = 0; i < value.items.size(); ++i) {
       PushID(static_cast<int>(i));
-      if (SmallButton("X"))
+      if (SmallButton(LC_X "##RemoveItem"))
         remove = i;
       SameLine();
       const auto itemLabel = "[" + std::to_string(i) + "]";
@@ -187,7 +187,7 @@ bool MainWindow::RenderScriptValueField(ilmeee::ScriptValue &value,
       changed = finished = true;
     }
     BeginDisabled(value.items.size() >= ilmeee::kMaxScriptListItems);
-    if (SmallButton("+ Add")) {
+    if (SmallButton(LC_PLUS " Add")) {
       ilmeee::ScriptValue item;
       item.type = value.elementType;
       // New items copy the last one, like Unity's list "+".
@@ -199,7 +199,7 @@ bool MainWindow::RenderScriptValueField(ilmeee::ScriptValue &value,
     EndDisabled();
     if (!value.items.empty()) {
       SameLine();
-      if (SmallButton("Clear")) {
+      if (SmallButton(LC_ERASER " Clear")) {
         value.items.clear();
         changed = finished = true;
       }
@@ -478,12 +478,12 @@ void MainWindow::RenderDataAssetInspector() {
   auto &data = cache.data;
   Text("Class: %s", data.className.c_str());
   TextDisabled("%s", data.source.c_str());
-  if (SmallButton("Open Script"))
+  if (SmallButton(LC_FILE_CODE " Open Script"))
     projectHandler.OpenFile(
         (fs::path(projectHandler.projectPath) / data.source).string());
   SameLine();
   BeginDisabled(SceneStructureLocked() || nativeScripts.IsCompiling());
-  if (SmallButton("Recompile"))
+  if (SmallButton(LC_HAMMER " Recompile"))
     nativeScripts.CompileAll();
   EndDisabled();
   RenderScriptStatusText(

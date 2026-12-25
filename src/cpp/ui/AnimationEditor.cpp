@@ -65,7 +65,7 @@ void AnimationEditor::MotionLibrary(MainWindow &app) {
     PopID();
   }
   if (paths.empty()) TextDisabled("No bundled motions found.");
-  if (Button("Browse Motion...")) {
+  if (Button(LC_FOLDER_OPEN " Browse Motion...")) {
     NFD::Guard guard;
     NFD::UniquePath path;
     nfdfilteritem_t filters[] = {{"PMX motion", "vmd,ilmeeeanim"}};
@@ -249,28 +249,28 @@ void AnimationEditor::BoneControls() {
     playing_ = false; poseDirty_ = true; dirty_ = true;
   }
   if (!IsAnyItemActive()) editing_ = false;
-  if (Button("Set Key")) { Remember(); SetBoneKey(clip_, bone.name, {time_, value}); }
+  if (Button(LC_DIAMOND_PLUS " Set Key")) { Remember(); SetBoneKey(clip_, bone.name, {time_, value}); }
   SameLine();
-  if (Button("Delete Key")) {
+  if (Button(LC_DIAMOND_MINUS " Delete Key")) {
     const auto before = clip_;
     if (DeleteBoneKey(clip_, bone.name, time_)) {
       const auto after = clip_; clip_ = before; Remember(); clip_ = after;
     }
   }
   SameLine();
-  if (Button("Rest Key")) { Remember(); SetBoneKey(clip_, bone.name, {time_, {}}); }
+  if (Button(LC_DIAMOND " Rest Key")) { Remember(); SetBoneKey(clip_, bone.name, {time_, {}}); }
   TextWrapped("Edits add a key at the playhead. Rotation is in degrees.");
 }
 
 void AnimationEditor::Timeline() {
-  if (Button(playing_ ? "Pause" : "Play")) {
+  if (Button(playing_ ? LC_PAUSE " Pause" : LC_PLAY " Play")) {
     if (!playing_ && time_ >= clip_.duration) time_ = 0;
     playing_ = !playing_;
     if (!playing_) time_ = std::clamp(std::round(time_ * clip_.fps) / clip_.fps, 0.0f, clip_.duration);
     poseDirty_ = true;
   }
   SameLine();
-  if (Button("Stop")) { playing_ = false; time_ = 0; poseDirty_ = true; }
+  if (Button(LC_SQUARE " Stop")) { playing_ = false; time_ = 0; poseDirty_ = true; }
   SameLine(); Checkbox("Loop", &loop_);
   SameLine(); SetNextItemWidth(90); DragFloat("Speed", &speed_, 0.05f, 0.05f, 4.0f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
   SameLine(); Text("Frame %d / %d", int(std::round(time_ * clip_.fps)), int(std::round(clip_.duration * clip_.fps)));
@@ -426,18 +426,18 @@ void AnimationEditor::Render(MainWindow &app) {
     EndCombo();
   }
   SameLine(); Checkbox("Show Bones", &showBones_);
-  SameLine(); if (Button("Reset View")) { yaw_ = -90; pitch_ = 0; distance_ = 2.4f; }
+  SameLine(); if (Button(LC_ROTATE_CCW " Reset View")) { yaw_ = -90; pitch_ = 0; distance_ = 2.4f; }
   if (pending_ != Action::None && dirty_) OpenPopup("Unsaved animation");
   if (BeginPopupModal("Unsaved animation", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
     TextUnformatted("Save your edited clip before replacing it?");
-    if (Button("Save and continue") && Save()) { const auto action = pending_; Change(app, action); CloseCurrentPopup(); }
+    if (Button(LC_SAVE " Save and continue") && Save()) { const auto action = pending_; Change(app, action); CloseCurrentPopup(); }
     SameLine();
-    if (Button("Discard edits")) { const auto action = pending_; dirty_ = false; Change(app, action); CloseCurrentPopup(); }
+    if (Button(LC_TRASH_2 " Discard edits")) { const auto action = pending_; dirty_ = false; Change(app, action); CloseCurrentPopup(); }
     SameLine(); if (Button("Cancel")) { pending_ = Action::None; pendingPath_.clear(); CloseCurrentPopup(); }
     EndPopup();
   }
   if (controllerMode_) { ControllerPanel(app, targetIndex); End(); return; }
-  SetNextItemWidth(-180);
+  SetNextItemWidth(-220); // room for Open Clip + Save *
   InputText("##clipPath", path_, sizeof(path_));
   if (BeginDragDropTarget()) {
     if (const auto *payload = AcceptDragDropPayload("ASSET_PATH")) {
@@ -446,25 +446,25 @@ void AnimationEditor::Render(MainWindow &app) {
     }
     EndDragDropTarget();
   }
-  SameLine(); if (Button("Open Clip")) Request(app, Action::Open);
-  SameLine(); if (Button(dirty_ ? "Save *" : "Save")) Save();
-  if (Button("New Clip")) Request(app, Action::New);
+  SameLine(); if (Button(LC_FOLDER_OPEN " Open Clip")) Request(app, Action::Open);
+  SameLine(); if (Button(dirty_ ? LC_SAVE " Save *" : LC_SAVE " Save")) Save();
+  if (Button(LC_FILE_PLUS " New Clip")) Request(app, Action::New);
   SameLine(); BeginDisabled(!preview_);
-  if (Button("Create Breathing Idle")) Request(app, Action::Idle);
+  if (Button(LC_WIND " Create Breathing Idle")) Request(app, Action::Idle);
   EndDisabled();
   SameLine(); BeginDisabled(undo_.empty());
-  if (Button("Undo")) {
+  if (Button(LC_UNDO_2 " Undo")) {
     redo_.push_back(clip_); clip_ = undo_.back(); undo_.pop_back(); dirty_ = poseDirty_ = true;
     time_ = std::min(time_, clip_.duration);
   }
   EndDisabled(); SameLine(); BeginDisabled(redo_.empty());
-  if (Button("Redo")) {
+  if (Button(LC_REDO_2 " Redo")) {
     undo_.push_back(clip_); clip_ = redo_.back(); redo_.pop_back(); dirty_ = poseDirty_ = true;
   }
   EndDisabled();
   if (GetWindowWidth() >= 720) SameLine();
   BeginDisabled(targetIndex < 0 || app.SceneStructureLocked() || !preview_);
-  if (Button("Save + Assign to Character") && Save()) {
+  if (Button(LC_USER_CHECK " Save + Assign to Character") && Save()) {
     auto &mesh = app.sceneRenderer->meshes3d[targetIndex];
     mesh.animation = {true, path_, speed_, loop_};
     mesh.loadedAnimationPath.clear();

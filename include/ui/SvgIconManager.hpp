@@ -1,5 +1,6 @@
 #pragma once
 #include "../vulkan/vulkanhandler.hpp"
+#include "LucideIcons.hpp"
 #include <filesystem>
 #include <imgui.h>
 #include <string>
@@ -59,7 +60,8 @@ public:
   // Must be called once after Vulkan is initialised.
   void Init(VulkanHandler *vkHandler);
 
-  // Bake crisp monochrome UI SVG icons into the given ImFont (PUA U+E100..U+E11F)
+  // Bake crisp monochrome UI SVG icons into the given ImFont (PUA U+E100..U+E11F,
+  // plus the Lucide set LC_* from U+E300)
   // so docked ImGui window tabs, menus, and buttons can render inline icons.
   // Call after AddFontFromFileTTF/AddFontDefault and before first NewFrame().
   static void BakeFontIcons(ImFontAtlas *atlas, ImFont *font,

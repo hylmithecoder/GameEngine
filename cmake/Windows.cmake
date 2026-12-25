@@ -142,6 +142,7 @@ add_library(ilmeee_net STATIC
     src/cpp/core_engine/net/CollabFileSync.cpp
     src/cpp/core_engine/net/LanDiscovery.cpp
     src/cpp/core_engine/Process.cpp
+    src/cpp/core_engine/CrashReporter.cpp
 )
 target_include_directories(ilmeee_net PUBLIC ${CMAKE_SOURCE_DIR}/include)
 # iphlpapi: GetAdaptersAddresses (LAN discovery: interface netmasks).

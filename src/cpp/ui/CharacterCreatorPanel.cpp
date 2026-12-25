@@ -304,7 +304,7 @@ void CharacterCreatorPanel::Render(MainWindow &win) {
     SetNextWindowFocus();
     focus_ = false;
   }
-  if (!Begin("3D Character Creator###CharacterCreator", &open_)) {
+  if (!Begin(LC_PERSON_STANDING " 3D Character Creator###CharacterCreator", &open_)) {
     End();
     return;
   }
@@ -319,7 +319,7 @@ void CharacterCreatorPanel::Render(MainWindow &win) {
     PushStyleColor(ImGuiCol_Text, kErrorColor);
     TextWrapped("%s", error_.c_str());
     PopStyleColor();
-    if (Button("Retry")) {
+    if (Button(LC_REFRESH_CW " Retry")) {
       catalogTried_ = false;
       error_.clear();
     }
@@ -428,11 +428,11 @@ void CharacterCreatorPanel::RenderHeader(MainWindow &win) {
   }
   SetCursorPosX(kLabelWidth);
   BeginDisabled(!preset);
-  if (Button("Apply Preset"))
+  if (Button(LC_CHECK " Apply Preset"))
     ApplyPreset(presetChoice_);
   EndDisabled();
   SameLine();
-  if (Button("Randomize"))
+  if (Button(LC_DICES " Randomize"))
     Randomize();
   if (IsItemHovered())
     SetTooltip("Random parts, gentle face and body changes, matching colors");
@@ -441,7 +441,7 @@ void CharacterCreatorPanel::RenderHeader(MainWindow &win) {
 void CharacterCreatorPanel::RenderStyleTab() {
   const CharacterTemplate &tpl = *Template();
   bool changed = false;
-  SeparatorText("Parts");
+  SeparatorText(LC_SHIRT " Parts");
   for (const std::string &slot : PartSlots()) {
     const auto options = tpl.partsBySlot.find(slot);
     if (options == tpl.partsBySlot.end())
@@ -463,13 +463,13 @@ void CharacterCreatorPanel::RenderStyleTab() {
     }
     PopID();
   }
-  SeparatorText("Style");
+  SeparatorText(LC_PALETTE " Style");
   changed |= ChoiceRow("Eye Style", tpl.eyeStyles, recipe_.eyeStyle);
   static const std::vector<std::string> kPupils = {"round", "slit"};
   changed |= ChoiceRow("Pupil", kPupils, recipe_.pupil);
   changed |= ChoiceRow("Top Pattern", tpl.patterns, recipe_.topPattern);
   changed |= ChoiceRow("Bottom Pattern", tpl.patterns, recipe_.bottomPattern);
-  SeparatorText("Makeup");
+  SeparatorText(LC_BRUSH " Makeup");
   changed |= UnitRow("Blush", recipe_.blushIntensity);
   changed |= UnitRow("Eyeliner", recipe_.eyeliner);
   changed |= UnitRow("Freckles", recipe_.freckles);
@@ -492,7 +492,7 @@ void CharacterCreatorPanel::RenderFaceTab() {
   const CharacterTemplate &tpl = *Template();
   bool changed = false;
   if (!tpl.faceStyles.empty()) {
-    SeparatorText("Face Style");
+    SeparatorText(LC_SMILE " Face Style");
     const FaceStyle *style = tpl.FindFaceStyle(styleChoice_);
     if (BeginCombo("##facestyle", style ? style->label.c_str() : "Choose...")) {
       for (const FaceStyle &s : tpl.faceStyles) {
@@ -505,7 +505,7 @@ void CharacterCreatorPanel::RenderFaceTab() {
     }
     SameLine();
     BeginDisabled(!style);
-    if (Button("Apply##facestyle")) { // takes a moment: the face is measured and fitted
+    if (Button(LC_CHECK " Apply##facestyle")) { // takes a moment: the face is measured and fitted
       error_.clear();
       changed |= ApplyFaceStyle(recipe_, catalog_, styleChoice_, 1.0f, error_);
     }
@@ -518,7 +518,7 @@ void CharacterCreatorPanel::RenderFaceTab() {
         changed |= MorphRow(spec, recipe_.faceMorphs);
   }
   Spacing();
-  if (Button("Reset Face")) {
+  if (Button(LC_ROTATE_CCW " Reset Face")) {
     for (const MorphSpec &spec : tpl.faceMorphs)
       recipe_.faceMorphs[spec.id] = spec.defaultVal;
     recipe_.faceFit = {};
@@ -534,7 +534,7 @@ void CharacterCreatorPanel::RenderBodyTab() {
   for (const MorphSpec &spec : tpl.bodyMorphs)
     changed |= MorphRow(spec, recipe_.bodyMorphs);
   Spacing();
-  if (Button("Reset Body")) {
+  if (Button(LC_ROTATE_CCW " Reset Body")) {
     for (const MorphSpec &spec : tpl.bodyMorphs)
       recipe_.bodyMorphs[spec.id] = spec.defaultVal;
     changed = true;
@@ -543,12 +543,12 @@ void CharacterCreatorPanel::RenderBodyTab() {
     // Made through the MCP sculpt_character tool; kept when editing here.
     Separator();
     Text("Sculpt strokes: %zu", recipe_.sculpt.size());
-    if (Button("Undo Last Stroke")) {
+    if (Button(LC_UNDO_2 " Undo Last Stroke")) {
       recipe_.sculpt.pop_back();
       changed = true;
     }
     SameLine();
-    if (Button("Clear Sculpt")) {
+    if (Button(LC_ERASER " Clear Sculpt")) {
       recipe_.sculpt.clear();
       changed = true;
     }
@@ -583,7 +583,7 @@ void CharacterCreatorPanel::RenderFooter(MainWindow &win) {
     Checkbox("Auto SpringBones (Hair & Skirt)", &autoSpringBones_);
     const bool named = std::string_view(name_).find_first_not_of(" \t") != std::string_view::npos;
     BeginDisabled(!usable || !named);
-    if (Button("Generate & Spawn", ImVec2(-1.0f, 0.0f)))
+    if (Button(LC_WAND_SPARKLES " Generate & Spawn", ImVec2(-1.0f, 0.0f)))
       GenerateAndSpawn(win);
     EndDisabled();
   } else {
@@ -599,10 +599,10 @@ void CharacterCreatorPanel::RenderFooter(MainWindow &win) {
     }
     const float half = (GetContentRegionAvail().x - GetStyle().ItemSpacing.x) * 0.5f;
     BeginDisabled(!canApply);
-    bool apply = Button("Apply Changes", ImVec2(half, 0.0f));
+    bool apply = Button(LC_CHECK " Apply Changes", ImVec2(half, 0.0f));
     EndDisabled();
     SameLine();
-    if (Button("Switch to Create New", ImVec2(-1.0f, 0.0f))) {
+    if (Button(LC_PLUS " Switch to Create New", ImVec2(-1.0f, 0.0f))) {
       // Next to this one instead of inside it.
       std::optional<glm::vec3> at;
       if (editMeshIndex_ >= 0)
