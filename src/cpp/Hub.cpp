@@ -2361,7 +2361,12 @@ private:
     Badge(t.lan);
     ImGui::TextUnformatted(room.name.c_str());
     ImGui::SameLine(0, 12);
-    ImGui::TextDisabled("%zu objects  -  active %s", room.objects, Ago(room.updatedUnix).c_str());
+    if (room.scenes.size() > 1)
+      ImGui::TextDisabled("%zu scenes, %zu objects  -  active %s", room.scenes.size(),
+                          room.objects, Ago(room.updatedUnix).c_str());
+    else
+      ImGui::TextDisabled("%zu objects  -  active %s", room.objects,
+                          Ago(room.updatedUnix).c_str());
     if (t.lan)
       ImGui::TextDisabled(HICON_SERVER "  on %s", t.label.c_str());
     if (room.peers.empty()) {

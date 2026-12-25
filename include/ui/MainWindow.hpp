@@ -100,6 +100,7 @@ private:
   // Several scenes per project (<project>/scenes/*.ilmeeescene), one open at a
   // time. Opening another one goes through RequestOpenScene, which asks about
   // unsaved changes and is carried out by UpdateSceneManager between frames.
+  // In a collab room it does not ask: the scene is saved and stays shared.
   // Paths are project-relative ("scenes/level2.ilmeeescene").
   ilmeee::SceneFlow sceneFlow;           // scene changes while playing
   ilmeee::CinematicPlayer cinematicPlayer;
@@ -113,8 +114,6 @@ private:
   bool newSceneDialog = false, newSceneCopy = false;
   char newSceneName[65] = "";
   std::string newSceneError;
-  std::string collabReturnScene;         // room scene we left, and its room
-  std::string collabReturnRoom;
   std::string SceneRelPath(const std::string &absolute) const;
   std::string CurrentSceneRel() const;
   std::string SceneFilePath(const std::string &rel) const;
@@ -456,6 +455,7 @@ public:
   std::unique_ptr<ilmeee::net::CollabClient> collab;
   std::unordered_map<uint64_t, CollabBaseline> collabBaseline;
   std::string collabEnvBaseline;
+  std::string collabUiBaseline; // Canvas, "" = the room has none
   std::unordered_map<uint64_t, ilmeee::collab::Xform> collabPendingXform; // xform before data
   std::unordered_map<uint64_t, uint64_t> collabOrphans; // child -> parent not here yet
   std::vector<ilmeee::net::CollabOp> collabQueue; // remote ops held during Play
@@ -504,8 +504,8 @@ public:
   bool collabMergePending = false; // waiting for the merge dialog
   bool collabMergeNoBase = false;  // first join here: whole-scene choice
   bool collabStopPending = false;  // leave once the client's Poll returned
-  bool collabTakeRoom = false;     // the room's scene has no file here yet
-  std::vector<ilmeee::net::CollabOp> collabMergeState; // room state at join
+  bool collabTakeRoom = false;     // the opened scene has no file here yet
+  std::vector<ilmeee::net::CollabOp> collabMergeState; // the scene in the room
   std::vector<std::string> collabMergeRoomWins;        // "key\x1fslot" taken from the room
   std::vector<CollabConflict> collabConflicts;
   std::vector<std::string> collabRecentFiles; // last synced files, for the panel
@@ -524,7 +524,7 @@ public:
   // rebuilds the asset tree, so a change means "scan + upload now".
   uint64_t collabSeenTreeVersion = 0;
   std::map<std::string, std::string> CollabCaptureEntries();
-  std::filesystem::path CollabSceneBasePath() const;
+  std::filesystem::path CollabSceneBasePath(const std::string &scene) const;
   void CollabSaveSceneBase();
   void CollabFinishJoin(const std::vector<std::string> &roomWins);
   void RenderCollabMergeDialog();
@@ -536,10 +536,32 @@ public:
   void CollabEndFileWrite();
   void CollabKickFiles();
   void CollabOnSceneSaved(const std::string &path);
-  // Rooms share one scene. Opening another one leaves the room first;
-  // joining a room that works on another scene opens that one.
-  void CollabLeaveForScene(const std::string &scene);
-  bool CollabMatchRoomScene(const std::vector<ilmeee::net::CollabOp> &state);
+  void CollabNoteSharedSave(const std::string &path);
+  // A room holds every scene of the project (CollabCodec.hpp: one key prefix
+  // per scene) and each editor has one of them open. Going to another scene:
+  // CollabLeaveScene sends and saves the old one, CollabEnterScene merges the
+  // new one with what the room has of it (or puts it into the room).
+  struct CollabSceneInfo {
+    std::string path, prefix;
+    size_t objects = 0;
+  };
+  std::string collabHomeScene;   // the scene whose keys have no prefix
+  std::string collabScenePrefix; // of the open scene
+  std::vector<CollabSceneInfo> collabScenes; // cache of CollabScenes()
+  uint64_t collabScenesRevision = ~0ull;
+  std::set<std::string> collabScenesOpened; // merged since we joined
+  const std::vector<CollabSceneInfo> &CollabScenes(); // scenes in the room
+  bool CollabHasScene(const std::string &scene);
+  bool CollabLeaveScene(std::string &error);
+  void CollabEnterScene();
+  void CollabResetScene();
+  // Scene a peer has open, "" when it does not say anything usable.
+  std::string CollabPeerScene(const ilmeee::net::CollabPeer &peer) const;
+  std::string CollabWhoIsIn(const std::string &scene) const; // "Ana, Budi"
+  std::string CollabKeyPrefix(const std::string &scene) const;
+  std::string CaptureCollabCanvas(); // encoded, "" = no Canvas
+  void CollabNoteSceneFile(const std::string &scene); // downloaded: see .cpp
+  void CollabForgetScene(const std::string &scene);   // its file was deleted
   // Edit locks + live presence (cameras, cursors, selections) of the other
   // editors in the room. The selected object is locked for us while we keep
   // it selected; others queue behind and see the inspector read-only.

@@ -1,7 +1,7 @@
 # Realtime Collab — edit scene rame-rame
 
-Beberapa editor Ilmeee masuk ke **room** yang sama dan mengedit satu scene
-bersama secara realtime (transform terlihat saat di-drag, objek baru/hapus,
+Beberapa editor Ilmeee masuk ke **room** yang sama dan mengedit project yang
+sama (semua scene-nya) secara realtime (transform terlihat saat di-drag, objek baru/hapus,
 komponen, lighting/bloom).
 
 ```
@@ -72,9 +72,9 @@ Cek: `curl https://realtimeprotokol.ilmeee.com/health` →
 
 Klik **Join room**:
 
-- Room **kosong** → scene kamu di-upload dan jadi scene room.
-- Room **sudah ada isinya** → scene lokal kamu **diganti** dengan scene room
-  (save dulu kalau mau disimpan).
+- Scene yang sedang dibuka **belum ada di room** → di-upload ke room.
+- Scene itu **sudah ada di room** → digabung dengan versi room (lihat *Join sadar
+  versi*).
 
 Setting disimpan di `~/.ilmeeeengine/collab.json` (chmod 600, berisi token;
 room diingat per project).
@@ -94,28 +94,39 @@ room diingat per project).
 
 | Ikut                                                         | Belum               |
 |--------------------------------------------------------------|---------------------|
-| Tambah / hapus / rename / reparent objek                     | Canvas / UI (GameUI)|
+| Tambah / hapus / rename / reparent objek                     |                     |
 | Transform (live saat drag gizmo, 20 Hz)                      | Undo per-user       |
 | Semua komponen yang ada di format `.ilmeeescene` (light, camera, physics, collider, audio, video, dialog, animation, spring bone, world text, script + field) | Ngetik barengan di file script (sync per save) |
-| Tekstur per surface, background, NPR, bloom                  | Lock per objek      |
+| Tekstur per surface, background, NPR, bloom                  |                     |
+| Canvas / UI (satu nilai per scene: yang terakhir mengubah menang untuk seluruh Canvas) | Lock untuk elemen Canvas |
 | Presence: siapa sedang memilih objek apa                     |                     |
 | File project: save script/scene, import asset, hapus (per save, seluruh file) |   |
 
-### Satu room = satu scene
+### Satu room = semua scene project
 
-Room memegang object dari satu scene. Kalau project punya beberapa scene:
+Room memegang semua scene yang pernah dibuka di dalamnya. Tiap orang membuka
+satu scene, dan boleh berbeda-beda:
 
-- Membuka scene lain saat di dalam room akan menyimpan scene itu dan **keluar
-  dari room** (editor bertanya dulu). Buka lagi scene tadi untuk masuk kembali
-  secara otomatis.
-- Masuk ke room yang mengerjakan scene lain akan membuka scene itu dulu. Kalau
-  scene yang sedang dibuka punya perubahan yang belum disimpan, join dibatalkan
-  dengan pesan di Console.
-- Untuk mengerjakan dua scene bersamaan, pakai dua room.
+- **Pindah scene tidak keluar dari room.** Scene yang ditinggalkan otomatis
+  disimpan (tanpa dialog), editan terakhirnya dikirim ke room, lalu scene
+  tujuan digabung dengan versi room. Chat, voice, dan sync file jalan terus.
+- Scene yang belum ada di room diisi dari scene-mu. Scene yang ada di room tapi
+  file-nya belum ada di komputermu tetap bisa dibuka dari picker
+  (*only in the room*).
+- Picker scene dan jendela Realtime Collab menampilkan siapa sedang di scene
+  mana. Tombol **Go to scene** di daftar People membuka scene orang itu.
+- Kamera, kursor, dan seleksi hanya terlihat oleh orang di scene yang sama.
+  Lock objek berlaku per scene.
+- **Menghapus file scene** juga mengeluarkannya dari room, kecuali masih ada
+  yang membukanya.
+- **Save As** ke nama baru: scene lama tetap di room, scene baru ditambahkan.
+- Kalau scene diubah di komputermu di luar room (offline) dan belum dibuka lagi
+  sejak join, Console mengingatkan untuk membukanya supaya ikut digabung.
+- Membuka project lain di editor yang sama akan keluar dari room.
 
-File `scenes/` dan `cinematics/` ikut ter-sync seperti file project lain.
-Semua anggota perlu memakai editor versi ini sebelum memakai scene selain
-`main` di room.
+Room lama langsung jalan tanpa konversi. Editor versi lama hanya melihat scene
+utama room (`main`, atau scene yang dulu dipakai room itu) dan mengabaikan scene
+lain, jadi semua anggota sebaiknya memakai editor versi ini.
 
 ### Konflik
 
@@ -188,7 +199,9 @@ yang sama membuka **folder yang sama**.
 **Join sadar versi.** Untuk tiap objek per slot editor membandingkan tiga versi:
 punyamu (L), room (R), dan *base* (B) = isi scene saat kamu terakhir **Save**
 sambil berada di room itu di server itu
-(`.ilmeee/collab-base/<server>__<room>.scene.json`, tidak ikut di-sync).
+(`.ilmeee/collab-base/<server>__<room>[.<scene>].scene.json`, satu per scene,
+tidak ikut di-sync). File scene yang baru di-download dari workspace dan belum
+kamu ubah dihitung sama dengan base, jadi versi room yang dipakai tanpa bertanya.
 
 | Kondisi | Hasil |
 |---|---|
@@ -216,6 +229,8 @@ di-cache), dibandingkan dengan manifest server dan base file per server
   `.ilmeee/collab-trash/` (tidak hilang);
 - file diubah di **dua** sisi → dua-duanya disimpan: versi server memakai path
   aslinya, versimu jadi `<nama>.conflict-<nama-kamu>-<waktu>.<ext>` (ikut ter-sync).
+  Pengecualian: scene yang disimpan dua orang saat sama-sama di room tidak membuat
+  salinan, karena isinya sudah ada di room; simpanan yang terakhir di-upload yang dipakai.
 
 **Cara file di-upload.** Hub (*Go online* / *Share files*) dan file live editor
 memakai jalur yang sama: 6 file sekaligus (satu koneksi per thread). Di server
@@ -419,11 +434,11 @@ Envelope sama dengan IPC engine (`include/core_engine/net/Message.hpp`):
 | C→S | `room.leave` (request) | `{}` |
 | C→S | `op` | `{key, slot, data}` atau `{key, del:true}` |
 | S→C | `op` (ke semua, termasuk pengirim) | `{seq, from, key, slot, data, del}` |
-| C→S | `presence` | objek bebas ≤ 4 KB; editor: `{selection, selectionName, cam:[x,y,z,yaw,pitch,fov], cursor:[x,y,z]\|null, panel}` |
+| C→S | `presence` | objek bebas ≤ 4 KB; editor: `{scene, selection, selectionName, cam:[x,y,z,yaw,pitch,fov], cursor:[x,y,z]\|null, panel}` |
 | S→C | `presence` | `{from, data}` |
 | S→C | `peer.joined` / `peer.left` | `{id, name, color, presence}` / `{id, reason}` |
 | S→C | `notice` | `{level, message}` |
-| HTTP | `GET /rooms` + `Authorization: Bearer <token>` | `{rooms:[{name, peers:[{name,color,voice}], objects, seq, updated_unix, project_id, voice, chat_messages, chat_last_unix, files:{count,bytes,updated_unix}\|null}], file_uploads, file_store}` (terbaru dulu; 401 bila token salah) |
+| HTTP | `GET /rooms` + `Authorization: Bearer <token>` | `{rooms:[{name, peers:[{name,color,voice,scene}], objects, scenes:[{path,objects}], seq, updated_unix, project_id, voice, chat_messages, chat_last_unix, files:{count,bytes,updated_unix}\|null}], file_uploads, file_store}` (terbaru dulu; 401 bila token salah) |
 | HTTP | `POST /files/missing` | `{hashes:[sha256…]}` → `{missing:[…]}` |
 | HTTP | `POST /files/upload-urls` | `{files:[{hash,size}]}` (maks. 1000) → `{direct:true, uploads:[{hash,url,headers}]}` = presigned PUT langsung ke object store (R2), blob yang sudah ada tidak dicantumkan; `{direct:false}` bila server tanpa object store (LAN/disk) → pakai `PUT /files/blob`. 413/507 dicek sebelum menandatangani |
 | HTTP | `POST /files/confirm` | `{files:[{hash,size}]}` setelah upload langsung → `{confirmed[], failed[]}`; server cek ukuran + SHA-256 di object store, yang salah dihapus. Editor meng-upload ulang yang `failed` lewat `PUT /files/blob` |
@@ -447,5 +462,9 @@ Envelope sama dengan IPC engine (`include/core_engine/net/Message.hpp`):
 
 Key editor: objek = `o<objectId 16 hex>` dengan slot `data`
 (`{blob, parent, rigCamera, name}`, blob = base64 `.ilmeeescene` 1 entity) dan
-`xform` (`{p, r, s}`); setting scene = key `env`, slot `data`. Detail:
+`xform` (`{p, r, s}`); setting scene = key `env`, Canvas = key `ui`, keduanya
+slot `data`. Key tanpa awalan milik *home scene* room (`scenes/main.ilmeeescene`,
+atau `{path}` di key `scene` pada room lama). Scene lain memakai key yang sama
+dengan awalan `s<FNV-1a 64 dari path, 16 hex>/`, dan `<awalan>scene` slot `data`
+= `{path}`. Lock memakai key yang sama. Detail:
 `include/core_engine/CollabCodec.hpp`.

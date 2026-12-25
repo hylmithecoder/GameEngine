@@ -6,6 +6,8 @@
 #include "../../../include/core_engine/ProjectIdentity.hpp"
 #include "../../../include/core_engine/SceneLoader.hpp"
 
+#include <algorithm>
+
 using namespace ImGui;
 namespace fs = std::filesystem;
 
@@ -115,21 +117,28 @@ bool MainWindow::OpenSceneFile(const std::string &rel, std::string &error,
     return false;
   }
   ilmeee::IlmeeeScene scene;
-  if (!ilmeee::LoadScene(SceneFilePath(rel), scene)) {
-    error = rel + " cannot be read (damaged, or made by a newer engine)";
+  std::error_code ec;
+  // A scene of the room whose file has not reached this computer: it is
+  // filled from the room.
+  const bool roomOnly = CollabJoined() &&
+                        !fs::exists(FromUtf8(SceneFilePath(rel)), ec) && CollabHasScene(rel);
+  if (!roomOnly && !ilmeee::LoadScene(SceneFilePath(rel), scene)) {
+    error = rel + (fs::exists(FromUtf8(SceneFilePath(rel)), ec)
+                       ? " cannot be read (damaged, or made by a newer engine)"
+                       : " does not exist");
     return false;
   }
-  CollabLeaveForScene(rel);
+  // Same room, other scene. Both steps run before the next CollabSync, which
+  // would otherwise take the old scene's objects for deleted ones.
+  const bool joined = CollabJoined();
+  if (joined && !CollabLeaveScene(error))
+    return false;
   const auto loaded = ShowScene(rel, scene);
   if (report)
     *report = loaded;
-  // Back in the scene of the room we left: join it again.
-  if (!collabReturnScene.empty() && rel == collabReturnScene &&
-      collabReturnRoom == collabRoom) {
-    collabReturnScene.clear();
-    PushMessage("Realtime collab: back in the room's scene, joining '" +
-                collabReturnRoom + "' again");
-    StartCollab();
+  if (joined) {
+    collabTakeRoom = roomOnly;
+    CollabEnterScene();
   }
   return true;
 }
@@ -169,7 +178,7 @@ void MainWindow::UpdateSceneManager() {
   if (!pendingSceneGo) {
     if (pendingSceneAsk)
       return; // the dialog is up
-    if (CollabJoined() || SceneDirty()) {
+    if (!CollabJoined() && SceneDirty()) { // in a room: CollabLeaveScene saves
       pendingSceneAsk = true;
       return;
     }
@@ -239,11 +248,23 @@ void MainWindow::RenderSceneMenuItems() {
   const std::string start = hasProject
                                 ? ilmeee::ReadProjectStartScene(projectHandler.projectPath)
                                 : std::string();
-  for (const std::string &scene : ilmeee::ListScenes(projectHandler.projectPath)) {
+  std::vector<std::string> scenes = ilmeee::ListScenes(projectHandler.projectPath);
+  const size_t files = scenes.size();
+  if (CollabJoined()) // scenes of the room that have no file here (yet)
+    for (const auto &shared : CollabScenes())
+      if (std::find(scenes.begin(), scenes.end(), shared.path) == scenes.end())
+        scenes.push_back(shared.path);
+  for (size_t i = 0; i < scenes.size(); ++i) {
+    const std::string &scene = scenes[i];
     PushID(scene.c_str());
-    const std::string label =
-        ilmeee::SceneName(scene) + (scene == start ? "   (start)" : "");
-    if (MenuItem(label.c_str(), nullptr, scene == current, !locked))
+    std::string label = ilmeee::SceneName(scene);
+    if (scene == start)
+      label += "   (start)";
+    if (i >= files)
+      label += "   (only in the room)";
+    const std::string people = CollabWhoIsIn(scene);
+    if (MenuItem(label.c_str(), people.empty() ? nullptr : people.c_str(),
+                 scene == current, !locked))
       RequestOpenScene(scene);
     PopID();
   }
@@ -286,15 +307,8 @@ void MainWindow::RenderSceneDialogs() {
     if (BeginPopupModal(kAskPopup, nullptr, ImGuiWindowFlags_NoSavedSettings)) {
       const std::string from = ilmeee::SceneName(CurrentSceneRel());
       const std::string to = ilmeee::SceneName(pendingScene);
-      const bool joined = CollabJoined();
-      if (joined)
-        TextWrapped("'%s' is shared in the collab room '%s'. A room holds one scene, so "
-                    "opening '%s' leaves the room; '%s' is saved first. Open it again to "
-                    "rejoin.",
-                    from.c_str(), collabRoom, to.c_str(), from.c_str());
-      else
-        TextWrapped("'%s' has unsaved changes. Save them before opening '%s'?",
-                    from.c_str(), to.c_str());
+      TextWrapped("'%s' has unsaved changes. Save them before opening '%s'?",
+                  from.c_str(), to.c_str());
       Spacing();
       if (Button(LC_SAVE " Save and open")) {
         if (Save3DScene()) {
@@ -302,12 +316,10 @@ void MainWindow::RenderSceneDialogs() {
           CloseCurrentPopup();
         }
       }
-      if (!joined) {
-        SameLine();
-        if (Button(LC_TRASH_2 " Don't save")) {
-          pendingSceneGo = true;
-          CloseCurrentPopup();
-        }
+      SameLine();
+      if (Button(LC_TRASH_2 " Don't save")) {
+        pendingSceneGo = true;
+        CloseCurrentPopup();
       }
       SameLine();
       if (Button("Cancel") || IsKeyPressed(ImGuiKey_Escape, false)) {

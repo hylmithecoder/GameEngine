@@ -1701,7 +1701,6 @@ Geometry BuildGeometry(const CharacterRecipe &recipe, const CharacterTemplate &t
       at.x = 0.0f; // the nearest vertex may sit beside the middle
     mark(kSurfaceMarks[i].name, at);
   }
-  const glm::vec3 eyeMark[2] = {g.landmarks["eye_l"], g.landmarks["eye_r"]};
   const auto targets = [&] {
     std::vector<SculptTarget> out;
     for (Surface &s : surfaces) {
@@ -1714,6 +1713,7 @@ Geometry BuildGeometry(const CharacterRecipe &recipe, const CharacterTemplate &t
     }
     return out;
   };
+  const glm::vec3 eyeMark[2] = {g.landmarks["eye_l"], g.landmarks["eye_r"]};
   Surface *face = nullptr;
   for (Surface &s : surfaces)
     if (std::string(s.material) == "Face")
@@ -1800,6 +1800,43 @@ Geometry BuildGeometry(const CharacterRecipe &recipe, const CharacterTemplate &t
         at += field.Offset(at);
     g.eyes.scale = field.EyeScale();
     g.eyes.lidDrop = field.LidDrop() / (0.055f * now.Height() / 0.097f);
+  }
+  if (HasProportion(recipe.faceMorphs)) {
+    const FaceShape now = MeasureSurfaces(surfaces);
+    const FaceProportionField field(now, recipe.faceMorphs, tpl.head.Valid() ? &tpl.head : nullptr);
+    const glm::vec3 eyeBefore[2] = {g.landmarks["eye_l"], g.landmarks["eye_r"]};
+    std::map<std::array<float, 3>, glm::vec2> headAt;
+    if (tpl.head.Valid())
+      for (const Surface &s : surfaces)
+        if (std::string(s.material) == "Face")
+          for (size_t i = 0; i < s.vertices.size(); ++i)
+            if (const glm::vec3 &p = s.vertices[i].pos; s.head[i].y >= 0.0f)
+              headAt[{p.x, p.y, p.z}] = s.head[i];
+    std::vector<SculptTarget> faceTargets = targets(), eyeTargets = faceTargets;
+    std::erase_if(faceTargets, [](const SculptTarget &t) { return t.surface != "face"; });
+    std::erase_if(eyeTargets, [](const SculptTarget &t) { return t.surface != "eyes"; });
+    // turn = 0.0f preserves custom vertex normals unchanged; expressions = true keeps blink/smile/mouth_a synced.
+    BendTargets(faceTargets, [&](const glm::vec3 &p) {
+      const auto it = headAt.find({p.x, p.y, p.z});
+      return field.Offset(p, it == headAt.end() ? glm::vec2(0.0f, -1.0f) : it->second, false);
+    }, 0.0f, true);
+    BendTargets(eyeTargets, [&](const glm::vec3 &p) {
+      return field.Offset(p, {0.0f, -1.0f}, true);
+    }, 0.0f, true);
+    for (size_t i = 0; i < marks.size(); ++i) {
+      const std::string mat = marks[i].first->material;
+      if (mat != "Face" && mat != "Eyes")
+        continue;
+      glm::vec3 at = marks[i].first->vertices[marks[i].second].pos;
+      if (kSurfaceMarks[i].at.x == 0.0f)
+        at.x = 0.0f;
+      mark(kSurfaceMarks[i].name, at);
+    }
+    for (SkeletonBone &b : skeleton)
+      if (b.name == "LeftEye" || b.name == "RightEye") {
+        const int side = b.name != "LeftEye";
+        b.bindPosition += g.landmarks[side == 0 ? "eye_l" : "eye_r"] - eyeBefore[side];
+      }
   }
   const auto joint = [&](const char *name) {
     for (const SkeletonBone &b : skeleton)
@@ -2206,7 +2243,7 @@ bool FitFaceToReference(CharacterRecipe &recipe, const CharacterCatalog &catalog
                JawError(target, s);
       };
       FaceFit found = r.faceFit;
-      for (int round = 0; round < 10; ++round) {
+      for (int round = 0; round < 12; ++round) {
         ImproveFit(r.faceFit, target, now, tpl.head.Valid());
         now = measure();
         if (off(now) < off(best)) {

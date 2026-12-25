@@ -1,6 +1,6 @@
 //! Ilmeee realtime collaboration server.
 //!
-//! Several editors join the same room and edit one scene together. The server
+//! Several editors join the same room and edit the scenes of one project together. The server
 //! is a sequencer + last-writer-wins store and knows nothing about scenes; see
 //! `room.rs` for the model and `server.rs` for the wire flow. The client lives
 //! in the engine: include/core_engine/net/CollabClient.hpp.

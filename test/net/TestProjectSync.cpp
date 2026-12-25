@@ -358,6 +358,35 @@ int main() {
       }));
       sa.Stop();
       sb.Stop();
+      // A scene of the room saved by both at once: no copy, the later upload wins.
+      const std::string scene = "scenes/shared.ilmeeescene";
+      WriteFile(a / scene, "saved by ana");
+      WriteFile(b / scene, "saved by budi");
+      sa.Start(oa);
+      CHECK(waitFor([&] { return sa.Status().phase == "Up to date"; }));
+      sb.Start(ob);
+      sb.NoteShared(scene, Sha256File(b / scene));
+      CHECK(waitFor([&] { return ReadFile(a / scene) == "saved by budi"; }));
+      CHECK(ReadFile(b / scene) == "saved by budi");
+      sa.Stop();
+      sb.Stop();
+      // The same scene edited outside the room afterwards: both are kept.
+      WriteFile(a / scene, "ana offline");
+      WriteFile(b / scene, "budi offline");
+      sa.Start(oa);
+      CHECK(waitFor([&] { return sa.Status().phase == "Up to date"; }));
+      sb.Start(ob);
+      sb.NoteShared(scene, "hash of an older save");
+      CHECK(waitFor([&] { return ReadFile(b / scene) == "ana offline"; }));
+      int sceneCopies = 0;
+      for (const auto &e : fs::directory_iterator(b / "scenes"))
+        if (e.path().filename().string().find("shared.conflict-budi") == 0) {
+          ++sceneCopies;
+          CHECK(ReadFile(e.path()) == "budi offline");
+        }
+      CHECK(sceneCopies == 1);
+      sa.Stop();
+      sb.Stop();
     }
 
     // Wrong token / unknown room.

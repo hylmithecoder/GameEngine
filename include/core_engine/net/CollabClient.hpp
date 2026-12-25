@@ -1,6 +1,6 @@
 #pragma once
 // Realtime collaboration client: several editors in one "room" editing the
-// same scene. Server: server/realtime (Rust), deployed behind the tunnel at
+// same project. Server: server/realtime (Rust), deployed behind the tunnel at
 // wss://realtimeprotokol.ilmeee.com/ws. It speaks the same envelope as the
 // engine IPC bus, so this is just MessageBus + WsClientTransport with the
 // collab messages on top.
@@ -15,6 +15,10 @@
 // server ordered *before* ours must not overwrite our newer local value.
 // CollabLww tracks writes still waiting for their echo and drops exactly
 // those remote writes. Once our echo arrives, later remote writes apply.
+//
+// The client also keeps its own copy of the room (CollabStore), our writes in
+// flight included. A room holds all scenes of a project while the editor shows
+// one; the copy is what a scene is entered from (see CollabCodec.hpp).
 //
 // Threading: like MessageBus — call everything, Poll() included, from one
 // thread (the editor main loop). Callbacks fire inside Poll().
@@ -55,6 +59,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -141,7 +146,7 @@ public:
     Skip,       // superseded by one of our writes still in flight
     SkipResend, // a remote delete lost against our in-flight write: the key is
                 // gone on the server except for what we are still sending, so
-                // resend the full object to recreate it everywhere
+                // all its slots are sent again to recreate it everywhere
     OwnEcho,    // our own write coming back: already applied locally
   };
 
@@ -159,6 +164,32 @@ private:
 
   std::unordered_map<std::string, int> pending_; // key\x1fslot ("" = delete)
   std::unordered_map<std::string, int> perKey_;  // total in flight per key
+};
+
+// The room's values as this client sees them. Pure data, unit-tested.
+class CollabStore {
+public:
+  void Reset(const std::vector<CollabOp> &state);
+  void Clear();
+  void Put(const std::string &key, const std::string &slot, json data);
+  void Erase(const std::string &key);
+  bool Has(const std::string &key) const { return keys_.contains(key); }
+  // nullptr when there is no such value.
+  const json *Find(const std::string &key, const std::string &slot) const;
+  // The values of every key `want` accepts, as writes in replay order (keys as
+  // they were created, "data" before "xform").
+  std::vector<CollabOp> Ops(const std::function<bool(const std::string &key)> &want) const;
+  std::vector<std::string> Keys(const std::function<bool(const std::string &key)> &want) const;
+  // Changes when a key appears or goes away (not on every write).
+  std::uint64_t KeysRevision() const { return revision_; }
+
+private:
+  struct Entry {
+    std::uint64_t order = 0;
+    std::map<std::string, json> slots;
+  };
+  std::unordered_map<std::string, Entry> keys_;
+  std::uint64_t nextOrder_ = 0, revision_ = 0;
 };
 
 class CollabClient {
@@ -189,6 +220,8 @@ public:
   bool Delete(const std::string &key);
   bool SetPresence(json data);
   bool HasPending(const std::string &key) const { return lww_.HasPending(key); }
+  // The room right now, writes of ours still in flight included.
+  const CollabStore &Store() const { return store_; }
 
   // ---- chat ----------------------------------------------------------------
   // False when not joined or the server has no chat (too old). `done` fires
@@ -249,7 +282,8 @@ public:
   std::function<void(const std::vector<CollabOp> &state, bool fresh)> onJoined;
   // A remote write that should be applied (already filtered by CollabLww).
   std::function<void(const CollabOp &op)> onOp;
-  // See CollabLww::Verdict::SkipResend.
+  // A remote delete lost against our write in flight; the client sent the
+  // whole key again (see CollabLww::Verdict::SkipResend).
   std::function<void(const std::string &key)> onResend;
   // Peer list or a peer's presence changed.
   std::function<void()> onPeersChanged;
@@ -281,6 +315,7 @@ private:
   std::vector<CollabPeer> peers_;
   std::unordered_map<std::string, CollabLock> locks_;
   CollabLww lww_;
+  CollabStore store_;
   // chat
   std::vector<CollabChatMessage> chat_;
   bool chatSupported_ = false, chatMore_ = false, chatLoadingOlder_ = false;
@@ -301,7 +336,8 @@ private:
 struct CollabRoomInfo {
   std::string name;
   std::vector<std::pair<std::string, std::uint32_t>> peers; // name, color
-  std::size_t objects = 0;
+  std::size_t objects = 0; // over all scenes
+  std::vector<std::string> scenes; // project-relative paths; empty = older server
   std::uint64_t seq = 0;
   std::uint64_t updatedUnix = 0;
   // Project files published for this workspace (see ProjectSync.hpp);

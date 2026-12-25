@@ -2272,6 +2272,12 @@ void MainWindow::EnsureSceneLoaded() {
       ? (debug2D ? "<standalone-2d>" : "<standalone-3d>") : activeProject;
   if (loadedSceneProject == desired) return;
 
+  // Another project: the room would take the old scene's objects for deleted.
+  if (collab && collab->State() != ilmeee::net::CollabState::Offline) {
+    PushMessage("[WARNING] Realtime collab: left room '" + std::string(collabRoom) +
+                "', another project was opened");
+    StopCollab();
+  }
   sceneRenderer->ClearMeshes3D();
   projectHandler.currentScene.objects.clear();
   const bool is2D =
@@ -2329,7 +2335,6 @@ void MainWindow::EnsureSceneLoaded() {
   if (loadedSceneProject == desired) {
     pendingScene.clear();
     pendingSceneAsk = pendingSceneGo = false;
-    collabReturnScene.clear();
     StartEditorSession();
     MarkSceneSaved();
   }
@@ -4325,7 +4330,12 @@ bool MainWindow::Save3DSceneToPath(const std::string &targetPath) {
   }
   const std::string filename = dstPath.filename().string();
 
-  if (ilmeee::SaveScene(targetPath, scene)) {
+  CollabBeginFileWrite(); // no file sync between the write and the note
+  const bool saved = ilmeee::SaveScene(targetPath, scene);
+  if (saved)
+    CollabNoteSharedSave(targetPath);
+  CollabEndFileWrite();
+  if (saved) {
     ::Log("Saved 3D scene to " + targetPath, Debug::LogLevel::SUCCESS);
     if (std::error_code ec; targetPath == projectHandler.currentScenePath ||
                             fs::equivalent(targetPath, projectHandler.currentScenePath, ec))
@@ -4414,14 +4424,20 @@ bool MainWindow::SaveAs3DScene() {
     if (!Save3DSceneToPath(chosen.string()))
       return false;
 
-    // The room keeps working on the scene it was joined with.
-    if (chosen != fs::path(projectHandler.currentScenePath))
-      CollabLeaveForScene(SceneRelPath(chosen.string()));
+    // The room keeps the old scene as it is and gets the new one as well.
+    const bool newRoomScene =
+        CollabJoined() && chosen != fs::path(projectHandler.currentScenePath);
+    if (newRoomScene && !collabMergePending && !collabResetPending)
+      CollabSync(true);
     projectHandler.currentScenePath = chosen.string();
     projectHandler.currentSceneName = chosen.stem().string();
     // Same Canvas, new file: don't read it back (that drops the selection).
     gameUiScene = projectHandler.projectPath + '\n' + projectHandler.currentScenePath;
     MarkSceneSaved();
+    if (newRoomScene) {
+      collabTakeRoom = false;
+      CollabEnterScene();
+    }
     if (!projectHandler.projectPath.empty()) {
       projectHandler.rootAsset =
           projectHandler.BuildAssetTree(projectHandler.projectPath);

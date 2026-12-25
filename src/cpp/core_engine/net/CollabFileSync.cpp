@@ -55,6 +55,7 @@ void CollabFileSync::Start(const CollabFileSyncOptions &options) {
     std::lock_guard<std::mutex> lock(mutex_);
     remoteEvents_.clear();
     out_.clear();
+    shared_.clear();
     status_ = {};
     status_.running = true;
     status_.phase = "Starting";
@@ -179,6 +180,11 @@ void CollabFileSync::SaveBase() {
     }
   }
   fs::rename(tmp, file, ec);
+}
+
+void CollabFileSync::NoteShared(const std::string &path, const std::string &hash) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  shared_[path] = hash;
 }
 
 bool CollabFileSync::ApplyRemoteEvents() {
@@ -316,6 +322,18 @@ void CollabFileSync::Round(bool fullRefresh) {
   for (const auto &[p, f] : remote_)
     remote.push_back(f);
   FileSyncPlan plan = PlanFileSync(local, remote, base_);
+  if (!plan.conflicts.empty()) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::erase_if(plan.conflicts, [&](const SyncFile &rf) {
+      const auto s = shared_.find(rf.path);
+      const auto lf = std::find_if(local.begin(), local.end(),
+                                   [&](const SyncFile &f) { return f.path == rf.path; });
+      if (s == shared_.end() || lf == local.end() || lf->hash != s->second)
+        return false; // changed some other way: keep both
+      plan.upload.push_back(*lf);
+      return true;
+    });
+  }
 
   bool uploadsAllowed;
   {

@@ -403,6 +403,22 @@ async fn room_list_needs_token_and_reports_rooms() {
         .await;
     a.expect("op").await;
     a.expect("op").await;
+    // a second scene in the same room, open in Alice's editor
+    let p = "s0123456789abcdef/";
+    let path = "scenes/character.ilmeeescene";
+    a.event(
+        "op",
+        json!({"key":format!("{p}scene"),"slot":"data","data":{"path":path}}),
+    )
+    .await;
+    a.event(
+        "op",
+        json!({"key":format!("{p}o1"),"slot":"data","data":{}}),
+    )
+    .await;
+    a.expect("op").await;
+    a.expect("op").await;
+    a.event("presence", json!({"scene": path})).await;
     let mut b = Client::connect(s.addr).await;
     b.hello("sekret").await;
     b.join("beta", "Bob").await;
@@ -413,10 +429,20 @@ async fn room_list_needs_token_and_reports_rooms() {
     let rooms = body["rooms"].as_array().unwrap();
     assert_eq!(rooms.len(), 2);
     let alpha = rooms.iter().find(|r| r["name"] == "alpha").unwrap();
-    assert_eq!(alpha["objects"], 1); // "env" is not an object
+    assert_eq!(alpha["objects"], 2); // "env" is not an object
+    assert_eq!(
+        alpha["scenes"],
+        json!([
+            {"path": "scenes/main.ilmeeescene", "objects": 1},
+            {"path": path, "objects": 1},
+        ])
+    );
+    assert_eq!(alpha["peers"][0]["scene"], path);
     assert_eq!(alpha["peers"][0]["name"], "Alice");
     let beta = rooms.iter().find(|r| r["name"] == "beta").unwrap();
     assert_eq!(beta["objects"], 0);
+    assert_eq!(beta["scenes"], json!([]));
+    assert_eq!(beta["peers"][0]["scene"], Value::Null);
     s.stop().await;
 }
 

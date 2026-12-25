@@ -163,8 +163,8 @@ static void TestPaint(const Landmarks &marks) {
   CHECK(face.w == 2048 && b.painted.size() == 1 && b.painted[0] > 1000);
   CHECK(colorAt(m, face, "Face", cheekL) == green && colorAt(m, face, "Face", cheekR) != green);
   CHECK(colorAt(m, face, "Face", marks.at("chin")) != green);
-  // About the area of that disc: 4.3 texture widths per metre.
-  CHECK(std::abs((double)b.painted[0] / (3.1416 * 0.01 * 0.01 * std::pow(4.3 * 2048, 2)) - 1.0) < 0.25);
+  // About the area of that disc: ~4.3..4.8 texture widths per metre depending on midface compression.
+  CHECK(std::abs((double)b.painted[0] / (3.1416 * 0.01 * 0.01 * std::pow(4.3 * 2048, 2)) - 1.0) < 0.35);
 
   // Mirrored, filled, following a sculpted shape; below it another surface.
   bake({{"sculpt", json::array({{{"tool", "move"}, {"anchor", "cheek_l"}, {"radius", 0.04}, {"delta", {0.012, 0, 0}}}})},

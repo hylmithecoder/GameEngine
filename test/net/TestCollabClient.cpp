@@ -335,6 +335,61 @@ static void TestChatAndVoice() {
   CHECK(!a.client.SendVoice(2, 1, payload, sizeof payload));
 }
 
+static void TestSceneKeys() {
+  const std::string home = collab::kDefaultRoomScene;
+  const std::string other = "scenes/character.ilmeeescene";
+  CHECK(collab::ScenePrefix(home, home).empty());
+  CHECK(collab::ScenePrefix("", home).empty());
+  const std::string p = collab::ScenePrefix(other, home);
+  CHECK(p.size() == collab::kScenePrefixLen && p.front() == 's' && p.back() == '/');
+  CHECK(p != collab::ScenePrefix("scenes/b.ilmeeescene", home));
+  // Part of the protocol: every editor must compute the same one.
+  CHECK(collab::ScenePrefix("a", home) == "saf63dc4c8601ec8c/");
+  // A room made for `other` (single-scene days): then main is the prefixed one.
+  CHECK(collab::ScenePrefix(other, other).empty() && !collab::ScenePrefix(home, other).empty());
+
+  const std::string key = p + collab::ObjectKey(0x12);
+  CHECK(collab::KeyPrefix(key) == p);
+  CHECK(collab::ParseObjectKey(collab::LocalKey(key)) == 0x12);
+  CHECK(collab::ParseObjectKey(key) == 0); // older editors skip it
+  for (const char *plain : {"env", "ui", "scene", "o0000000000000012", "s0123456789abcdef",
+                            "s0123456789abcdef/", "s0123456789ABCDEF/env"}) {
+    CHECK(collab::KeyPrefix(plain).empty());
+    CHECK(collab::LocalKey(plain) == plain);
+  }
+
+  IlmeeeScene canvas, back;
+  SceneEntity root;
+  root.kind = PrimitiveKind::Canvas;
+  root.name = "Canvas";
+  canvas.entities.push_back(root);
+  CHECK(collab::DecodeCanvas(collab::EncodeCanvas(canvas), back));
+  CHECK(back.entities.size() == 1 && back.entities[0].kind == PrimitiveKind::Canvas);
+  CHECK(!collab::DecodeCanvas({{"blob", "!"}}, back));
+}
+
+static void TestStore() {
+  CollabStore s;
+  auto all = [](const std::string &) { return true; };
+  s.Put("b", "xform", 1);
+  s.Put("b", "data", 2);
+  s.Put("a", "data", 3);
+  auto ops = s.Ops(all);
+  CHECK(ops.size() == 3 && ops[0].key == "b" && ops[0].slot == "data" && ops[1].slot == "xform" &&
+        ops[2].key == "a");
+  const auto rev = s.KeysRevision();
+  s.Put("a", "data", 4); // a write to a known key is not a new key
+  CHECK(s.KeysRevision() == rev && *s.Find("a", "data") == 4);
+  CHECK(!s.Find("a", "xform") && !s.Find("zz", "data"));
+  s.Erase("b");
+  CHECK(s.KeysRevision() != rev && !s.Has("b"));
+  s.Put("b", "data", 5); // written again: now last, as on the server
+  CHECK(s.Keys(all) == (std::vector<std::string>{"a", "b"}));
+  CHECK(s.Ops([](const std::string &k) { return k == "b"; }).size() == 1);
+  s.Clear();
+  CHECK(s.Ops(all).empty());
+}
+
 static void TestHttpBase() {
   CHECK(CollabHttpBase("wss://realtimeprotokol.ilmeee.com/ws") ==
         "https://realtimeprotokol.ilmeee.com");
@@ -430,6 +485,53 @@ static void TestOnline() {
     CHECK(Pump([&] { return a.client.Locks().count(lk) == 0; }, a, b, c));
   }
 
+  // two scenes in one room: same object id, separate values and locks
+  {
+    const std::string scene = "scenes/character.ilmeeescene";
+    const std::string p = collab::ScenePrefix(scene, collab::kDefaultRoomScene);
+    CHECK(a.client.Put(p + collab::kSceneKey, collab::kSlotData, {{"path", scene}}));
+    CHECK(a.client.Put(p + key, collab::kSlotXform, collab::EncodeXform(xa)));
+    CHECK(b.client.Put(key, collab::kSlotXform, collab::EncodeXform(xb)));
+    CHECK(a.client.Store().Has(p + key)); // known before the echo
+    auto same = [&](const CollabClient &c) {
+      const json *mine = c.Store().Find(p + key, collab::kSlotXform);
+      const json *home = c.Store().Find(key, collab::kSlotXform);
+      return mine && home && *mine == collab::EncodeXform(xa) && *home == collab::EncodeXform(xb);
+    };
+    CHECK(Pump([&] { return same(a.client) && same(b.client) && same(c.client); }, a, b, c));
+    CHECK(a.client.AcquireLock(p + key));
+    CHECK(b.client.AcquireLock(key));
+    CHECK(Pump([&] {
+      return c.client.LockHolder(p + key) == a.client.Self() &&
+             c.client.LockHolder(key) == b.client.Self();
+    }, a, b, c));
+
+    // B deletes while A's write is on its way: A's copy brings all slots back,
+    // wherever A's editor is by now.
+    CHECK(a.client.Put(p + key, collab::kSlotData, collab::EncodeEntityData(cube, 0, 0)));
+    CHECK(Pump([&] { return c.client.Store().Find(p + key, collab::kSlotData) != nullptr; }, a, b, c));
+    CHECK(b.client.Delete(p + key));
+    CHECK(a.client.Put(p + key, collab::kSlotXform, collab::EncodeXform(xb)));
+    CHECK(Pump([&] {
+      return !a.client.HasPending(p + key) && !b.client.HasPending(p + key);
+    }, a, b, c));
+    // Whichever the server saw first, everyone ends up with the same.
+    auto dump = [&](const CollabClient &c) {
+      std::string out;
+      for (const auto &op : c.Store().Ops([&](const std::string &k) { return k == p + key; }))
+        out += op.slot + op.data.dump();
+      return out;
+    };
+    CHECK(Pump([&] { return dump(a.client) == dump(b.client) && dump(b.client) == dump(c.client); },
+               a, b, c));
+
+    Peer d("Dewi", room);
+    CHECK(Pump([&] { return d.joined; }, a, b, c, d));
+    CHECK(dump(d.client) == dump(a.client) && d.client.Store().Has(p + collab::kSceneKey));
+    d.client.Stop();
+    CHECK(Pump([&] { return a.client.Peers().size() == 2; }, a, b, c));
+  }
+
   // room directory (Hub): our room is listed with its three people
   {
     const auto list = FetchCollabRooms(std::getenv("ILMEEE_RT_URL"),
@@ -440,6 +542,8 @@ static void TestOnline() {
       if (r.name == room)
         mine = &r;
     CHECK(mine && mine->peers.size() == 3);
+    // An older server sends no scene list; ours has main and character.
+    CHECK(mine && (mine->scenes.empty() || mine->scenes.size() == 2));
     if (std::getenv("ILMEEE_RT_TOKEN") && *std::getenv("ILMEEE_RT_TOKEN")) {
       const auto denied = FetchCollabRooms(std::getenv("ILMEEE_RT_URL"), "definitely-wrong");
       CHECK(!denied.ok && denied.status == 401);
@@ -481,6 +585,8 @@ int main() {
   Run("entity data codec", TestEntityCodec);
   Run("xform + environment codec", TestXformAndEnvironment);
   Run("last-writer-wins verdicts", TestLww);
+  Run("scene keys + canvas codec", TestSceneKeys);
+  Run("room copy (CollabStore)", TestStore);
   Run("http base + room list errors", TestHttpBase);
   if (std::getenv("ILMEEE_RT_URL")) {
     std::printf("online: %s (TLS %s)\n", std::getenv("ILMEEE_RT_URL"),

@@ -11,7 +11,18 @@
 //   "xform" {p:[x,y,z], r:[x,y,z], s:[x,y,z]}  parent-local, as in the file.
 // Scene settings (background, NPR, bloom) = key kEnvironmentKey, slot "data",
 // blob = a zero-entity scene.
-// The scene file the room edits = key kSceneKey (one scene per room).
+// The scene's Canvas (Game UI) = key kUiKey, slot "data", blob = a scene with
+// only the Canvas and its children. One value: the last writer wins for the
+// whole Canvas. No key = no Canvas.
+//
+// A room holds every scene of the project. The keys above belong to one scene:
+//   the room's home scene -> as they are ("o...", "env", "ui")
+//   any other scene       -> behind ScenePrefix(path): "s<16 hex>/o...", ...
+// so the same object id in two scenes (a copied scene) is two keys, with two
+// locks. <prefix> + kSceneKey, slot "data", {path} names the scene. The home
+// scene is kDefaultRoomScene unless the room has an unprefixed kSceneKey
+// (rooms made when a room held a single scene): those need no conversion, and
+// editors from before this only see the home scene and ignore the other keys.
 //
 // Two slots keep a gizmo drag cheap (only xform is sent, ~60 bytes, at a
 // throttled rate) while still letting any other edit carry the full object.
@@ -32,11 +43,38 @@ using json = nlohmann::json;
 inline constexpr const char *kSlotData = "data";
 inline constexpr const char *kSlotXform = "xform";
 inline constexpr const char *kEnvironmentKey = "env";
-// Which scene file the room works on: slot "data", {path: project-relative}.
-// Only written when it is not kDefaultRoomScene, so rooms of single-scene
-// projects look the same as before to older editors.
+inline constexpr const char *kUiKey = "ui";
+// Names a scene of the room: slot "data", {path: project-relative}. See above.
 inline constexpr const char *kSceneKey = "scene";
 inline constexpr const char *kDefaultRoomScene = "scenes/main.ilmeeescene";
+inline constexpr size_t kScenePrefixLen = 18; // "s" + 16 hex + "/"
+
+// Key prefix of `scene` (project-relative path) in a room whose home scene is
+// `home`; "" for the home scene itself. FNV-1a, the same on every platform.
+inline std::string ScenePrefix(std::string_view scene, std::string_view home) {
+  if (scene.empty() || scene == home)
+    return {};
+  uint64_t h = 14695981039346656037ull;
+  for (const char c : scene)
+    h = (h ^ (uint8_t)c) * 1099511628211ull;
+  char buf[24];
+  std::snprintf(buf, sizeof buf, "s%016llx/", (unsigned long long)h);
+  return buf;
+}
+
+// The scene prefix `key` starts with, "" for a key of the home scene.
+inline std::string_view KeyPrefix(std::string_view key) {
+  if (key.size() <= kScenePrefixLen || key[0] != 's' || key[kScenePrefixLen - 1] != '/')
+    return {};
+  for (const char c : key.substr(1, 16))
+    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+      return {};
+  return key.substr(0, kScenePrefixLen);
+}
+// `key` as its scene knows it: "s.../o12.." -> "o12..".
+inline std::string_view LocalKey(std::string_view key) {
+  return key.substr(KeyPrefix(key).size());
+}
 
 inline std::string ObjectKey(uint64_t objectId) {
   if (!objectId)
@@ -195,6 +233,21 @@ inline bool DecodeXform(const json &data, Xform &out) {
     return false;
   out = x;
   return true;
+}
+
+// ---- Canvas ----------------------------------------------------------------
+
+// `canvas`: a scene holding only the Canvas (AppendGameUIToScene on an empty one).
+inline json EncodeCanvas(const IlmeeeScene &canvas) {
+  return {{"blob", Base64Encode(SaveSceneToBytes(canvas))}};
+}
+
+inline bool DecodeCanvas(const json &data, IlmeeeScene &out) {
+  if (!data.is_object())
+    return false;
+  std::string bytes;
+  return Base64Decode(data.value("blob", std::string()), bytes) &&
+         LoadSceneFromBytes(bytes, out);
 }
 
 // ---- scene settings -------------------------------------------------------

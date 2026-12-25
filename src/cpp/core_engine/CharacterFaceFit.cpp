@@ -33,6 +33,11 @@ const Contour kContours[] = {
 
 // Sliders for lids and lips.
 constexpr const char *kDetails[] = {"eye_width", "eye_open", "eye_lid_flat", "mouth_height", "mouth_smile"};
+// Tunable default face proportion ratios (non-destructive; 0 = original base mesh).
+constexpr const char *kProportions[] = {
+    "midface_compression", "lower_third_height", "buccal_cheek_fullness",
+    "chin_roundness",      "chin_tuck",          "nose_height",
+    "nose_upturn",         "eye_aspect",         "brow_height"};
 float Slider(const std::map<std::string, float> &morphs, const char *id) {
   const auto it = morphs.find(id);
   return it == morphs.end() ? 0.0f : it->second;
@@ -127,6 +132,11 @@ bool HasContour(const std::map<std::string, float> &faceMorphs) {
 bool HasDetail(const FaceFit &fit, const std::map<std::string, float> &faceMorphs) {
   return !fit.lidTop.empty() || fit.mouthHalf != 0.0f || fit.mouthY != 0.0f || fit.mouthCorner != 0.0f ||
          std::any_of(std::begin(kDetails), std::end(kDetails),
+                     [&](const char *id) { return Slider(faceMorphs, id) != 0.0f; });
+}
+
+bool HasProportion(const std::map<std::string, float> &faceMorphs) {
+  return std::any_of(std::begin(kProportions), std::end(kProportions),
                      [&](const char *id) { return Slider(faceMorphs, id) != 0.0f; });
 }
 
@@ -599,23 +609,212 @@ glm::vec3 DetailField::EyeOffset(const glm::vec3 &p) const {
   return Along(p, (glm::vec2(std::abs(p.x), p.y) - from) * (eyeScale_ - 1.0f));
 }
 
+FaceProportionField::FaceProportionField(const FaceShape &now, const std::map<std::string, float> &faceMorphs,
+                                         const HeadCurves *head)
+    : now_(now),
+      midface_(Slider(faceMorphs, "midface_compression")),
+      lowerThird_(Slider(faceMorphs, "lower_third_height")),
+      buccal_(Slider(faceMorphs, "buccal_cheek_fullness")),
+      chinRound_(Slider(faceMorphs, "chin_roundness")),
+      chinTuck_(Slider(faceMorphs, "chin_tuck")),
+      noseHeight_(Slider(faceMorphs, "nose_height")),
+      noseUpturn_(Slider(faceMorphs, "nose_upturn")),
+      eyeAspect_(Slider(faceMorphs, "eye_aspect")),
+      browHeight_(Slider(faceMorphs, "brow_height")) {
+  if (head && head->Valid()) {
+    hasHead_ = true;
+    jawRow_ = head->jawRow;
+    neckRow_ = head->neckRow;
+  }
+}
+
+glm::vec3 FaceProportionField::Offset(const glm::vec3 &p, glm::vec2 at, bool isEyePatch) const {
+  const float size = now_.Height();
+  if (!(size > 1e-5f))
+    return glm::vec3(0.0f);
+  const float unit = size / 0.097f;
+  const float level = (p.y - now_.chinY) / size;
+  const float ax = std::abs(p.x);
+  const float side = p.x < 0.0f ? -1.0f : 1.0f;
+  const float zRel = (p.z - now_.eyeZ) / unit;
+
+  // Strict neck seam protection: zero at and below neckRow so base neck & torso never move.
+  float neckMask = 1.0f;
+  if (!isEyePatch) {
+    if (hasHead_ && at.y >= 0.0f)
+      neckMask = 1.0f - Smooth(jawRow_ + 0.65f, neckRow_ - 0.06f, at.y);
+    else
+      neckMask = Smooth(-0.18f, 0.0f, level);
+  }
+  if (neckMask <= 0.0f)
+    return glm::vec3(0.0f);
+
+  // Protect outer cranium top & back so hair placement stays safe; full 1.0 across front face & eye corners.
+  const float frontMask = isEyePatch ? 1.0f : Smooth(-0.072f, -0.022f, zRel);
+  const float craniumMask = isEyePatch ? 1.0f : (1.0f - Smooth(1.48f, 1.72f, level));
+  if (!isEyePatch && (zRel < -0.118f || level > 1.72f))
+    return glm::vec3(0.0f);
+
+  float dx = 0.0f, dy = 0.0f, dz = 0.0f;
+
+  // 1. Midface compression: lowers eye band & compacts silhouette while keeping top cranium fixed.
+  if (midface_ != 0.0f) {
+    if (isEyePatch) {
+      dy += -0.0125f * unit * midface_;
+    } else {
+      const float eyeBand = Smooth(0.42f, 0.80f, level) * (1.0f - Smooth(1.38f, 1.68f, level));
+      dy += -0.0125f * unit * midface_ * eyeBand * frontMask * neckMask;
+      // Gentle compact widening across front/mid face silhouette (zero at temples/cranium & neck).
+      const float compactY = Smooth(0.14f, 0.42f, level) * (1.0f - Smooth(0.92f, 1.28f, level));
+      const float compactZ = Smooth(-0.088f, -0.032f, zRel);
+      dx += side * ax * (0.048f * midface_) * compactY * compactZ * neckMask;
+    }
+  }
+
+  // 5a. Eye opening aspect (wider horizontal almond-round + slightly less tall vertical).
+  // Applied identically to Face eye opening/rims/lashes and recessed Eyes patch for perfect sync.
+  if (eyeAspect_ != 0.0f) {
+    const float ex = ax - now_.eyeDistance * 0.5f;
+    const float ey = p.y - now_.eyeY;
+    const float r = std::hypot(ex / (0.0275f * unit), ey / (0.0255f * unit));
+    const float region = isEyePatch
+                             ? (1.0f - Smooth(1.05f, 1.80f, r))
+                             : ((1.0f - Smooth(0.95f, 1.65f, r)) * Smooth(0.004f * unit, 0.014f * unit, ax) *
+                                Smooth(-0.045f, -0.020f, zRel));
+    if (region > 0.0f) {
+      // Slightly wider toward outer corner, gently trimmed vertically.
+      const float localDx = (0.14f * ex + 0.0014f * unit) * eyeAspect_ * region * neckMask;
+      const float localDy = -0.12f * ey * eyeAspect_ * region * neckMask;
+      // Follow cheek curvature backward slightly when outer corner widens so lashes never float.
+      const float outerFollow = Smooth(0.0f, 0.024f * unit, ex);
+      const float localDz = -0.24f * localDx * outerFollow;
+      dx += side * localDx;
+      dy += localDy;
+      dz += localDz;
+    }
+  }
+
+  if (isEyePatch)
+    return glm::vec3(dx, dy, dz);
+
+  // 1b. Lower third height (negative = shorter lower third; raises chin & raises mouth closer to nose).
+  const float shorten = -lowerThird_;
+  if (lowerThird_ != 0.0f) {
+    // Gentle chin lift across the front & lower symphysis; tapers smoothly back so the throat stays clean.
+    const float chinFront = Smooth(-0.072f, -0.012f, zRel);
+    const float chinLift = (1.0f - Smooth(0.32f, 0.70f, level)) * chinFront * neckMask;
+    dy += 0.0086f * unit * shorten * chinLift;
+
+    // Gentle rear jaw angle elevation (strictly below ear/cranium & above neckRow) to stay proportional to shorter face.
+    const float rearJaw = Smooth(-0.112f, -0.078f, zRel) * (1.0f - Smooth(-0.068f, -0.042f, zRel)) *
+                          Smooth(0.032f, 0.052f, ax / unit) * (1.0f - Smooth(0.42f, 0.68f, level));
+    dy += 0.0068f * unit * shorten * rearJaw * neckMask;
+
+    // Extra mouth upward shift (lips + inner rim + mouth cavity move together, no clipping).
+    const float mouthLv = now_.HasMouth() ? (now_.mouthY / size) : 0.33f;
+    const float mouthZ = Smooth(-0.048f, -0.018f, zRel);
+    const float mouthX = 1.0f - Smooth(0.020f, 0.048f, ax / unit);
+    const float mouthY = Gauss(level, mouthLv, 0.16f);
+    dy += 0.0095f * unit * shorten * mouthY * mouthX * mouthZ * neckMask;
+  }
+
+  // 2. Buccal cheek fullness: convex outward silhouette peaking at mouth/cheek height, tapering softly to small chin.
+  if (buccal_ != 0.0f) {
+    const float buccalY =
+        Gauss(level, 0.39f, 0.21f) * Smooth(0.14f, 0.29f, level) * (1.0f - Smooth(0.72f, 1.00f, level));
+    const float buccalSide = Smooth(0.016f, 0.038f, ax / unit);
+    const float buccalOutZ = Smooth(-0.088f, -0.028f, zRel);
+    dx += side * 0.0096f * unit * buccal_ * buccalY * buccalSide * buccalOutZ * neckMask;
+
+    const float buccalPad = Gauss(ax / unit, 0.044f, 0.020f) * Smooth(0.020f, 0.036f, ax / unit) *
+                            Smooth(-0.048f, -0.008f, zRel);
+    dz += 0.0046f * unit * buccal_ * buccalY * buccalPad * neckMask;
+  }
+
+  // 4a. Chin tuck: pulls chin & lower symphysis slightly backward (-Z) in side profile.
+  if (chinTuck_ != 0.0f) {
+    const float tuckY = 1.0f - Smooth(0.06f, 0.28f, level);
+    const float tuckX = 1.0f - Smooth(0.018f, 0.052f, ax / unit);
+    const float tuckZ = Smooth(-0.050f, -0.008f, zRel);
+    dz -= 0.0076f * unit * chinTuck_ * tuckY * tuckX * tuckZ * neckMask;
+  }
+
+  // 4b. Chin roundness: softens sharp V tip into a small rounded chin + smooths chin-to-neck underside without stepping.
+  if (chinRound_ != 0.0f || lowerThird_ != 0.0f) {
+    if (chinRound_ != 0.0f) {
+      const float tipCenter = (1.0f - Smooth(0.0f, 0.09f, level)) *
+                              (1.0f - Smooth(0.004f, 0.018f, ax / unit)) * Smooth(-0.035f, -0.005f, zRel);
+      dy += 0.0008f * unit * chinRound_ * tipCenter * neckMask;
+
+      const float tipFlank = Gauss(level, 0.07f, 0.06f) * Smooth(0.002f, 0.010f, ax / unit) *
+                             (1.0f - Smooth(0.018f, 0.034f, ax / unit)) * Smooth(-0.055f, -0.008f, zRel);
+      dx += side * 0.0018f * unit * chinRound_ * tipFlank * neckMask;
+    }
+
+    // Gentle, bump-free rounding strictly between jawRow and neckRow (0 at jawRow and 0 at neckRow).
+    if (hasHead_ && at.y > jawRow_ && at.y < neckRow_) {
+      const float u = glm::clamp((at.y - jawRow_) / std::max(neckRow_ - jawRow_, 1e-4f), 0.0f, 1.0f);
+      const float underArc = std::sin(3.14159265f * u) * (1.0f - 0.30f * u) * Smooth(-0.088f, -0.022f, zRel);
+      dy += (0.0044f * shorten + 0.0032f * chinRound_) * unit * underArc;
+      dz -= 0.0020f * unit * chinRound_ * underArc;
+    }
+  }
+
+  // 3a. Nose height: raises nose tip & base closer to lower eyelid line.
+  const float noseLv = now_.noseLevel > 0.3f ? now_.noseLevel : 0.64f;
+  if (noseHeight_ != 0.0f) {
+    const float noseMask =
+        Gauss(ax / unit, 0.0f, 0.015f) * Gauss(level, noseLv, 0.16f) * Smooth(-0.020f, 0.005f, zRel) * neckMask;
+    dy += 0.0068f * unit * noseHeight_ * noseMask;
+  }
+
+  // 3b. Nose upturn: short gently concave bridge, minimal front ridge, petite softly upturned button tip.
+  if (noseUpturn_ != 0.0f) {
+    const float noseX = Gauss(ax / unit, 0.0f, 0.012f) * Smooth(-0.020f, 0.002f, zRel) * neckMask;
+    // Gentle concave bridge scoop & reduced front bridge protrusion.
+    dz -= 0.0026f * unit * noseUpturn_ * noseX * Gauss(level, 0.83f, 0.12f);
+    // Petite soft upturned button tip (lifted smoothly, slightly pulled back so it never looks sharp/beaky).
+    const float tipX = Gauss(ax / unit, 0.0f, 0.0095f) * Smooth(-0.015f, 0.004f, zRel) * neckMask;
+    const float tipY = Gauss(level, noseLv + 0.03f, 0.095f);
+    dy += 0.0024f * unit * noseUpturn_ * tipX * tipY;
+    dz -= 0.0014f * unit * noseUpturn_ * tipX * tipY;
+    // Slight tuck under the nose tip (columella) for subtle upturned button angle.
+    dz -= 0.0015f * unit * noseUpturn_ * noseX * Gauss(level, noseLv - 0.08f, 0.085f);
+  }
+
+  // 5b. Brow height: shifts brow band vertically (negative = lower brows closer to upper lid).
+  if (browHeight_ != 0.0f) {
+    const float browY = Smooth(1.17f, 1.30f, level) * (1.0f - Smooth(1.48f, 1.66f, level));
+    const float browX = 1.0f - Smooth(0.055f, 0.082f, ax / unit);
+    const float browZ = Smooth(-0.045f, -0.010f, zRel);
+    dy += 0.0135f * unit * browHeight_ * browY * browX * browZ * craniumMask;
+  }
+
+  return glm::vec3(dx, dy, dz);
+}
+
 void ImproveFit(FaceFit &fit, const FaceShape &target, const FaceShape &now, bool curves) {
   if (fit.Empty())
     fit.width = fit.profile = std::vector<float>((size_t)FaceFit::kKnots, 0.0f);
   const float size = now.Height();
   const auto limit = [](float v) { return glm::clamp(v, -FaceFit::kMost, FaceFit::kMost); };
-  std::vector<float> width = fit.width;
+  std::vector<float> width = fit.width, profile = fit.profile;
+  const float pGain = curves ? 0.48f : 1.0f;
   for (int i = 0; i < FaceFit::kKnots; ++i) {
     // The tip of the chin has no width to speak of: it follows the row above.
     const float level = std::max(FaceFit::Level(i), 0.05f);
     width[(size_t)i] += (FaceShape::At(target.halfWidth, level) - FaceShape::At(now.halfWidth, level)) / size;
-    fit.profile[(size_t)i] = limit(fit.profile[(size_t)i] + (FaceShape::At(target.profile, level) -
+    profile[(size_t)i] = limit(profile[(size_t)i] + pGain * (FaceShape::At(target.profile, level) -
                                                              FaceShape::At(now.profile, level)) / size);
   }
-  for (int i = 0; i < FaceFit::kKnots; ++i) // no wavy outlines
+  for (int i = 0; i < FaceFit::kKnots; ++i) { // no wavy outlines or profile ringing
     fit.width[(size_t)i] = limit(curves ? width[(size_t)i] // smoothed by HeadField
                                         : 0.5f * width[(size_t)i] + 0.25f * width[(size_t)std::max(i - 1, 0)] +
                                               0.25f * width[(size_t)std::min(i + 1, FaceFit::kKnots - 1)]);
+    const float s = curves ? 0.12f : 0.0f;
+    fit.profile[(size_t)i] = limit((1.0f - 2.0f * s) * profile[(size_t)i] + s * profile[(size_t)std::max(i - 1, 0)] +
+                                   s * profile[(size_t)std::min(i + 1, FaceFit::kKnots - 1)]);
+  }
   fit.eyes = glm::clamp(fit.eyes + (target.eyeDistance - now.eyeDistance) * 0.5f / size, -0.12f, 0.12f);
   const auto step = [&](float &v, float wanted, float is) {
     v = glm::clamp(v + (wanted - is) / size, -0.2f, 0.2f);

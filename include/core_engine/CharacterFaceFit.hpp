@@ -38,6 +38,8 @@ FaceFit FaceFitFromJson(const nlohmann::json &json); // throws std::runtime_erro
 bool HasContour(const std::map<std::string, float> &faceMorphs);
 // Whether eyes or mouth change their shape: DetailField has something to do.
 bool HasDetail(const FaceFit &fit, const std::map<std::string, float> &faceMorphs);
+// Whether any tunable face proportion ratio is non-zero.
+bool HasProportion(const std::map<std::string, float> &faceMorphs);
 
 // The curves a head is built from (scripts/anime_template_head_v2.py): outline
 // from the front, jaw line, middle line. Templates without them are bent by
@@ -136,6 +138,36 @@ private:
   std::vector<float> top_, bottom_;
   float eyeScale_ = 1.0f, lidDrop_ = 0.0f, cell_ = 0.0f;
   std::vector<float> depth_;
+};
+
+// Tunable face proportion field (non-destructive; zero when all sliders are 0).
+// Operates strictly on front/lower face & eye patches: preserves base neck seam
+// (row >= neckRow / Skin) and upper/rear cranium so body and hair stay intact.
+class FaceProportionField {
+public:
+  FaceProportionField(const FaceShape &now, const std::map<std::string, float> &faceMorphs,
+                      const HeadCurves *head = nullptr);
+  // `at`: parametric (theta, row) on anime_v2; row < 0 uses world-space fallback.
+  // `isEyePatch`: true for the recessed Eyes mesh so it stays locked to the eye opening.
+  glm::vec3 Offset(const glm::vec3 &p, glm::vec2 at = {0.0f, -1.0f}, bool isEyePatch = false) const;
+  float EyeScale() const { return eyeScale_; }
+  float LidDrop() const { return lidDrop_; }
+
+private:
+  FaceShape now_;
+  float midface_ = 0.0f;    // + compresses midface vertically & compacts face silhouette
+  float lowerThird_ = 0.0f; // - shortens lower third & raises mouth closer to nose
+  float buccal_ = 0.0f;     // + adds convex lower cheek fullness at mouth height
+  float chinRound_ = 0.0f;  // + rounds chin tip & smooths chin-to-neck underside curve
+  float chinTuck_ = 0.0f;   // + tucks chin slightly backward (-Z)
+  float noseHeight_ = 0.0f; // + raises nose tip closer to lower eyelid
+  float noseUpturn_ = 0.0f; // + short concave bridge, minimal front ridge, upturned button tip
+  float eyeAspect_ = 0.0f;  // + wider horizontal almond-round eye opening
+  float browHeight_ = 0.0f; // - lowers brows closer to upper eyelid
+  float jawRow_ = 11.0f, neckRow_ = 12.0f;
+  bool hasHead_ = false;
+  float eyeScale_ = 1.0f;
+  float lidDrop_ = 0.0f;
 };
 
 // One step towards `target`, which has the size of `now`.

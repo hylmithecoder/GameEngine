@@ -3777,7 +3777,10 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
       }
     }
     const fs::path resolved = fs::weakly_canonical(candidate, ec);
-    if (ec || resolved.empty() || !fs::is_regular_file(resolved, ec))
+    // A scene of the collab room can be opened before its file is here.
+    if (ec || resolved.empty() ||
+        (!fs::is_regular_file(resolved, ec) &&
+         !(CollabJoined() && CollabHasScene(SceneRelPath(resolved.string())))))
       return Error("Scene file not found: " + reqPath);
     auto rIt = root.begin();
     auto tIt = resolved.begin();
@@ -3813,7 +3816,7 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
     if (!Optional(args, "copyCurrent", copy) || !Optional(args, "open", open) ||
         !Optional(args, "startScene", start))
       return Error("copyCurrent, open and startScene must be true or false");
-    if (open && SceneDirty())
+    if (open && !CollabJoined() && SceneDirty()) // in a room it is saved on the way
       return Error("The open scene has unsaved changes; call save_scene first, or pass "
                    "open=false");
     if (!CreateSceneFile(sceneName, copy, rel, error))

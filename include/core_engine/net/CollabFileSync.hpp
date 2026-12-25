@@ -15,6 +15,8 @@
 //                                       to .ilmeee/collab-trash/, never lost)
 //     changed on both sides          -> keep both: ours becomes a
 //                                       "<name>.conflict-<who>-<time>.<ext>"
+//                                       (not a scene saved in the room, whose
+//                                       content everyone has: see NoteShared)
 //
 // Because the base is per server, a project edited online and then opened on
 // LAN (or offline, then online) reconciles both ways on the next join: the
@@ -101,6 +103,11 @@ public:
   void BeginLocalWrite();
   void EndLocalWrite();
 
+  // `path` was just saved with content `hash` that every peer already has live
+  // (a scene of the room). Two people saving it at once is no conflict: ours
+  // replaces the server's version instead of being kept aside.
+  void NoteShared(const std::string &path, const std::string &hash);
+
   std::vector<CollabFileEvent> Poll();
   CollabFileStatus Status() const;
 
@@ -123,6 +130,7 @@ private:
   int localWrites_ = 0;
   std::vector<json> remoteEvents_;     // guarded by mutex_
   std::vector<CollabFileEvent> out_;   // guarded by mutex_
+  std::map<std::string, std::string> shared_; // NoteShared, guarded by mutex_
   CollabFileStatus status_;            // guarded by mutex_
 
   // Worker-thread only.

@@ -221,7 +221,8 @@ static gltf::Model BakeAndCheck(const CharacterCatalog &catalog, const Character
   CharacterRecipe saved;
   CHECK(LoadCharacterRecipe(sidecar, saved, error));
   CHECK(saved.name == recipe.name && saved.presetId == recipe.presetId);
-  CHECK(saved.bodyMorphs.size() == 8 && saved.faceMorphs.size() == 28);
+  const size_t expectedFaceMorphs = catalog.FindTemplate(g_template)->faceMorphs.size();
+  CHECK(saved.bodyMorphs.size() == 8 && saved.faceMorphs.size() == expectedFaceMorphs);
   CHECK(saved.parts.size() == 7 && saved.colors.size() == 11);
   return m;
 }
@@ -236,7 +237,7 @@ static void TestCatalog(CharacterCatalog &catalog) {
   if (!t)
     return;
   CHECK(t->presets.size() == 6);
-  CHECK(t->faceMorphs.size() == 28);
+  CHECK(t->faceMorphs.size() == (g_template == "anime_v2" ? 37u : 28u));
   CHECK(t->bodyMorphs.size() == 8);
   CHECK(t->partsBySlot.size() == 7);
   for (const std::string &slot : PartSlots()) {

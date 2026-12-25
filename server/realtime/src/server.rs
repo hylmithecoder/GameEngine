@@ -414,18 +414,26 @@ impl AppState {
                         .map(|(id, p)| {
                             (
                                 *id,
-                                json!({"name": p.name, "color": p.color, "voice": p.voice.is_some()}),
+                                json!({
+                                    "name": p.name,
+                                    "color": p.color,
+                                    "voice": p.voice.is_some(),
+                                    // the scene it has open (null: older editor)
+                                    "scene": p.presence.get("scene").and_then(Value::as_str),
+                                }),
                             )
                         })
                         .collect();
                     peers.sort_by_key(|(id, _)| *id);
-                    let objects = r.state.keys.keys().filter(|k| k.starts_with('o')).count();
+                    let scenes = r.state.scenes();
+                    let objects: usize = scenes.iter().map(|s| s.objects).sum();
                     (
                         r.state.updated_unix,
                         json!({
                             "name": name,
                             "peers": peers.into_iter().map(|(_, p)| p).collect::<Vec<_>>(),
                             "objects": objects,
+                            "scenes": scenes,
                             "seq": r.state.seq,
                             "updated_unix": r.state.updated_unix,
                             "project_id": r.state.project_id,

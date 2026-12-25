@@ -112,6 +112,70 @@ CollabLww::Verdict CollabLww::Judge(const CollabOp &op, std::uint32_t self) {
   return Verdict::Apply;
 }
 
+// ---- CollabStore ----------------------------------------------------------
+
+void CollabStore::Clear() {
+  keys_.clear();
+  ++revision_;
+}
+
+void CollabStore::Reset(const std::vector<CollabOp> &state) {
+  Clear();
+  for (const auto &op : state)
+    if (!op.del && !op.key.empty() && !op.slot.empty())
+      Put(op.key, op.slot, op.data);
+}
+
+void CollabStore::Put(const std::string &key, const std::string &slot, json data) {
+  auto [it, created] = keys_.try_emplace(key);
+  if (created) {
+    it->second.order = ++nextOrder_;
+    ++revision_;
+  }
+  it->second.slots[slot] = std::move(data);
+}
+
+void CollabStore::Erase(const std::string &key) {
+  if (keys_.erase(key))
+    ++revision_;
+}
+
+const json *CollabStore::Find(const std::string &key, const std::string &slot) const {
+  const auto k = keys_.find(key);
+  if (k == keys_.end())
+    return nullptr;
+  const auto s = k->second.slots.find(slot);
+  return s == k->second.slots.end() ? nullptr : &s->second;
+}
+
+std::vector<std::string>
+CollabStore::Keys(const std::function<bool(const std::string &)> &want) const {
+  std::vector<std::pair<std::uint64_t, std::string>> found;
+  for (const auto &[key, entry] : keys_)
+    if (want(key))
+      found.emplace_back(entry.order, key);
+  std::sort(found.begin(), found.end());
+  std::vector<std::string> out;
+  out.reserve(found.size());
+  for (auto &[order, key] : found)
+    out.push_back(std::move(key));
+  return out;
+}
+
+std::vector<CollabOp>
+CollabStore::Ops(const std::function<bool(const std::string &)> &want) const {
+  std::vector<CollabOp> out;
+  for (const auto &key : Keys(want))
+    for (const auto &[slot, data] : keys_.at(key).slots) {
+      CollabOp op;
+      op.key = key;
+      op.slot = slot;
+      op.data = data;
+      out.push_back(std::move(op));
+    }
+  return out;
+}
+
 // ---- CollabClient ---------------------------------------------------------
 
 struct CollabClient::Shared {
@@ -289,6 +353,7 @@ void CollabClient::Stop() {
   self_ = 0;
   seq_ = 0;
   lww_.Reset();
+  store_.Clear();
   chat_.clear();
   chatSupported_ = chatMore_ = chatLoadingOlder_ = false;
   typing_.clear();
@@ -350,6 +415,7 @@ void CollabClient::SendJoin() {
           for (const auto &j : *it)
             state.push_back(CollabOp::FromJson(j));
         lww_.Reset();
+        store_.Reset(state);
         // Chat: the server's copy is the truth (it survives our reconnects).
         chat_.clear();
         chatSupported_ = p.contains("chat");
@@ -390,10 +456,18 @@ void CollabClient::HandleOp(const json &payload) {
   seq_ = std::max(seq_, op.seq);
   switch (lww_.Judge(op, self_)) {
   case CollabLww::Verdict::Apply:
+    if (op.del)
+      store_.Erase(op.key);
+    else if (!op.slot.empty())
+      store_.Put(op.key, op.slot, op.data);
     if (onOp)
       onOp(op);
     break;
   case CollabLww::Verdict::SkipResend:
+    // From our copy, so it also works for a scene that is not open any more.
+    // Nothing to send when our last write to the key was a delete.
+    for (const auto &own : store_.Ops([&](const std::string &k) { return k == op.key; }))
+      Put(own.key, own.slot, own.data);
     if (onResend)
       onResend(op.key);
     break;
@@ -430,9 +504,10 @@ bool CollabClient::Put(const std::string &key, const std::string &slot,
                        json data) {
   if (state_ != CollabState::Joined || !bus_ || key.empty() || slot.empty())
     return false;
-  if (!bus_->Emit("op", {{"key", key}, {"slot", slot}, {"data", std::move(data)}}))
+  if (!bus_->Emit("op", {{"key", key}, {"slot", slot}, {"data", data}}))
     return false;
   lww_.NoteSent(key, slot);
+  store_.Put(key, slot, std::move(data));
   return true;
 }
 
@@ -442,6 +517,7 @@ bool CollabClient::Delete(const std::string &key) {
   if (!bus_->Emit("op", {{"key", key}, {"del", true}}))
     return false;
   lww_.NoteSent(key, "");
+  store_.Erase(key);
   return true;
 }
 
@@ -735,6 +811,10 @@ CollabRoomList FetchCollabRooms(const std::string &wsUrl, const std::string &tok
     CollabRoomInfo info;
     info.name = r.value("name", std::string());
     info.objects = r.value("objects", std::size_t{0});
+    if (auto sc = r.find("scenes"); sc != r.end() && sc->is_array())
+      for (const auto &scene : *sc)
+        if (scene.is_object())
+          info.scenes.push_back(scene.value("path", std::string()));
     info.seq = r.value("seq", std::uint64_t{0});
     info.updatedUnix = r.value("updated_unix", std::uint64_t{0});
     if (auto id = r.find("project_id"); id != r.end() && id->is_string())

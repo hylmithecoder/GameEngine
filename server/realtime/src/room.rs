@@ -1,6 +1,7 @@
 //! Room state: an ordered last-writer-wins key/value store.
 //!
-//! The server never looks inside the data. A client writes `(key, slot, data)`
+//! The server never looks inside the data (but for `scenes`, which counts what
+//! a room holds for the room list). A client writes `(key, slot, data)`
 //! (the editor uses key = object id, slot = "data" / "xform"); the server
 //! stamps it with the next sequence number, keeps only the newest value per
 //! slot, and broadcasts it to the whole room *including the sender*. Since
@@ -16,6 +17,32 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const MAX_KEY_LEN: usize = 128;
 pub const MAX_SLOT_LEN: usize = 32;
+
+/// Scene keys of the editor (include/core_engine/CollabCodec.hpp): the room's
+/// home scene uses plain keys (`o<id>`, `env`, `ui`), every other scene the same
+/// keys behind `s<16 hex>/`. `<prefix>scene` = `{path}` names the scene.
+const SCENE_KEY: &str = "scene";
+const DEFAULT_SCENE: &str = "scenes/main.ilmeeescene";
+const SCENE_PREFIX_LEN: usize = 18;
+
+/// `"s<16 hex>/o12"` -> `("s<16 hex>/", "o12")`; a home scene key has no prefix.
+fn split_scene_key(key: &str) -> (&str, &str) {
+    let b = key.as_bytes();
+    let prefixed = b.len() > SCENE_PREFIX_LEN
+        && b[0] == b's'
+        && b[SCENE_PREFIX_LEN - 1] == b'/'
+        && b[1..SCENE_PREFIX_LEN - 1]
+            .iter()
+            .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'));
+    key.split_at(if prefixed { SCENE_PREFIX_LEN } else { 0 })
+}
+
+/// One scene of a room, for the room list.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SceneSummary {
+    pub path: String,
+    pub objects: usize,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Stored {
@@ -113,6 +140,39 @@ impl RoomState {
         Ok(op_json(self.seq, from, &op.key, "", &Value::Null, true))
     }
 
+    /// The scenes this room holds: the home scene first, then by path.
+    pub fn scenes(&self) -> Vec<SceneSummary> {
+        let path_of = |prefix: &str| {
+            self.keys
+                .get(&format!("{prefix}{SCENE_KEY}"))
+                .and_then(|slots| slots.get("data"))
+                .and_then(|v| v.data.get("path"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        };
+        let mut counts: IndexMap<&str, usize> = IndexMap::new();
+        for key in self.keys.keys() {
+            let (prefix, local) = split_scene_key(key);
+            if prefix.is_empty() && local == SCENE_KEY {
+                continue; // only says which scene is home
+            }
+            *counts.entry(prefix).or_default() += usize::from(local.starts_with('o'));
+        }
+        let mut out: Vec<(bool, SceneSummary)> = counts
+            .into_iter()
+            .filter_map(|(prefix, objects)| {
+                let path = match path_of(prefix) {
+                    Some(p) => p,
+                    None if prefix.is_empty() => DEFAULT_SCENE.to_string(),
+                    None => return None, // its name has not arrived yet
+                };
+                Some((!prefix.is_empty(), SceneSummary { path, objects }))
+            })
+            .collect();
+        out.sort_by(|a, b| (a.0, &a.1.path).cmp(&(b.0, &b.1.path)));
+        out.into_iter().map(|(_, s)| s).collect()
+    }
+
     /// Current values as ops, keys in creation order, slots in write order.
     pub fn replay(&self) -> Vec<Value> {
         let mut out = Vec::new();
@@ -168,6 +228,48 @@ mod tests {
         r.apply(1, put("a", "data", json!(9)), 10).unwrap();
         let keys: Vec<_> = r.keys.keys().cloned().collect();
         assert_eq!(keys, ["b", "a"]);
+    }
+
+    #[test]
+    fn scenes_are_counted_by_prefix() {
+        let mut r = RoomState::default();
+        assert!(r.scenes().is_empty());
+        let p = "s0123456789abcdef/";
+        for (key, data) in [
+            ("o1".to_string(), json!({})),
+            ("env".into(), json!({})),
+            (format!("{p}scene"), json!({"path": "scenes/b.ilmeeescene"})),
+            (format!("{p}o1"), json!({})),
+            (format!("{p}o2"), json!({})),
+            (format!("{p}ui"), json!({})),
+            // not a scene prefix: a key of the home scene
+            ("s0123456789ABCDEF/o3".into(), json!({})),
+            // no name yet: left out
+            ("sffffffffffffffff/o1".into(), json!({})),
+        ] {
+            r.apply(1, put(&key, "data", data), 100).unwrap();
+        }
+        let list = |r: &RoomState| -> Vec<(String, usize)> {
+            r.scenes()
+                .into_iter()
+                .map(|s| (s.path, s.objects))
+                .collect()
+        };
+        assert_eq!(
+            list(&r),
+            [
+                ("scenes/main.ilmeeescene".to_string(), 1),
+                ("scenes/b.ilmeeescene".to_string(), 2)
+            ]
+        );
+        // A room from when it held one scene names its home scene.
+        r.apply(
+            1,
+            put("scene", "data", json!({"path": "scenes/z.ilmeeescene"})),
+            100,
+        )
+        .unwrap();
+        assert_eq!(list(&r)[0], ("scenes/z.ilmeeescene".to_string(), 1));
     }
 
     #[test]
