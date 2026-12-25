@@ -40,6 +40,8 @@ set(MAIN_PROJECT_SOURCE
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/PrefabEditor.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/DialogInspector.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/AnimationEditor.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/CinematicEditor.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/SceneManager.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/AnimationControllerEditor.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/SpringBoneInspector.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/CharacterCreatorPanel.cpp
@@ -67,6 +69,9 @@ set(MAIN_PROJECT_SOURCE
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/MediaHttp.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/MediaSystem.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/SceneLoader.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/Cinematic.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/SceneFlow.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/SceneRuntime.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/GameUI.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/DialogSystem.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/MovementScript.cpp

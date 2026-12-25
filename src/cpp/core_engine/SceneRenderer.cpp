@@ -53,6 +53,7 @@ SceneRenderer::~SceneRenderer() {
       vkDestroySampler(device, dynamicSampler, nullptr);
     bloomPass.Destroy();
     DestroyOffscreenTarget(spectator);
+    DestroyOffscreenTarget(cinematicPreview);
     DestroyOffscreenResources();
 
     // Destroy pipelines
@@ -2910,6 +2911,29 @@ bool SceneRenderer::GetMesh3DColliderBounds(size_t i, glm::vec3 &min,
   return true;
 }
 
+bool SceneRenderer::IsCharacterMesh(size_t i) const {
+  if (i >= meshes3d.size() || meshes3d[i].skeleton.empty())
+    return false;
+  glm::vec3 lo, hi;
+  return GetMesh3DColliderBounds(i, lo, hi) &&
+         ilmeee::LooksUpright(lo, hi);
+}
+
+void SceneRenderer::FitColliderToMesh(size_t i,
+                                      ilmeee::ColliderComponent &collider) const {
+  glm::vec3 lo(-0.5f), hi(0.5f); // no geometry (markers): a unit cube
+  GetMesh3DColliderBounds(i, lo, hi);
+  ilmeee::FitColliderToBounds(collider, lo, hi);
+  if (collider.shape != ilmeee::ColliderShape::Capsule || !IsCharacterMesh(i))
+    return;
+  const Mesh3D &m = meshes3d[i];
+  std::vector<glm::vec3> points;
+  points.reserve(m.cpuPositions.size());
+  for (const glm::vec3 &p : m.cpuPositions)
+    points.push_back(glm::vec3(m.autoFit * glm::vec4(p, 1.0f)));
+  ilmeee::FitCapsuleToCharacter(collider, points);
+}
+
 size_t SceneRenderer::SetCollisionEnabled(size_t root, bool enabled,
                                           bool includeChildren) {
   if (root >= meshes3d.size()) return 0;
@@ -2948,15 +2972,13 @@ size_t SceneRenderer::SetCollisionEnabled(size_t root, bool enabled,
     ilmeee::ColliderComponent c = m.collider;
     c.enabled = true;
     c.isTrigger = false;
-    if (m.movable && !m.movementScript.empty())
-      c.shape = ilmeee::ColliderShape::Capsule;
+    if ((m.movable && !m.movementScript.empty()) || IsCharacterMesh(i))
+      c.shape = ilmeee::ColliderShape::Capsule; // people and NPCs
     else if (m.hasPhysics || !geometry || m.cpuIndices.size() <= 36 || m.isSprite)
       c.shape = ilmeee::ColliderShape::Box; // a cube is its own box
     else
       c.shape = ilmeee::ColliderShape::Mesh;
-    glm::vec3 lo(-0.5f), hi(0.5f);
-    GetMesh3DColliderBounds(i, lo, hi);
-    ilmeee::FitColliderToBounds(c, lo, hi);
+    FitColliderToMesh(i, c);
     c.Clamp();
     m.collider = c;
     ++changed;
@@ -2982,7 +3004,9 @@ const ilmeee::TriangleMeshCollider *SceneRenderer::GetMeshCollider(size_t i) {
   if (i >= meshes3d.size()) return nullptr;
   Mesh3D &m = meshes3d[i];
   if (m.cpuPositions.empty() || m.cpuIndices.size() < 3) return nullptr;
-  const glm::mat4 world = GetMesh3DWorldTRS(i);
+  // cpuPositions are the file's own vertices: autoFit is what brings an
+  // imported model to the size it is drawn at.
+  const glm::mat4 world = GetMesh3DWorldModel(i);
   const auto &cache = m.meshColliderCache;
   if (!cache || cache->builtFor != world || cache->source != m.cpuPositions.data() ||
       cache->sourceVertices != m.cpuPositions.size() ||
@@ -4508,6 +4532,8 @@ void SceneRenderer::SetMesh3DCameraFar(size_t i, float farP) {
 }
 
 bool SceneRenderer::HasPlayerCamera() const {
+  if (cameraOverride.active)
+    return true;
   for (const auto &m : meshes3d)
     if (m.isCamera)
       return true;
@@ -4524,26 +4550,51 @@ bool SceneRenderer::ComputePlayerCameraMatrices(float aspect, glm::mat4 &view,
       camIndex = i;
       break;
     }
-  if (!cam)
+  const CameraOverride &o = cameraOverride;
+  if (!cam && !o.active)
     return false;
 
-  glm::vec3 pos = GetMesh3DWorldPosition(camIndex);
-  glm::vec3 fwd =
-      Mesh3DLocalDirToWorld(camIndex, ForwardFromEuler(cam->userRotation));
+  glm::vec3 pos(0.0f), fwd(0.0f, 0.0f, -1.0f);
+  float fov = 60.0f, nearP = 0.1f, farP = 1000.0f, zoom2D = 1.0f, roll = 0.0f;
+  if (cam) {
+    pos = GetMesh3DWorldPosition(camIndex);
+    fwd = Mesh3DLocalDirToWorld(camIndex, ForwardFromEuler(cam->userRotation));
+    fov = cam->camFov;
+    nearP = cam->camNear;
+    farP = cam->camFar;
+  }
+  if (o.active) {
+    const float w = cam ? glm::clamp(o.weight, 0.0f, 1.0f) : 1.0f;
+    const glm::vec3 to = o.target - o.position;
+    const float distance = glm::length(to);
+    const glm::vec3 dir = distance > 1e-5f ? to / distance : fwd;
+    const glm::vec3 mixed = glm::mix(fwd, dir, w);
+    // Opposite directions cancel out halfway: turn at once instead.
+    fwd = glm::length(mixed) > 1e-3f ? glm::normalize(mixed) : dir;
+    pos = glm::mix(pos, o.position, w);
+    zoom2D = glm::mix(1.0f,
+                      std::tan(glm::radians(o.fov) * 0.5f) /
+                          std::tan(glm::radians(50.0f) * 0.5f),
+                      w);
+    fov = glm::mix(fov, o.fov, w);
+    roll = o.roll * w;
+  }
   glm::vec3 up(0.0f, 1.0f, 0.0f);
   if (std::fabs(glm::dot(fwd, up)) > 0.999f)
     up = glm::vec3(0.0f, 0.0f, 1.0f);
+  if (roll != 0.0f)
+    up = glm::vec3(glm::rotate(glm::mat4(1.0f), glm::radians(roll), fwd) *
+                   glm::vec4(up, 0.0f));
   view = glm::lookAt(pos, pos + fwd, up);
 
-  if (cam->camProjection == 1) {
-    float h = cam->camOrthoSize;
+  if (cam && cam->camProjection == 1) {
+    float h = cam->camOrthoSize * zoom2D;
     float w = h * aspect;
     // 0..1 depth: with a GL-style range Vulkan clips everything closer than
     // the middle of near..far.
-    proj = glm::orthoRH_ZO(-w, w, -h, h, cam->camNear, cam->camFar);
+    proj = glm::orthoRH_ZO(-w, w, -h, h, nearP, farP);
   } else {
-    proj = glm::perspective(glm::radians(cam->camFov), aspect, cam->camNear,
-                            cam->camFar);
+    proj = glm::perspective(glm::radians(fov), aspect, nearP, farP);
   }
   return true;
 }
@@ -5120,6 +5171,23 @@ void SceneRenderer::RenderPlayerCameraPreview() {
 
 VkDescriptorSet SceneRenderer::GetPlayerCameraPreviewDescriptor() const {
   return preview.descriptorSet;
+}
+
+VkDescriptorSet SceneRenderer::RenderCinematicPreview() {
+  constexpr int kWidth = 960, kHeight = 540;
+  glm::mat4 view, proj;
+  if (device == VK_NULL_HANDLE ||
+      !ComputePlayerCameraMatrices((float)kWidth / (float)kHeight, view, proj))
+    return VK_NULL_HANDLE;
+  if (cinematicPreview.framebuffer == VK_NULL_HANDLE &&
+      !CreateOffscreenTarget(cinematicPreview, kWidth, kHeight,
+                             /*transferSrc=*/false, /*registerImGui=*/true))
+    return VK_NULL_HANDLE;
+  SubmitOffscreenPass(
+      cinematicPreview, kWidth, kHeight,
+      [&](VkCommandBuffer cmd) { RecordWorld(cmd, view, proj, WorldView::Game); },
+      /*bloom=*/true);
+  return cinematicPreview.descriptorSet;
 }
 
 // ---------------------------------------------------------------------------

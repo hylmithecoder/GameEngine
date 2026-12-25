@@ -549,10 +549,10 @@ inline bool ReadSceneContainer(std::istream &f, IlmeeeScene &out,
   if (major != 1 || minor > kSceneFormatMinor)
     return false; // v1 only; newer minors need a newer engine
   uint32_t count = 0;
-  if (!detail::ReadU32(f, count))
+  if (!detail::ReadU32(f, count) || count > 1000000)
     return false;
   out.entities.clear();
-  out.entities.reserve(count);
+  out.entities.reserve(std::min<uint32_t>(count, 4096));
   for (uint32_t i = 0; i < count; ++i) {
     SceneEntity e;
     if (!detail::ReadString(f, e.name))
@@ -603,7 +603,7 @@ inline bool ReadSceneContainer(std::istream &f, IlmeeeScene &out,
       if (!detail::ReadF32(f, e.camFar))
         return false;
       uint32_t texCount = 0;
-      if (!detail::ReadU32(f, texCount))
+      if (!detail::ReadU32(f, texCount) || texCount > 4096)
         return false;
       e.surfaceTextures.resize(texCount);
       for (uint32_t t = 0; t < texCount; ++t) {

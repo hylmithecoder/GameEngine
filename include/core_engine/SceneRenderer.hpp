@@ -160,6 +160,9 @@ private:
   int previewHeight = 270;
   bool previewReady = false;
 
+  // Cinematic window picture, made on first use.
+  Offscreen cinematicPreview;
+
   // On-demand offscreen target for MCP World Spectator vision so captures
   // never disturb the Scene or Game viewport targets.
   Offscreen spectator;
@@ -647,6 +650,12 @@ public:
   // The box a collider is fitted to: the local bounds, with sprites made one
   // unit deep (as thin as drawn, contacts would push them along Z).
   bool GetMesh3DColliderBounds(size_t i, glm::vec3 &min, glm::vec3 &max) const;
+  // Rigged and standing upright (a person, an NPC): collides best as a
+  // capsule around the body.
+  bool IsCharacterMesh(size_t i) const;
+  // Sizes `collider` (keeping its shape) to the mesh as drawn. The one fit
+  // used by the Inspector, the Collision checkbox, MCP, scripts and physics.
+  void FitColliderToMesh(size_t i, ilmeee::ColliderComponent &collider) const;
   // World triangles of object i's Mesh collider (null when it has no CPU
   // geometry, e.g. markers). Cached until its transform/geometry changes.
   const ilmeee::TriangleMeshCollider *GetMeshCollider(size_t i);
@@ -737,6 +746,16 @@ public:
   void SetMesh3DCameraNear(size_t i, float nearP);
   void SetMesh3DCameraFar(size_t i, float farP);
 
+  // Cinematic camera: replaces the game camera while active, or mixes with
+  // it (`weight` < 1). Runtime state, never saved.
+  struct CameraOverride {
+    bool active = false;
+    glm::vec3 position{0.0f}, target{0.0f, 0.0f, -1.0f};
+    float fov = 50.0f;  // degrees; orthographic cameras: zoom, 50 = as set
+    float roll = 0.0f;  // degrees
+    float weight = 1.0f;
+  } cameraOverride;
+
   // Player-camera preview. Render the scene from the first camera object
   // into the preview target; the Scene UI shows it in a small window.
   bool HasPlayerCamera() const;
@@ -758,6 +777,9 @@ public:
   void DestroyDynamicTexture(int id);
   void RenderPlayerCameraPreview();
   VkDescriptorSet GetPlayerCameraPreviewDescriptor() const;
+  // Same picture into a target of its own (Cinematic window), so the Game tab
+  // keeps showing the game. Null without a camera.
+  VkDescriptorSet RenderCinematicPreview();
   // Render the whole viewport target (size set by SetViewportSize) from the
   // player camera in Game view — the runtime player's frame. Show it with
   // GetViewportDescriptorSet(), V flipped like the editor viewport. Returns

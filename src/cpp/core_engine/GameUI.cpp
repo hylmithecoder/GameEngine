@@ -1,4 +1,5 @@
 #include "../../../include/core_engine/GameUI.hpp"
+#include "../../../include/core_engine/Cinematic.hpp"
 #include "../../../include/core_engine/IlmeeeScene.hpp"
 #include "../../../vendor/nlohmann/json.hpp"
 #include <algorithm>
@@ -550,6 +551,68 @@ std::string DrawGameUI(
     }
   }
   return clicked;
+}
+
+bool DrawScreenOverlay(const ScreenOverlay &overlay, ImVec2 origin, ImVec2 size) {
+  if (overlay.Empty() || size.x <= 0.0f || size.y <= 0.0f) return false;
+  ImDrawList *draw = ImGui::GetWindowDrawList();
+  const ImVec2 end(origin.x + size.x, origin.y + size.y);
+  const float scale = size.y / 720.0f;
+  ImFont *font = ImGui::GetFont();
+  draw->PushClipRect(origin, end, true);
+  // 2.39:1 bars; at least a thin pair on screens that are already that wide.
+  const float bar = overlay.letterbox *
+                    std::max(size.y * 0.06f, (size.y - size.x / 2.39f) * 0.5f);
+  if (bar > 0.0f) {
+    draw->AddRectFilled(origin, ImVec2(end.x, origin.y + bar), IM_COL32_BLACK);
+    draw->AddRectFilled(ImVec2(origin.x, end.y - bar), end, IM_COL32_BLACK);
+  }
+  if (overlay.fade > 0.0f)
+    draw->AddRectFilled(origin, end,
+                        ImGui::ColorConvertFloat4ToU32(
+                            ImVec4(overlay.fadeColor.r, overlay.fadeColor.g,
+                                   overlay.fadeColor.b, std::min(1.0f, overlay.fade))));
+  // Subtitles stay readable over a fade ("Three years later...").
+  if (!overlay.subtitle.empty()) {
+    const float fontSize = std::max(12.0f, 26.0f * scale);
+    const float wrap = size.x * 0.7f;
+    const ImVec2 text = font->CalcTextSizeA(fontSize, FLT_MAX, wrap, overlay.subtitle.c_str());
+    const float bottom = end.y - std::max(bar, 28.0f * scale) - 14.0f * scale;
+    const ImVec2 at(origin.x + (size.x - text.x) * 0.5f, bottom - text.y);
+    const auto outlined = [&](ImVec2 p, float px, ImU32 color, const std::string &s) {
+      const float o = std::max(1.0f, 1.5f * scale);
+      for (const ImVec2 d : {ImVec2(-o, 0), ImVec2(o, 0), ImVec2(0, -o), ImVec2(0, o)})
+        draw->AddText(font, px, ImVec2(p.x + d.x, p.y + d.y), IM_COL32(0, 0, 0, 220),
+                      s.c_str(), nullptr, wrap);
+      draw->AddText(font, px, p, color, s.c_str(), nullptr, wrap);
+    };
+    outlined(at, fontSize, IM_COL32(255, 255, 255, 255), overlay.subtitle);
+    if (!overlay.speaker.empty()) {
+      const float px = fontSize * 0.8f;
+      const ImVec2 name = font->CalcTextSizeA(px, FLT_MAX, wrap, overlay.speaker.c_str());
+      outlined(ImVec2(origin.x + (size.x - name.x) * 0.5f, at.y - name.y - 4.0f * scale), px,
+               IM_COL32(255, 214, 120, 255), overlay.speaker);
+    }
+  }
+  bool skipped = false;
+  if (overlay.showSkip) {
+    const char *label = "Skip >>";
+    const float px = std::max(12.0f, 18.0f * scale);
+    const ImVec2 text = font->CalcTextSizeA(px, FLT_MAX, 0.0f, label);
+    const ImVec2 pad(14.0f * scale, 8.0f * scale);
+    const ImVec2 max(end.x - 20.0f * scale, origin.y + std::max(bar, 16.0f * scale) +
+                                                text.y + 2.0f * pad.y);
+    const ImVec2 min(max.x - text.x - 2.0f * pad.x, max.y - text.y - 2.0f * pad.y);
+    // Touches arrive as mouse clicks too, so one test covers phones.
+    const bool hovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
+                         ImGui::IsMouseHoveringRect(min, max);
+    skipped = hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+    draw->AddRectFilled(min, max, IM_COL32(0, 0, 0, hovered ? 190 : 120), 6.0f * scale);
+    draw->AddText(font, px, ImVec2(min.x + pad.x, min.y + pad.y),
+                  IM_COL32(255, 255, 255, hovered ? 255 : 190), label);
+  }
+  draw->PopClipRect();
+  return skipped;
 }
 
 } // namespace ilmeee

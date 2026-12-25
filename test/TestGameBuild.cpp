@@ -5,6 +5,8 @@
 
 #include "../include/core_engine/GameBuilder.hpp"
 #include "../include/core_engine/AnimationController.hpp"
+#include "../include/core_engine/Cinematic.hpp"
+#include "../include/core_engine/ProjectIdentity.hpp"
 #include "../include/core_engine/IlmeeeAsset.hpp"
 #include "../include/core_engine/Prefab.hpp"
 #include "../include/core_engine/IlmeeeScene.hpp"
@@ -718,6 +720,44 @@ int main() {
     AnimationController source;
     CHECK(LoadAnimationController(externalController.string(), source, error));
     CHECK(source.walk == "../motions/walk.ilmeeeanim");
+  }
+  // Several scenes, a start scene that is not main, and a cinematic whose
+  // files only it uses.
+  {
+    const fs::path p = tmp / "Scenes Game";
+    CHECK(SaveScene((fs::create_directories(p / "scenes"), p / "scenes/main.ilmeeescene").string(),
+                    DefaultScene()));
+    CHECK(SaveScene((p / "scenes/menu.ilmeeescene").string(), DefaultScene()));
+    CHECK(WriteProjectStartScene(p, "scenes/menu.ilmeeescene"));
+    Write(p / "assets/audio/theme.ogg", "ogg");
+    Write(outside / "wave.ilmeeeanim", "animation");
+    Cinematic intro;
+    intro.scene = "scenes/menu.ilmeeescene";
+    intro.nextScene = "main";
+    intro.audio.push_back({0.0f, "assets/audio/theme.ogg", 1.0f});
+    intro.animations.push_back({0.0f, {1, "Hero"}, (outside / "wave.ilmeeeanim").string(), true, 1.0f});
+    CHECK(SaveCinematic(p / "cinematics/intro.ilmeeecinematic", intro));
+    Write(p / "cinematics/broken.ilmeeecinematic", "{");
+    GameBuildOptions options;
+    options.target = BuildTarget::Linux;
+    options.projectRoot = p;
+    options.playerExecutable = player;
+    options.engineShaderDir = shaders;
+    const auto result = BuildGame(options, logger);
+    CHECK(result.ok);
+    CHECK(result.missingReferences == 0);
+    CHECK(fs::exists(result.outputDir / "scenes/main.ilmeeescene"));
+    CHECK(fs::exists(result.outputDir / "scenes/menu.ilmeeescene"));
+    std::ifstream in(result.outputDir / "game.json");
+    CHECK(nlohmann::json::parse(in)["startScene"] == "scenes/menu.ilmeeescene");
+    Cinematic built;
+    CHECK(LoadCinematic(result.outputDir / "cinematics/intro.ilmeeecinematic", built));
+    CHECK(built.audio.size() == 1 && fs::exists(result.outputDir / built.audio[0].clip));
+    CHECK(built.animations.size() == 1 &&
+          fs::path(built.animations[0].clip).is_relative() &&
+          fs::exists(result.outputDir / built.animations[0].clip));
+    CHECK(built.nextScene == "main");
+    CHECK(!fs::exists(result.outputDir / "cinematics/broken.ilmeeecinematic"));
   }
   fs::remove_all(tmp);
   std::printf("%d/%d checks passed\n", g_checks - g_failures, g_checks);

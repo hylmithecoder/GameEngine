@@ -1096,9 +1096,7 @@ void HandlerProject::DrawFileExplorer(AssetFile &node) {
         }
         if (ImGui::MenuItem(LC_EXTERNAL_LINK " Open")) {
           HandlerOpenFileWithExtensionName(const_cast<AssetFile &>(node));
-          if ((ilmeee::IsAnimationPath(node.fullPath) ||
-               ilmeee::IsAnimationControllerPath(node.fullPath)) &&
-              onFileClicked)
+          if (onFileClicked) // opens the file types the editor has a window for
             onFileClicked(node);
         }
         ImGui::Separator();

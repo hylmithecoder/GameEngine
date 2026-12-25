@@ -282,6 +282,42 @@ public:
         host_ && host_->dataPath ? host_->dataPath(host_->context) : nullptr;
     return path ? path : "";
   }
+  // --- API 11 ------------------------------------------------------------
+  // Opens another scene: LoadScene("level2") for scenes/level2.ilmeeescene.
+  // The change happens after this frame's Updates and a fade to black of
+  // `fadeSeconds`; every object and script of this scene goes away. Carry
+  // data over with SetPref/GetPref. False when there is no such scene.
+  bool LoadScene(const std::string &scene, float fadeSeconds = 0.4f) const {
+    return host_ && host_->loadScene &&
+           host_->loadScene(host_->context, scene.c_str(), fadeSeconds);
+  }
+  // Starts this scene over (e.g. after a game over).
+  bool ReloadScene(float fadeSeconds = 0.4f) const {
+    return LoadScene(CurrentScene(), fadeSeconds);
+  }
+  // Project-relative path, e.g. "scenes/main.ilmeeescene".
+  std::string CurrentScene() const {
+    const char *path = host_ && host_->currentScene
+                           ? host_->currentScene(host_->context)
+                           : nullptr;
+    return path ? path : "";
+  }
+  // Plays cinematics/<name>.ilmeeecinematic (made in the Cinematic window).
+  // Scripts get OnMessage("CinematicStarted", name) and, when it is over or
+  // skipped, OnMessage("CinematicEnded", name).
+  bool PlayCinematic(const std::string &name) const {
+    return host_ && host_->playCinematic &&
+           host_->playCinematic(host_->context, name.c_str());
+  }
+  // Ends it here, or with `finish` as if it had played to the end.
+  void StopCinematic(bool finish = false) const {
+    if (host_ && host_->stopCinematic)
+      host_->stopCinematic(host_->context, finish);
+  }
+  bool IsCinematicPlaying() const {
+    return host_ && host_->cinematicPlaying &&
+           host_->cinematicPlaying(host_->context);
+  }
   // Removes `object` and its children at the end of this frame (safe inside
   // Update, also for this component's own gameObject).
   bool Destroy(ilmeee::script::GameObject object) const {

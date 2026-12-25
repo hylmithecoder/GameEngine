@@ -16,6 +16,8 @@
 #include "../core_engine/MediaSystem.hpp"
 #include "../core_engine/MovementScript.hpp"
 #include "../core_engine/NativeScriptScene.hpp"
+#include "../core_engine/SceneRuntime.hpp"
+#include "../core_engine/SceneLoader.hpp"
 #include "../core_engine/core_editor/panels/PanelManager.hpp"
 #include "../vulkan/vulkanhandler.hpp"
 #include "HandlerProject.hpp"
@@ -55,12 +57,15 @@ std::string ProjectMediaPath(const std::string &project,
 
 class AnimationEditor;
 class CharacterCreatorPanel;
+class CinematicEditor;
 class MainWindow : public vkhandler::VulkanBase {
   friend class AnimationEditor;
   friend class CharacterCreatorPanel;
+  friend class CinematicEditor;
 private:
   std::unique_ptr<AnimationEditor> animationEditor;
   std::unique_ptr<CharacterCreatorPanel> characterCreator;
+  std::unique_ptr<CinematicEditor> cinematicEditor;
   bool showSecondary;
 
   bool showConfirmDialog(const char *message, const char *title);
@@ -85,10 +90,59 @@ private:
 
   VulkanHandler vulkanHandler;
   ilmeee::GameUI gameUi = ilmeee::DefaultGameUI();
-  std::string gameUiProject;
+  std::string gameUiScene; // project + scene path `gameUi` was loaded for
   std::string loadedSceneProject;
   bool hasGameUiCanvas = false;
   ilmeee::GameUI gameUiBeforePlay; // restored on Stop
+  bool hasCanvasBeforePlay = false;
+
+  // ---- Scenes (SceneManager.cpp) -------------------------------------------
+  // Several scenes per project (<project>/scenes/*.ilmeeescene), one open at a
+  // time. Opening another one goes through RequestOpenScene, which asks about
+  // unsaved changes and is carried out by UpdateSceneManager between frames.
+  // Paths are project-relative ("scenes/level2.ilmeeescene").
+  ilmeee::SceneFlow sceneFlow;           // scene changes while playing
+  ilmeee::CinematicPlayer cinematicPlayer;
+  std::string playCinematic;             // played once Play started
+  ilmeee::IlmeeeScene playScene;         // edited scene at Play start, with UI
+  std::string playScenePath;
+  std::string savedSceneBytes;           // what the open scene looked like saved
+  std::string pendingScene;              // scene asked for, "" = none
+  bool pendingSceneAsk = false;          // its save/discard dialog is up
+  bool pendingSceneGo = false;           // answered: open it on the next update
+  bool newSceneDialog = false, newSceneCopy = false;
+  char newSceneName[65] = "";
+  std::string newSceneError;
+  std::string collabReturnScene;         // room scene we left, and its room
+  std::string collabReturnRoom;
+  std::string SceneRelPath(const std::string &absolute) const;
+  std::string CurrentSceneRel() const;
+  std::string SceneFilePath(const std::string &rel) const;
+  ilmeee::IlmeeeScene CaptureEditedScene();
+  bool SceneDirty();
+  void MarkSceneSaved();
+  void RequestOpenScene(const std::string &rel);
+  // Replaces the open scene without asking. False (with `error`): unreadable,
+  // the open scene stays.
+  bool OpenSceneFile(const std::string &rel, std::string &error,
+                     ilmeee::SceneLoadReport *report = nullptr);
+  // Puts `scene` on screen as the scene file `rel`; collab is not touched.
+  ilmeee::SceneLoadReport ShowScene(const std::string &rel,
+                                    const ilmeee::IlmeeeScene &scene);
+  // Creates scenes/<name>.ilmeeescene; `copy` = of what is open now.
+  bool CreateSceneFile(const std::string &name, bool copy, std::string &rel,
+                       std::string &error);
+  bool SetStartScene(const std::string &rel);
+  void UpdateSceneManager();
+  void RenderSceneDialogs();
+  void RenderScenePicker(); // combo at the top of the Hierarchy
+  void RenderSceneMenuItems();
+  // Play mode: what the shared scene runtime needs from the editor.
+  void BeginSceneRuntime();
+  void EndSceneRuntime();
+  // Runs a Canvas button's action; true when it was a built-in one.
+  bool RunGameUiAction(const std::string &action);
+  void DrawGameOverlay(ImVec2 origin, ImVec2 size);
   ilmeee::DialogSystem dialogSystem;
   // -1 = world object/none, -2 = Canvas, >=0 = UI child index.
   int selectedUiElement = -1;
@@ -236,6 +290,9 @@ public:
   bool focusOutputTab = false;
   bool showHierarchy = true;
   bool showAnimation = true;
+  bool showCinematic = false;
+  void RenderCinematicWindow(); // CinematicEditor.cpp
+  void OpenCinematic(const std::string &path);
   void RenderAnimationWindow();
   void OpenAnimationEditor(size_t meshIndex);
   void OpenAnimationController(size_t meshIndex);
@@ -446,6 +503,8 @@ public:
   };
   bool collabMergePending = false; // waiting for the merge dialog
   bool collabMergeNoBase = false;  // first join here: whole-scene choice
+  bool collabStopPending = false;  // leave once the client's Poll returned
+  bool collabTakeRoom = false;     // the room's scene has no file here yet
   std::vector<ilmeee::net::CollabOp> collabMergeState; // room state at join
   std::vector<std::string> collabMergeRoomWins;        // "key\x1fslot" taken from the room
   std::vector<CollabConflict> collabConflicts;
@@ -477,6 +536,10 @@ public:
   void CollabEndFileWrite();
   void CollabKickFiles();
   void CollabOnSceneSaved(const std::string &path);
+  // Rooms share one scene. Opening another one leaves the room first;
+  // joining a room that works on another scene opens that one.
+  void CollabLeaveForScene(const std::string &scene);
+  bool CollabMatchRoomScene(const std::vector<ilmeee::net::CollabOp> &state);
   // Edit locks + live presence (cameras, cursors, selections) of the other
   // editors in the room. The selected object is locked for us while we keep
   // it selected; others queue behind and see the inspector read-only.

@@ -26,6 +26,7 @@
 #include "../../../include/core_engine/MediaSystem.hpp"
 #include "../../../include/core_engine/SceneLoader.hpp"
 #include "../../../include/core_engine/SceneRenderer.hpp"
+#include "../../../include/core_engine/SceneRuntime.hpp"
 #include "../../../include/core_engine/UserDataDir.hpp"
 #include "../../../include/vulkan/VulkanBase.hpp"
 #include "../../../vendor/nlohmann/json.hpp"
@@ -192,6 +193,9 @@ protected:
     nativeContext_.scripts = &native_;
     nativeContext_.movement = &movement_;
     nativeContext_.projectRoot = root_; // Instantiate paths are game-relative
+    nativeContext_.flow = &flow_;
+    nativeContext_.cinematic = &cinematic_;
+    flow_.Reset(manifest_.startScene);
     // The Canvas is loaded before scripts so their Start() can use it.
     gameUi_ = ilmeee::GameUI{};
     if (!ilmeee::GameUIFromScene(scene, gameUi_)) {
@@ -245,6 +249,7 @@ protected:
       }
       ilmeee::ScriptSceneBeginPlay(nativeContext_);
       native_.Start(ilmeee::ScriptSceneHost(nativeContext_), ilmeee::ScriptSceneOwners(*renderer_, &gameUi_));
+      ilmeee::StartSceneRuntime(nativeContext_);
     } catch (const std::exception &e) {
       error_ = std::string("Script loading failed: ") + e.what();
       ::Log(error_, Debug::LogLevel::ERROR);
@@ -420,24 +425,29 @@ protected:
     // Input gathered while drawing the previous frame (keyboard + sticks).
     if (renderer_ && !paused_ && error_.empty()) {
       const auto movementStart = FrameStats::Clock::now();
+      const ilmeee::MovementInput input =
+          ilmeee::RuntimeMovementInput(nativeContext_, input_);
       if (gameDt > 0.0f)
         movement_.Update(*renderer_,
                          dialog_.FreezesPlayer()
-                             ? ilmeee::FrozenMovementInput(input_)
-                             : input_,
+                             ? ilmeee::FrozenMovementInput(input)
+                             : input,
                          gameDt);
       AddTiming(&FrameStats::movementMs, movementStart);
       const auto physicsStart = FrameStats::Clock::now();
       if (gameDt > 0.0f)
         physics_.Update(*renderer_, gameDt, &movement_);
       AddTiming(&FrameStats::physicsMs, physicsStart);
-      dialog_.Update(*renderer_, gameUi_, input_, deltaTime);
+      // An open dialog goes on during a cinematic; none is started by E.
+      dialog_.Update(*renderer_, gameUi_, dialog_.IsTalking() ? input_ : input,
+                     deltaTime);
     }
     if (!paused_ && error_.empty()) {
       const auto scriptsStart = FrameStats::Clock::now();
       ilmeee::ScriptSceneDispatchPhysics(nativeContext_, native_);
       native_.Update(gameDt);
       ilmeee::ScriptSceneEndFrame(nativeContext_);
+      ilmeee::UpdateSceneRuntime(nativeContext_, gameDt, deltaTime);
       AddTiming(&FrameStats::scriptsMs, scriptsStart);
       const auto animationStart = FrameStats::Clock::now();
       if (renderer_ && gameDt > 0.0f) renderer_->UpdateAnimations(gameDt);
@@ -537,13 +547,20 @@ protected:
         const ilmeee::UiRect fullView{imagePos, ImVec2(imagePos.x + vp->Size.x,
                                                        imagePos.y + vp->Size.y)};
         const std::string action =
-            ilmeee::DrawGameUI(gameUi_, uiOrigin, uiSize, texture, true,
+            ilmeee::DrawGameUI(cinematic_.HidesUi() ? hiddenUi_ : gameUi_,
+                               uiOrigin, uiSize, texture, true,
                                paused_, &input_.axes, &fingers_,
                                &input_.uiPressed, &fullView);
         if (action == "TogglePause")
           paused_ = !paused_;
         else if (action == "Interact" && !paused_)
           input_.interact = true;
+        else if (ilmeee::RunSceneAction(nativeContext_, action) &&
+                 (flow_.Leaving() || cinematic_.IsPlaying()))
+          paused_ = false; // e.g. "Main Menu" in the pause menu
+        if (ilmeee::DrawScreenOverlay(ilmeee::RuntimeOverlay(nativeContext_),
+                                      imagePos, vp->Size))
+          cinematic_.RequestSkip();
         if (paused_)
           GetWindowDrawList()->AddText(
               ImVec2(imagePos.x + vp->Size.x * 0.5f - 35,
@@ -618,6 +635,9 @@ private:
   fs::path root_;
   GameManifest manifest_;
   ilmeee::GameUI gameUi_;
+  const ilmeee::GameUI hiddenUi_; // drawn instead while a cinematic hides it
+  ilmeee::SceneFlow flow_;
+  ilmeee::CinematicPlayer cinematic_;
   ilmeee::DialogSystem dialog_;
   bool paused_ = false;
   ilmeee::MovementSystem movement_;

@@ -265,6 +265,7 @@ void MainWindow::StartCollab() {
                         : ilmeee::EnsureProjectId(projectHandler.projectPath);
   o.projectId = collabProjectId;
   collabMergePending = false;
+  collabStopPending = collabTakeRoom = false;
   collabMergeState.clear();
   collabConflicts.clear();
   collabBaseline.clear();
@@ -333,6 +334,10 @@ void MainWindow::UpdateCollab(float deltaTime) {
   if (!collab)
     return;
   collab->Poll();
+  if (collabStopPending) {
+    collabStopPending = false;
+    StopCollab();
+  }
   UpdateCollabVoice();
   UpdateCollabFiles();
   if (!CollabJoined() || !sceneRenderer)
@@ -540,13 +545,54 @@ fs::path MainWindow::CollabSceneBasePath() const {
          (ilmeee::net::CollabBaseKey(collabUrl, collabRoom) + ".scene.json");
 }
 
-// The scene this base belongs to, project-relative ("" = none open).
-static std::string SceneRel(const std::string &projectPath, const std::string &scenePath) {
-  if (projectPath.empty() || scenePath.empty())
-    return {};
+// ---- one scene per room -------------------------------------------------------
+
+void MainWindow::CollabLeaveForScene(const std::string &scene) {
+  if (!collab || collab->State() == CollabState::Offline)
+    return;
+  collabReturnScene = CurrentSceneRel();
+  collabReturnRoom = collabRoom;
+  PushMessage("[WARNING] Realtime collab: left room '" + std::string(collabRoom) +
+              "' (it holds " + collabReturnScene + ", you opened " + scene +
+              "). Open that scene again to rejoin, or join another room with this one.");
+  // CollabSync deletes from the room whatever the open scene lacks, so the
+  // connection must be gone before the objects are.
+  StopCollab();
+}
+
+// The room's objects may only be merged into the scene they belong to. Opens
+// it when another one is up; false when that is not possible (we then leave).
+bool MainWindow::CollabMatchRoomScene(const std::vector<CollabOp> &state) {
+  std::string scene = collab::kDefaultRoomScene;
+  for (const auto &op : state)
+    if (op.key == collab::kSceneKey && !op.del && op.data.is_object())
+      if (const auto it = op.data.find("path"); it != op.data.end() && it->is_string())
+        scene = it->get<std::string>();
+  if (scene == CurrentSceneRel() || projectHandler.projectPath.empty())
+    return true;
+  const auto refuse = [&](const std::string &why) {
+    PushMessage("[WARNING] Realtime collab: room '" + std::string(collabRoom) +
+                "' works on " + scene + "; " + why);
+    collabStopPending = true; // we are inside the client's callback
+    return false;
+  };
+  const fs::path path =
+      fs::path(std::u8string(scene.begin(), scene.end())).lexically_normal();
+  if (path.empty() || path.is_absolute() || path.has_root_name() || *path.begin() == ".." ||
+      path.extension() != ilmeee::kSceneExtension)
+    return refuse("that is not a scene of this project");
+  if (SceneDirty())
+    return refuse("save " + CurrentSceneRel() + " first, then join again");
+  ilmeee::IlmeeeScene file;
   std::error_code ec;
-  const fs::path rel = fs::relative(scenePath, projectPath, ec);
-  return ec ? scenePath : rel.generic_string();
+  const bool exists = fs::exists(SceneFilePath(scene), ec);
+  if (exists && !ilmeee::LoadScene(SceneFilePath(scene), file))
+    return refuse("that file cannot be read here");
+  PushMessage("Realtime collab: opening " + scene + ", the scene of room '" +
+              std::string(collabRoom) + "'");
+  ShowScene(scene, file); // no file yet: empty, filled from the room
+  collabTakeRoom = !exists;
+  return true;
 }
 
 void MainWindow::CollabSaveSceneBase() {
@@ -560,7 +606,7 @@ void MainWindow::CollabSaveSceneBase() {
       {"v", 1},
       {"room", collabRoom},
       {"server", collabUrl},
-      {"scene", SceneRel(projectHandler.projectPath, projectHandler.currentScenePath)},
+      {"scene", CurrentSceneRel()},
       {"entries", std::move(entries)}};
   std::error_code ec;
   fs::create_directories(file.parent_path(), ec);
@@ -613,6 +659,9 @@ void MainWindow::CollabOnJoined(const std::vector<CollabOp> &state, bool fresh) 
   if (fresh) {
     // Empty room: our scene becomes the room's scene.
     collabDirty = true;
+    if (const std::string scene = CurrentSceneRel();
+        !scene.empty() && scene != collab::kDefaultRoomScene)
+      collab->Put(collab::kSceneKey, collab::kSlotData, {{"path", scene}});
     PushMessage("Realtime collab: room '" + std::string(collabRoom) +
                 "' was empty, uploading this scene");
     return;
@@ -624,11 +673,23 @@ void MainWindow::CollabOnJoined(const std::vector<CollabOp> &state, bool fresh) 
     return;
   }
 
+  collabTakeRoom = false;
+  if (!CollabMatchRoomScene(state))
+    return;
+
   // ---- three-way: ours (L) / room (R) / base (B) ----
   std::map<std::string, std::string> R;
   for (const auto &op : state)
-    if (!op.del && !op.slot.empty())
+    if (!op.del && !op.slot.empty() && op.key != collab::kSceneKey)
       R[EntryId(op.key, op.slot)] = op.data.dump();
+  if (collabTakeRoom) { // this computer has no such scene file yet
+    std::vector<std::string> all;
+    for (const auto &[id, data] : R)
+      all.push_back(id);
+    collabMergeState = state;
+    CollabFinishJoin(all);
+    return;
+  }
   const std::map<std::string, std::string> L = CollabCaptureEntries();
   if (L == R) {
     CollabFinishJoin({});
@@ -638,8 +699,7 @@ void MainWindow::CollabOnJoined(const std::vector<CollabOp> &state, bool fresh) 
   bool haveBase = false;
   if (std::ifstream in(CollabSceneBasePath(), std::ios::binary); in) {
     auto j = ilmeee::net::json::parse(in, nullptr, false);
-    const std::string scene =
-        SceneRel(projectHandler.projectPath, projectHandler.currentScenePath);
+    const std::string scene = CurrentSceneRel();
     if (j.is_object() && j.value("scene", std::string()) == scene && j.contains("entries") &&
         j["entries"].is_object()) {
       haveBase = true;

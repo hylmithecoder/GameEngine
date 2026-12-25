@@ -11,6 +11,7 @@
 //   "xform" {p:[x,y,z], r:[x,y,z], s:[x,y,z]}  parent-local, as in the file.
 // Scene settings (background, NPR, bloom) = key kEnvironmentKey, slot "data",
 // blob = a zero-entity scene.
+// The scene file the room edits = key kSceneKey (one scene per room).
 //
 // Two slots keep a gizmo drag cheap (only xform is sent, ~60 bytes, at a
 // throttled rate) while still letting any other edit carry the full object.
@@ -31,6 +32,11 @@ using json = nlohmann::json;
 inline constexpr const char *kSlotData = "data";
 inline constexpr const char *kSlotXform = "xform";
 inline constexpr const char *kEnvironmentKey = "env";
+// Which scene file the room works on: slot "data", {path: project-relative}.
+// Only written when it is not kDefaultRoomScene, so rooms of single-scene
+// projects look the same as before to older editors.
+inline constexpr const char *kSceneKey = "scene";
+inline constexpr const char *kDefaultRoomScene = "scenes/main.ilmeeescene";
 
 inline std::string ObjectKey(uint64_t objectId) {
   if (!objectId)

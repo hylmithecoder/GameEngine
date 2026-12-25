@@ -64,6 +64,9 @@ add_library(main SHARED
     ${ENGINE_ROOT}/src/cpp/core_engine/NativeScripts.cpp
     ${ENGINE_ROOT}/src/cpp/core_engine/NativeScriptScene.cpp
     ${ENGINE_ROOT}/src/cpp/core_engine/SceneLoader.cpp
+    ${ENGINE_ROOT}/src/cpp/core_engine/Cinematic.cpp
+    ${ENGINE_ROOT}/src/cpp/core_engine/SceneFlow.cpp
+    ${ENGINE_ROOT}/src/cpp/core_engine/SceneRuntime.cpp
     ${ENGINE_ROOT}/src/cpp/core_engine/SceneRenderer.cpp
     ${ENGINE_ROOT}/src/cpp/core_engine/BloomPass.cpp
     ${ENGINE_ROOT}/src/cpp/core_engine/AudioEngine.cpp

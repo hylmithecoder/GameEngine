@@ -101,6 +101,22 @@ room diingat per project).
 | Presence: siapa sedang memilih objek apa                     |                     |
 | File project: save script/scene, import asset, hapus (per save, seluruh file) |   |
 
+### Satu room = satu scene
+
+Room memegang object dari satu scene. Kalau project punya beberapa scene:
+
+- Membuka scene lain saat di dalam room akan menyimpan scene itu dan **keluar
+  dari room** (editor bertanya dulu). Buka lagi scene tadi untuk masuk kembali
+  secara otomatis.
+- Masuk ke room yang mengerjakan scene lain akan membuka scene itu dulu. Kalau
+  scene yang sedang dibuka punya perubahan yang belum disimpan, join dibatalkan
+  dengan pesan di Console.
+- Untuk mengerjakan dua scene bersamaan, pakai dua room.
+
+File `scenes/` dan `cinematics/` ikut ter-sync seperti file project lain.
+Semua anggota perlu memakai editor versi ini sebelum memakai scene selain
+`main` di room.
+
 ### Konflik
 
 Last-writer-wins per objek per *slot* (`data` = semua kecuali transform,

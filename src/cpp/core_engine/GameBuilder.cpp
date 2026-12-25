@@ -5,6 +5,9 @@
 #include "../../../include/core_engine/Prefab.hpp"
 #include "../../../include/core_engine/ModelDependencies.hpp"
 #include "../../../include/core_engine/AnimationController.hpp"
+#include "../../../include/core_engine/Cinematic.hpp"
+#include "../../../include/core_engine/ProjectIdentity.hpp"
+#include "../../../include/core_engine/SceneFlow.hpp"
 #include "../../../include/core_engine/UserDataDir.hpp"
 #include "../../../vendor/nlohmann/json.hpp"
 #include <algorithm>
@@ -426,6 +429,33 @@ public:
       ++r_.filesCopied;
       Say("  scene " + rel.generic_string() + " (" +
           std::to_string(scene.entities.size()) + " objects)");
+    }
+  }
+
+  // Cinematics with the sounds and animations they play. Without them a
+  // LoadScene/PlayCinematic that works in the editor would fail in the game.
+  void CopyCinematics() {
+    for (const std::string &rel :
+         ListProjectFiles(root_, kCinematicFolder, kCinematicExtension)) {
+      const fs::path path(std::u8string(rel.begin(), rel.end()));
+      Cinematic c;
+      std::string error;
+      if (!LoadCinematic(root_ / path, c, &error)) {
+        Say("  ! could not read " + rel + " (" + error + "); left out");
+        continue;
+      }
+      for (CinematicAudio &cue : c.audio)
+        cue.clip = Relocate(cue.clip, false, "audio");
+      for (CinematicAnimation &cue : c.animations)
+        cue.clip = Relocate(cue.clip, false, "animations");
+      if (!c.nextScene.empty() && FindScene(root_, c.nextScene).empty()) {
+        ++r_.missingReferences;
+        Say("  ! " + rel + " opens a missing scene: " + c.nextScene);
+      }
+      if (!SaveCinematic(gameDir_ / path, c, &error))
+        throw std::runtime_error("cannot write " + (gameDir_ / path).string() + ": " + error);
+      ++r_.filesCopied;
+      Say("  cinematic " + rel);
     }
   }
 
@@ -858,10 +888,12 @@ public:
     out_ = out;
 
     // ---- validate before touching anything ----------------------------
-    fs::path mainScene = root_ / "scenes" / "main.ilmeeescene";
+    const std::string startScene = ReadProjectStartScene(root_);
+    const fs::path startFile =
+        root_ / fs::path(std::u8string(startScene.begin(), startScene.end()));
     IlmeeeScene probe;
-    if (!LoadScene(mainScene.string(), probe))
-      return Fail("cannot read " + mainScene.string() +
+    if (!LoadScene(startFile.string(), probe))
+      return Fail("cannot read " + startFile.string() +
                   " — save the scene first");
     std::vector<std::string> abis;
     if (android) {
@@ -934,6 +966,7 @@ public:
     }
     Say("Writing scenes/ ...");
     CopyScenes();
+    CopyCinematics();
     if (!nativeSources_.empty()) {
       auto options = DefaultScriptCompileOptions(root_);
       if (!android) {
@@ -1030,7 +1063,7 @@ public:
 
     nlohmann::json manifest = {
         {"name", name},
-        {"startScene", "scenes/main.ilmeeescene"},
+        {"startScene", startScene},
         {"window",
          {{"width", o_.windowWidth},
           {"height", o_.windowHeight},

@@ -144,6 +144,63 @@ int main() {
     CHECK(col.friction == ColliderComponent().friction && col.size.x == 2.0f);
   }
 
+  // 3b. A character's capsule follows the body, not the arms of its pose.
+  {
+    // Vertices of a 1.5 tall person: legs + torso 0.3 wide, head, and arms
+    // reaching from the shoulders to `handX`, `handY`.
+    const auto person = [](float handX, float handY) {
+      std::vector<glm::vec3> v;
+      const auto ring = [&](glm::vec3 c, float rx, float rz) {
+        for (int k = 0; k < 12; ++k) {
+          const float a = glm::radians(30.0f * k);
+          v.push_back(c + glm::vec3(std::cos(a) * rx, 0, std::sin(a) * rz));
+        }
+      };
+      for (float y = 0.0f; y <= 1.3f; y += 0.02f) ring({0, y, 0}, 0.15f, 0.1f);
+      for (float y = 1.3f; y <= 1.5f; y += 0.02f) ring({0, y, 0}, 0.1f, 0.1f);
+      for (int side : {-1, 1})
+        for (float t = 0; t <= 1.0f; t += 0.01f)
+          ring({side * glm::mix(0.15f, handX, t), glm::mix(1.22f, handY, t), 0}, 0.03f, 0.03f);
+      return v;
+    };
+    for (const auto &[handX, handY] : {std::pair{0.55f, 1.22f}, {0.5f, 0.85f}}) { // T, A
+      const auto points = person(handX, handY);
+      glm::vec3 lo(1e9f), hi(-1e9f);
+      for (const auto &p : points) lo = glm::min(lo, p), hi = glm::max(hi, p);
+      CHECK(LooksUpright(lo, hi));
+      ColliderComponent col;
+      col.shape = ColliderShape::Capsule;
+      FitColliderToBounds(col, lo, hi);
+      CHECK(col.radius > 0.45f); // the box fit alone is as wide as the arms
+      FitCapsuleToCharacter(col, points);
+      CHECK(Near(col.radius, 0.15f, 0.02f));
+      CHECK(Near(col.height, 1.5f, 0.03f) && Near(col.center.y, 0.75f, 0.02f));
+      CHECK(Near(col.center.x, 0.0f, 0.01f) && Near(col.center.z, 0.0f, 0.01f));
+    }
+    // Other shapes and empty meshes are left alone; animals are not people.
+    ColliderComponent box;
+    FitCapsuleToCharacter(box, person(0.5f, 1.2f));
+    CHECK(box.size == ColliderComponent().size && box.radius == ColliderComponent().radius);
+    ColliderComponent none;
+    none.shape = ColliderShape::Capsule;
+    FitCapsuleToCharacter(none, {});
+    CHECK(none.radius == ColliderComponent().radius);
+    CHECK(!LooksUpright({-0.3f, 0, -1.0f}, {0.3f, 1.0f, 1.0f}));
+  }
+
+  // 3c. A Mesh collider built with the drawn transform (object * autoFit)
+  // is the size the model is drawn at, whatever units its file used.
+  {
+    const std::vector<glm::vec3> file = {{-5, 0, 0}, {5, 0, 0}, {0, 15, 0}, {0, 0, 2}};
+    const std::vector<uint32_t> tris = {0, 1, 2, 0, 1, 3};
+    const glm::mat4 object = glm::translate(glm::mat4(1.0f), {3, 1, 0});
+    const glm::mat4 autoFit = glm::scale(glm::mat4(1.0f), glm::vec3(0.1f));
+    TriangleMeshCollider mesh;
+    mesh.Build(file, tris, object * autoFit);
+    CHECK(Near(mesh.Max().y - mesh.Min().y, 1.5f, 1e-4f));
+    CHECK(Near(mesh.Min().x, 2.5f, 1e-4f) && Near(mesh.Max().x, 3.5f, 1e-4f));
+  }
+
   // 4. A dropped ball lands on the floor and rests there, grounded.
   {
     PhysicsWorld world;

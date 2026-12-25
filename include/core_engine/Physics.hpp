@@ -91,6 +91,17 @@ struct ColliderComponent {
 void FitColliderToBounds(ColliderComponent &collider, const glm::vec3 &min,
                          const glm::vec3 &max);
 
+// Bounds of something that stands: taller than it is deep, and not much
+// wider than tall (a T-pose is about as wide as it is tall).
+bool LooksUpright(const glm::vec3 &min, const glm::vec3 &max);
+
+// Capsule around a standing character's body. The arms of an A/T-pose make
+// the bounding box several times wider than the body, so the radius comes
+// from the typical (median) width of horizontal slices instead. `points` are
+// object-space vertices; other shapes are left alone.
+void FitCapsuleToCharacter(ColliderComponent &collider,
+                           const std::vector<glm::vec3> &points);
+
 // World-space triangles of a Mesh collider with a small AABB tree. Built
 // once per transform (static walls are built once) and shared read-only.
 class TriangleMeshCollider {

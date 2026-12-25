@@ -11,8 +11,13 @@ menjalankannya saat Play. Header SDK:
 | `core_engine/script/ScriptableObject.hpp` | `ScriptableObject`, `ILMEEE_SCRIPTABLE_OBJECT` (ikut ter-include lewat `Component.hpp`) |
 | `core_engine/script/SceneObjects.hpp` | `AudioGameObject`, `VideoPlayerGameObject`, `LightGameObject`, `CameraGameObject`, `UiGameObject`, `UiTextGameObject`, `UiImageGameObject`, `UiButtonGameObject`, `TextGameObject`, `DialogGameObject`, `PhysicsGameObject`, `ColliderGameObject` |
 
-Versi API: `ilmeee::script::kApiVersion = 10`. Script yang di-compile untuk
+Versi API: `ilmeee::script::kApiVersion = 11`. Script yang di-compile untuk
 versi lain ditolak, cukup tekan **Recompile**.
+
+API 11 (25-12-2026): pindah scene (`LoadScene`, `ReloadScene`, `CurrentScene`)
+dan cinematic (`PlayCinematic`, `StopCinematic`, `IsCinematicPlaying`). Lihat
+[Scene dan cinematic](#scene-dan-cinematic-api-11). Player Android perlu
+di-rebuild.
 
 API 10 (14-12-2026): `GameObject::MoveAndSlide(delta)` (gerak NPC/musuh yang
 tidak bisa menembus collider), bentuk collider `Mesh` (pakai polygon model
@@ -496,7 +501,13 @@ Visible/Tint). Centang = object jadi solid, tanpa perlu memilih komponen:
 |---|---|
 | Model / polygon (glTF, FBX, PMX, mesh lain) | **Mesh**: segitiga model itu sendiri (dinding, rumah, pos ronda, pagar, tanah tidak rata) |
 | Cube, sprite, object dengan Physics Body | **Box** sebesar mesh |
-| Karakter dengan Movement Script | **Capsule** |
+| Karakter: model ber-tulang yang berdiri tegak, atau object dengan Movement Script | **Capsule** seukuran badannya |
+
+Capsule karakter diukur dari bentuk model yang tampil di scene. Lengan yang
+terentang (T-pose/A-pose) tidak dihitung, jadi capsule-nya tidak melebar.
+Karakter yang sudah terlanjur memakai collider Mesh bisa diganti lewat tombol
+**Use Character Capsule** di Inspector. Tombol **Fit to Mesh** dan fungsi
+`ColliderGameObject::FitToMesh()` memakai ukuran yang sama.
 
 Model yang terdiri dari beberapa bagian (child) ikut dicentang semua.
 Garis hijau di Scene view = collider; bentuk/ukuran bisa diubah di bagian
@@ -600,6 +611,82 @@ Saat player sembunyi, Pocong tetap mendekat tetapi tertahan dinding pos
 (meluncur di sepanjang dinding) dan tidak memicu jumpscare. Kalau ingin
 Pocong berhenti/berkeliaran saat player sembunyi, cek `playerHiding` sebelum
 `MoveAndSlide`.
+
+## Scene dan cinematic (API 11)
+
+### Pindah scene
+
+Satu project bisa punya banyak scene (`scenes/<nama>.ilmeeescene`). Di editor:
+pilih atau buat scene dari daftar di atas **Hierarchy**, **File > Open Scene**,
+atau klik dua kali file scene di Explorer. **Set as Start Scene** menentukan
+scene pertama saat game dibuka (tersimpan di `.ilmeee/project.json`). Play
+dimulai dari scene yang sedang dibuka; setelah Stop, scene itu kembali seperti
+sebelum Play.
+
+| Fungsi | Keterangan |
+|---|---|
+| `LoadScene("level2")` | Buka `scenes/level2.ilmeeescene` dengan fade hitam 0,4 detik. `false` kalau scene tidak ada |
+| `LoadScene("level2", 0)` | Tanpa fade |
+| `ReloadScene()` | Ulangi scene ini dari awal (mis. game over) |
+| `CurrentScene()` | Path scene, mis. `"scenes/main.ilmeeescene"` |
+
+Semua object dan script scene lama hilang saat pindah. Data yang perlu dibawa
+disimpan dengan `SetPref` dan dibaca lagi dengan `GetPref` di scene berikutnya.
+`SetTimeScale` dan `SetCursorMode` kembali ke bawaan.
+
+```cpp
+// Pintu ke scene lain: pasang di object dengan Collider "Is Trigger".
+#pragma once
+#include <core_engine/core/Component.hpp>
+
+class Portal : public Component {
+public:
+    std::string scene = "level2";
+    GameObjectRef player;
+
+    void DescribeProperties(ScriptProperties &p) override {
+        p.Field("Scene", scene);
+        p.Field("Player", player);
+    }
+    void OnTriggerEnter(GameObject other) override {
+        if (other == player.Get()) LoadScene(scene);
+    }
+};
+```
+
+Tanpa script: isi **Action** sebuah Button UI dengan `LoadScene:level2`,
+`ReloadScene`, `PlayCinematic:intro`, atau `QuitGame` (ada di daftar
+**Built-in actions**).
+
+### Cinematic
+
+**Windows > Cinematic** membuat cutscene di timeline, disimpan sebagai
+`cinematics/<nama>.ilmeeecinematic`:
+
+- **Camera shot**: arahkan Scene view, lalu **Add > Camera shot**. Tiap shot
+  punya posisi awal dan akhir, ease, fov, roll, shake, **Glide in** (halus dari
+  shot sebelumnya), dan **Look at** object (**Move along with it** ikut
+  bergerak). Celah tanpa shot menampilkan kamera game.
+- **Key** object: pindahkan object di Scene view, geser playhead, tekan Key.
+- **Animation**, **Sound**, **Subtitle**, **Fade**, dan **Script event**. Suara
+  dan animasi bisa di-drag dari Explorer ke timeline.
+- Setting: mulai otomatis bersama scene, bisa di-skip (Space, Enter, atau
+  tombol di layar), kunci gerak player, bar hitam, sembunyikan UI, dan **Next
+  scene** yang dibuka saat selesai.
+
+Preview di window itu tidak mengubah scene. Suara dan script event hanya jalan
+di game: tekan **Play in Game**.
+
+| Fungsi | Keterangan |
+|---|---|
+| `PlayCinematic("intro")` | Putar; menggantikan yang sedang jalan |
+| `StopCinematic()` | Berhenti di sini |
+| `StopCinematic(true)` | Lompat ke akhir (posisi akhir object, event, next scene) |
+| `IsCinematicPlaying()` | Sedang memutar cinematic |
+
+Semua script menerima `OnMessage("CinematicStarted", nama)`,
+`OnMessage("CinematicEnded", nama)` (juga saat di-skip), dan event yang dibuat
+di timeline.
 
 ## Object bertipe
 
@@ -1022,6 +1109,15 @@ Bloom (glow lampu/neon, scene v1.21): `set_scene_environment {"bloomPreset":
 "iterations": 7, "tint": [1, 0.9, 0.8], "sceneView": true}}`; nilainya
 dibaca lewat `get_scene_environment`. Tampil di tab Game dan game hasil
 build; `sceneView` juga menampilkannya di Scene view. Lalu `save_scene`.
+
+Scene dan cinematic: `list_scenes`, `create_scene {"name": "level2"}`
+(opsional `copyCurrent`, `startScene`), `load_scene {"path": "level2"}`, lalu
+`list_cinematics`, `get_cinematic {"name": "intro"}`, dan `save_cinematic`, mis.
+`{"name": "intro", "cinematic": {"duration": 6, "playOnStart": true, "shots":
+[{"start": 0, "duration": 6, "from": {"position": [0, 1.6, 5], "target": [0, 1, 0]},
+"to": {"position": [2, 1.6, 3], "target": [0, 1, 0]}}], "nextScene": "level2"}}`.
+Object boleh disebut dengan namanya. `load_scene` menggantikan scene yang
+terbuka tanpa bertanya, jadi panggil `save_scene` dulu.
 
 Prefab: `list_prefabs`, `create_prefab {"index": 4}` (opsional `folder`),
 `instantiate_prefab {"path": "assets/prefabs/Npc.ilmeeeprefab", "position":

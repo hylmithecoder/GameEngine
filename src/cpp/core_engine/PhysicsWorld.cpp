@@ -3,6 +3,7 @@
 #include "../../../include/core_engine/Physics.hpp"
 #include "../../../include/core_engine/MeshRemap.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 
@@ -386,6 +387,59 @@ void FitColliderToBounds(ColliderComponent &collider, const glm::vec3 &min,
     collider.height = std::max(size.y, 2.0f * collider.radius);
     break;
   }
+}
+
+bool LooksUpright(const glm::vec3 &min, const glm::vec3 &max) {
+  if (!Finite(min) || !Finite(max)) return false;
+  const glm::vec3 size = max - min;
+  return size.y > 0.01f && size.y > 1.2f * size.z && size.y > 0.6f * size.x;
+}
+
+void FitCapsuleToCharacter(ColliderComponent &collider,
+                           const std::vector<glm::vec3> &points) {
+  if (collider.shape != ColliderShape::Capsule) return;
+  glm::vec3 lo(std::numeric_limits<float>::max()), hi(-lo);
+  for (const glm::vec3 &p : points) {
+    if (!Finite(p)) continue;
+    lo = glm::min(lo, p);
+    hi = glm::max(hi, p);
+  }
+  const float height = hi.y - lo.y;
+  if (!(height > 1e-4f)) return;
+  // Arms fill at most a third of the slices (T-pose: one or two; A-pose:
+  // shoulder to hip), so the median slice is torso or legs.
+  constexpr int kSlices = 24;
+  struct Slice {
+    glm::vec2 lo{std::numeric_limits<float>::max()};
+    glm::vec2 hi{-std::numeric_limits<float>::max()};
+  };
+  std::array<Slice, kSlices> slices;
+  for (const glm::vec3 &p : points) {
+    if (!Finite(p)) continue;
+    const int k = std::clamp((int)((p.y - lo.y) / height * kSlices), 0, kSlices - 1);
+    slices[k].lo = glm::min(slices[k].lo, glm::vec2(p.x, p.z));
+    slices[k].hi = glm::max(slices[k].hi, glm::vec2(p.x, p.z));
+  }
+  const auto median = [](std::vector<float> &v) {
+    std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+    return v[v.size() / 2];
+  };
+  glm::vec2 center(0.0f), half(0.0f);
+  for (int axis = 0; axis < 2; ++axis) {
+    std::vector<float> centers, halves;
+    for (const Slice &s : slices) {
+      if (s.hi[axis] < s.lo[axis]) continue; // no vertices at this height
+      centers.push_back((s.lo[axis] + s.hi[axis]) * 0.5f);
+      halves.push_back((s.hi[axis] - s.lo[axis]) * 0.5f);
+    }
+    center[axis] = median(centers);
+    half[axis] = median(halves);
+  }
+  // Low-poly rigs can leave few vertices per slice: stay person-shaped.
+  collider.radius =
+      std::clamp(std::max(half.x, half.y), 0.1f * height, 0.25f * height);
+  collider.height = height;
+  collider.center = glm::vec3(center.x, (lo.y + hi.y) * 0.5f, center.y);
 }
 
 PhysicsShape MakeWorldShape(const ColliderComponent &collider,

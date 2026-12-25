@@ -11,6 +11,7 @@
 
 namespace ilmeee {
 struct IlmeeeScene;
+struct ScreenOverlay; // Cinematic.hpp
 
 enum class UiKind { Text, Image, Button, Joystick };
 // The first five values are the original scene/JSON anchors. Stretch modes
@@ -96,5 +97,9 @@ std::string DrawGameUI(
     bool interactive = true, bool paused = false, UiAxisMap *axes = nullptr,
     UiFingers *fingers = nullptr, std::vector<uint64_t> *pressed = nullptr,
     const UiRect *fullView = nullptr);
+
+// Cinematic bars, subtitle, fade and Skip button, over the game picture and
+// its Canvas (current ImGui window). True when Skip was clicked or tapped.
+bool DrawScreenOverlay(const ScreenOverlay &overlay, ImVec2 origin, ImVec2 size);
 
 } // namespace ilmeee

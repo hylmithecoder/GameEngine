@@ -245,6 +245,28 @@ void MediaSystem::StopPlayback(SceneRenderer &renderer) {
   }
 }
 
+void MediaSystem::LeaveScene(SceneRenderer &renderer) {
+  StopPlayback(renderer);
+  state_ = State::Stopped;
+}
+
+VoiceId MediaSystem::PlayOneShot(const std::string &clip, float volume) {
+  if (clip.empty())
+    return 0;
+  std::string err;
+  auto data = audio_.LoadClip(ResolvePath(clip), &err);
+  SetError(clip, data ? "" : err);
+  const VoiceId voice = data ? audio_.PlayClip(data, false) : 0;
+  if (voice)
+    audio_.SetVoiceGains(voice, std::max(0.0f, volume), std::max(0.0f, volume), false);
+  return voice;
+}
+
+void MediaSystem::StopVoice(VoiceId voice) {
+  if (voice)
+    audio_.StopVoice(voice);
+}
+
 void MediaSystem::UpdateAudioGains(SceneRenderer &renderer) {
   glm::vec3 lpos(0.0f), lright(1.0f, 0.0f, 0.0f), lfwd(0.0f, 0.0f, -1.0f);
   const bool hasListener = renderer.GetPlayerCameraPose(lpos, lright, lfwd);

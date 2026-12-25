@@ -180,7 +180,11 @@ std::string MainWindow::UniqueMeshName(const std::string &base,
   return name;
 }
 
-bool MainWindow::SceneStructureLocked() const { return !builder.IsStopped(); }
+bool MainWindow::SceneStructureLocked() const {
+  // Also between Stop and the next OnUpdate, which puts the edited scene back:
+  // until then the game's objects (maybe another scene) are still loaded.
+  return !builder.IsStopped() || !gameWasStopped;
+}
 
 namespace {
 std::string TrimName(std::string name) {
@@ -405,7 +409,8 @@ void MainWindow::RenderHierarchyWindow() {
       ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_DrawLinesToNodes;
 
   // Base Template: Ensure there is always a camera in the scene renderer!
-  if (sceneRenderer && !sceneRenderer->HasPlayerCamera()) {
+  if (sceneRenderer && !SceneStructureLocked() &&
+      !sceneRenderer->HasPlayerCamera()) {
     if (sceneRenderer->LoadCamera("Main Camera"))
       RecordEditorHistory();
   }
@@ -439,6 +444,8 @@ void MainWindow::RenderHierarchyWindow() {
     if (MenuItem(LC_PERSON_STANDING " 3D Character...", nullptr, false, !locked))
       CharacterCreator().OpenForCreate(parent);
   };
+
+  RenderScenePicker();
 
   // Unity-style Hierarchy Top Bar: [+ Create] + Search Filter
   static char hierarchySearch[64] = "";
@@ -631,6 +638,10 @@ void MainWindow::RenderHierarchyWindow() {
     if (BeginPopupContextItem("SceneRootMenu")) {
       if (BeginMenu(LC_PLUS " Create", !locked)) {
         createMenu(-1);
+        ImGui::EndMenu();
+      }
+      if (BeginMenu(LC_LAYERS " Scenes")) {
+        RenderSceneMenuItems();
         ImGui::EndMenu();
       }
       EndPopup();
@@ -925,6 +936,10 @@ void MainWindow::RenderExplorerWindow(
     if (ilmeee::IsAnimationPath(file.fullPath) ||
         ilmeee::IsAnimationControllerPath(file.fullPath))
       OpenMotionPreview(file.fullPath);
+    else if (std::filesystem::path(file.fullPath).extension() == ilmeee::kSceneExtension)
+      RequestOpenScene(SceneRelPath(file.fullPath));
+    else if (ilmeee::IsCinematicPath(file.fullPath))
+      OpenCinematic(SceneRelPath(file.fullPath));
   };
   DEBUG_TRACE_PANEL("Explorer panel");
   ImVec2 pos = GetWindowPos();
@@ -1352,8 +1367,9 @@ void MainWindow::RenderInspectorWindow() {
           }
           if (IsItemHovered())
             SetTooltip("Solid: players, NPCs (MoveAndSlide) and physics bodies\n"
-                       "cannot pass through it. Models use their own polygons\n"
-                       "(Mesh collider); also applied to child parts.\n"
+                       "cannot pass through it. Characters get a capsule around\n"
+                       "the body, other models their own polygons (Mesh\n"
+                       "collider); also applied to child parts.\n"
                        "Fine-tune in the Collider section.");
         }
       }
@@ -1613,9 +1629,7 @@ void MainWindow::RenderInspectorWindow() {
   // Sizes a collider to the selected mesh as drawn (unit cube without CPU
   // geometry, e.g. markers).
   const auto fitCollider = [&](ilmeee::ColliderComponent &collider) {
-    glm::vec3 lo(-0.5f), hi(0.5f);
-    sceneRenderer->GetMesh3DColliderBounds((size_t)meshIdx, lo, hi);
-    ilmeee::FitColliderToBounds(collider, lo, hi);
+    sceneRenderer->FitColliderToMesh((size_t)meshIdx, collider);
   };
 
   // Physics Body component (if attached)
@@ -1704,6 +1718,13 @@ void MainWindow::RenderInspectorWindow() {
           TextDisabled("Dynamic body: collides as its bounding box.");
         else if (mesh.movable && !mesh.movementScript.empty())
           TextDisabled("Character: collides as its bounding box.");
+        if (sceneRenderer->IsCharacterMesh((size_t)meshIdx) &&
+            Button(LC_PERSON_STANDING " Use Character Capsule")) {
+          c.shape = ilmeee::ColliderShape::Capsule;
+          fitCollider(c);
+          record = true;
+          break;
+        }
         DragFloat3("Box Size", &c.size.x, 0.01f, 0.0f, 10000.0f, "%.3f",
                    ImGuiSliderFlags_AlwaysClamp);
         record |= IsItemDeactivatedAfterEdit();
@@ -2284,7 +2305,8 @@ void MainWindow::EnsureSceneLoaded() {
     const fs::path scenesDir = fs::path(activeProject) / "scenes";
     std::error_code ec;
     fs::create_directories(scenesDir, ec);
-    const fs::path mainScene = scenesDir / "main.ilmeeescene";
+    const fs::path mainScene =
+        SceneFilePath(ilmeee::ReadProjectStartScene(activeProject));
     ilmeee::IlmeeeScene scene;
     if (!ilmeee::LoadScene(mainScene.string(), scene)) {
       scene = is2D ? ilmeee::DefaultScene2D() : ilmeee::DefaultScene();
@@ -2301,11 +2323,16 @@ void MainWindow::EnsureSceneLoaded() {
                 " scene object(s) could not be loaded",
             Debug::LogLevel::WARNING);
     projectHandler.currentScenePath = mainScene.string();
-    projectHandler.currentSceneName = "main";
+    projectHandler.currentSceneName = mainScene.stem().string();
     loadedSceneProject = desired;
   }
-  if (loadedSceneProject == desired)
+  if (loadedSceneProject == desired) {
+    pendingScene.clear();
+    pendingSceneAsk = pendingSceneGo = false;
+    collabReturnScene.clear();
     StartEditorSession();
+    MarkSceneSaved();
+  }
 }
 
 void MainWindow::RenderSceneWindow() {
@@ -2601,16 +2628,8 @@ void MainWindow::RenderSceneWindow() {
               gameUi, imagePos, imageSize, texture, gamePlaying,
               builder.IsPaused(), nullptr, nullptr,
               &gameMovementInput.uiPressed);
-          if (gamePlaying && action == "Interact") {
-            gameMovementInput.interact = true;
-          } else if (gamePlaying && action == "TogglePause") {
-            if (builder.IsPaused()) builder.Resume();
-            else builder.Pause();
-            PushMessage(builder.IsPaused() ? "[INFO] Game paused" :
-                                          "[INFO] Game resumed");
-          } else if (gamePlaying && !action.empty()) {
+          if (gamePlaying && !RunGameUiAction(action) && !action.empty())
             PushMessage("[INFO] UI action: " + action);
-          }
           if (uiEditing && selectedUiElement >= 0 &&
               selectedUiElement < (int)gameUi.elements.size()) {
             auto &element = gameUi.elements[selectedUiElement];
@@ -3198,21 +3217,14 @@ void MainWindow::RenderSceneWindow() {
             return (ImTextureID)sceneRenderer->GetUiTextureDescriptor(path.string());
           };
           const bool gamePaused = builder.IsPaused();
-          const std::string action = hasGameUiCanvas
+          const std::string action = hasGameUiCanvas && !cinematicPlayer.HidesUi()
               ? ilmeee::DrawGameUI(gameUi, imagePos, ImVec2(w, h), texture,
                                    !builder.IsStopped(), gamePaused,
                                    &gameMovementInput.axes, nullptr,
                                    &gameMovementInput.uiPressed)
               : std::string();
-          // A button with action "Interact" works like the E key (phones).
-          if (action == "Interact") {
-            gameMovementInput.interact = true;
-          } else if (action == "TogglePause") {
-            if (builder.IsPaused()) builder.Resume();
-            else builder.Pause();
-            PushMessage(builder.IsPaused() ? "[INFO] Game paused" :
-                                             "[INFO] Game resumed");
-          }
+          RunGameUiAction(action);
+          DrawGameOverlay(imagePos, ImVec2(w, h));
           if (builder.IsPaused())
             GetWindowDrawList()->AddText(
                 ImVec2(imagePos.x + w * 0.5f - 35, imagePos.y + h * 0.5f),
@@ -3225,22 +3237,30 @@ void MainWindow::RenderSceneWindow() {
 }
 
 void MainWindow::LoadGameUiForProject() {
-  if (gameUiProject == projectHandler.projectPath)
+  const std::string scene =
+      projectHandler.projectPath + '\n' + projectHandler.currentScenePath;
+  if (gameUiScene == scene)
     return;
-  gameUiProject = projectHandler.projectPath;
+  gameUiScene = scene;
   gameUi = ilmeee::DefaultGameUI();
   hasGameUiCanvas = false;
   selectedUiElement = -1;
-  if (!gameUiProject.empty()) {
-    const auto root = std::filesystem::path(gameUiProject);
-    const auto scenePath = root / "scenes/main.ilmeeescene";
+  if (!projectHandler.projectPath.empty()) {
+    const auto root = std::filesystem::path(projectHandler.projectPath);
+    const auto mainPath = root / "scenes/main.ilmeeescene";
+    const auto scenePath = projectHandler.currentScenePath.empty()
+                               ? mainPath
+                               : std::filesystem::path(projectHandler.currentScenePath);
     ilmeee::IlmeeeScene scene;
     if (ilmeee::LoadScene(scenePath.string(), scene) &&
         ilmeee::GameUIFromScene(scene, gameUi)) {
       hasGameUiCanvas = true;
       return;
     }
-    // Import the earlier standalone Game UI asset when a scene has no Canvas.
+    // Import the earlier standalone Game UI asset when the main scene has no
+    // Canvas (that format only knew one scene).
+    if (scenePath != mainPath)
+      return;
     const auto path = root / "assets/ui/main.json";
     std::error_code ec;
     if (std::filesystem::exists(path, ec)) {
@@ -3348,6 +3368,29 @@ void MainWindow::RenderGameUiEditor() {
           e.action = "Interact";
         if (Selectable("TogglePause  (pause / resume the game)"))
           e.action = "TogglePause";
+        if (Selectable("QuitGame  (leave the game)"))
+          e.action = "QuitGame";
+        if (Selectable("ReloadScene  (start this scene over)"))
+          e.action = "ReloadScene";
+        SeparatorText("Open a scene");
+        for (const auto &path : ilmeee::ListScenes(projectHandler.projectPath)) {
+          const std::string preset = "LoadScene:" + ilmeee::SceneName(path);
+          if (Selectable(preset.c_str(), e.action == preset))
+            e.action = preset;
+        }
+        const auto cinematics = ilmeee::ListProjectFiles(
+            projectHandler.projectPath, ilmeee::kCinematicFolder,
+            ilmeee::kCinematicExtension);
+        if (!cinematics.empty())
+          SeparatorText("Play a cinematic");
+        for (const auto &path : cinematics) {
+          const std::string preset =
+              "PlayCinematic:" +
+              ilmeee::ProjectFileName(path, ilmeee::kCinematicFolder,
+                                      ilmeee::kCinematicExtension);
+          if (Selectable(preset.c_str(), e.action == preset))
+            e.action = preset;
+        }
         EndCombo();
       }
       SameLine();
@@ -3671,16 +3714,21 @@ void MainWindow::RenderMenuBar() {
   if (BeginMainMenuBar()) {
     DEBUG_TRACE_PANEL("Main menu bar");
     if (BeginMenu("File")) {
-      if (MenuItem(LC_FILE_PLUS " New Scene", "Ctrl+N")) {
-        projectHandler.SaveNewScene();
+      if (MenuItem(LC_FILE_PLUS " New Scene...", "Ctrl+N", false,
+                   !projectHandler.projectPath.empty() && !SceneStructureLocked()))
+        newSceneDialog = true;
+      if (BeginMenu(LC_LAYERS " Open Scene", !projectHandler.projectPath.empty())) {
+        RenderSceneMenuItems();
+        ImGui::EndMenu();
       }
       if (MenuItem(LC_FOLDER_OPEN " Open Project...", "Ctrl+O")) {
         projectHandler.isOpenedProject = true;
         projectHandler.OpenFolder();
       }
-      if (MenuItem(LC_FOLDER_INPUT " Load Scene...", nullptr)) {
+      if (MenuItem(LC_FOLDER_INPUT " Load Scene in Engine Process...", nullptr, false,
+                   ipcBus && ipcBus->PeerByRole(ilmeee::net::proto::kRoleEngine) !=
+                                 ilmeee::net::kInvalidConnection))
         RequestEngineSceneLoad();
-      }
       Separator();
       if (MenuItem(ICON_UI_SAVE " Save", "Ctrl+S")) {
         Save3DScene();
@@ -3778,6 +3826,7 @@ void MainWindow::RenderMenuBar() {
       MenuItem(ICON_UI_EXPLORER " Explorer", nullptr, &showExplorer);
       MenuItem(ICON_UI_CONSOLE " Console", "Ctrl+2", &showConsole);
       MenuItem(ICON_UI_ANIMATION " Animation", nullptr, &showAnimation);
+      MenuItem(LC_VIDEO " Cinematic", nullptr, &showCinematic);
       MenuItem(ICON_UI_LIGHTING " Lighting", nullptr, &showLighting);
       MenuItem(ICON_UI_DEVICE " Device Monitor", nullptr, &showDeviceMonitor);
       MenuItem(LC_USERS " Realtime Collab", nullptr, &showCollab);
@@ -4278,6 +4327,9 @@ bool MainWindow::Save3DSceneToPath(const std::string &targetPath) {
 
   if (ilmeee::SaveScene(targetPath, scene)) {
     ::Log("Saved 3D scene to " + targetPath, Debug::LogLevel::SUCCESS);
+    if (std::error_code ec; targetPath == projectHandler.currentScenePath ||
+                            fs::equivalent(targetPath, projectHandler.currentScenePath, ec))
+      savedSceneBytes = ilmeee::SaveSceneToBytes(scene);
     CollabOnSceneSaved(targetPath); // workspace base + file sync
     projectHandler.ShowNotification("Scene Saved",
                                     "Successfully saved " + filename,
@@ -4362,8 +4414,14 @@ bool MainWindow::SaveAs3DScene() {
     if (!Save3DSceneToPath(chosen.string()))
       return false;
 
+    // The room keeps working on the scene it was joined with.
+    if (chosen != fs::path(projectHandler.currentScenePath))
+      CollabLeaveForScene(SceneRelPath(chosen.string()));
     projectHandler.currentScenePath = chosen.string();
     projectHandler.currentSceneName = chosen.stem().string();
+    // Same Canvas, new file: don't read it back (that drops the selection).
+    gameUiScene = projectHandler.projectPath + '\n' + projectHandler.currentScenePath;
+    MarkSceneSaved();
     if (!projectHandler.projectPath.empty()) {
       projectHandler.rootAsset =
           projectHandler.BuildAssetTree(projectHandler.projectPath);

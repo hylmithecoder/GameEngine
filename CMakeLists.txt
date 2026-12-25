@@ -419,6 +419,10 @@ target_compile_definitions(TestCharacterSculpt PRIVATE
 add_executable(TestPhysics test/TestPhysics.cpp src/cpp/core_engine/PhysicsWorld.cpp)
 target_link_libraries(TestPhysics PRIVATE glm::glm)
 
+add_executable(TestCinematic test/TestCinematic.cpp
+    src/cpp/core_engine/Cinematic.cpp src/cpp/core_engine/SceneFlow.cpp)
+target_link_libraries(TestCinematic PRIVATE glm::glm)
+
 add_executable(TestWorldText test/TestWorldText.cpp
     src/cpp/core_engine/WorldText.cpp src/cpp/core_engine/GameUI.cpp
     ${IMGUI_DIR}/imgui.cpp ${IMGUI_DIR}/imgui_draw.cpp
@@ -473,6 +477,7 @@ add_executable(TestGameBuild test/TestGameBuild.cpp
     src/cpp/core_engine/AnimationController.cpp src/cpp/core_engine/SkeletalAnimation.cpp
     src/cpp/core_engine/NativeScripts.cpp src/cpp/core_engine/ScriptWorkspace.cpp
     src/cpp/core_engine/GameBuilder.cpp
+    src/cpp/core_engine/Cinematic.cpp src/cpp/core_engine/SceneFlow.cpp
     src/cpp/core_engine/ModelDependencies.cpp
     src/cpp/core_engine/PMXLoader.cpp)
 target_include_directories(TestGameBuild PRIVATE ${CMAKE_SOURCE_DIR}/include
@@ -514,6 +519,9 @@ add_executable(IlmeeePlayer
     src/cpp/core_engine/PhysicsRuntime.cpp
     src/cpp/core_engine/UserMovementScripts.cpp
     src/cpp/core_engine/SceneLoader.cpp
+    src/cpp/core_engine/Cinematic.cpp
+    src/cpp/core_engine/SceneFlow.cpp
+    src/cpp/core_engine/SceneRuntime.cpp
     src/cpp/core_engine/SceneRenderer.cpp
     src/cpp/core_engine/BloomPass.cpp
     src/cpp/core_engine/TextureManager.cpp

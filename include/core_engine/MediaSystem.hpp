@@ -40,6 +40,13 @@ public:
   // before the renderer goes away.
   void Shutdown(SceneRenderer &renderer);
 
+  // The scene is about to be replaced while playing: every sound and video
+  // of it ends, and the next Update starts the new scene's Play On Start.
+  void LeaveScene(SceneRenderer &renderer);
+  // Plays a clip once in 2D, not tied to an object (cinematics). 0 = failed.
+  VoiceId PlayOneShot(const std::string &clip, float volume);
+  void StopVoice(VoiceId voice);
+
   // Editor audition of a clip in 2D while stopped.
   bool Preview(const std::string &clip, std::string *error);
   void StopPreview();

@@ -95,6 +95,15 @@ When no `--project` is supplied, the editor boots a hardcoded debug scene so the
 
 The 2D fallback drops a single sprite at world origin (300x300 px) and shows a dynamic editor grid + colored XY axes overlay that follow pan/zoom.
 
+## Scenes and cinematics
+
+A project can hold several scenes (`scenes/*.ilmeeescene`). Switch, create and
+pick the start scene from the list on top of the **Hierarchy** or **File > Open
+Scene**. Games change scenes with `LoadScene("level2")` in a script, a button
+action, or a cinematic's **Next scene**. **Windows > Cinematic** edits cutscenes
+on a timeline: camera shots, moving objects, animations, sounds, subtitles,
+fades and script events. See "Scene dan cinematic" in `docs/ScriptingAPI.md`.
+
 ## In-game UI
 
 Open a project, right-click empty space or the Scene root in **Hierarchy**, and
@@ -107,13 +116,14 @@ drop position. You can also drop onto the Image node in Hierarchy or its
 **Image path** field in Inspector. The **Inspector** edits its exact properties, anchor and
 reference-pixel offsets (default 1280×720). The **Game** tab shows the same
 UI without editor outlines. Save with **Ctrl+S**: Canvas and its children are stored in
-`scenes/main.ilmeeescene`. Image paths are relative to the project folder,
+the scene file (`scenes/main.ilmeeescene`). Image paths are relative to the project folder,
 for example `assets/logo.png`. Older `assets/ui/main.json` files are imported
 when the scene does not contain a Canvas yet.
 
-An explicitly created Canvas starts empty. `TogglePause` is the built-in
-button action; other action names currently appear in the Console log but
-need gameplay code to perform an effect. The top Play button opens the **Game**
+An explicitly created Canvas starts empty. Built-in button actions are
+`Interact`, `TogglePause`, `LoadScene:<name>`, `ReloadScene`,
+`PlayCinematic:<name>` and `QuitGame`; other action names appear in the Console
+log and need gameplay code to perform an effect. The top Play button opens the **Game**
 tab and runs the camera view and UI there; the **Scene** tab stays editable
 after Stop. Pause and Stop events appear in
 **Console → Output**. For a separate game window, choose **Build → Build and

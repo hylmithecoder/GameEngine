@@ -156,7 +156,7 @@ endif()
 set(ILMEEE_WINDOWS_TESTS
     TestNetProtocol TestWsTransport TestCollabClient TestProjectSync TestLanDiscovery TestMcpServer TestAcpClient
     TestVoiceChat
-    TestSceneFormat TestGltf TestTransformMath TestPhysics TestMovementScripts TestProcess)
+    TestSceneFormat TestGltf TestTransformMath TestPhysics TestCinematic TestMovementScripts TestProcess)
 
 add_executable(TestProcess test/TestProcess.cpp)
 target_link_libraries(TestProcess PRIVATE ilmeee_net)
@@ -188,6 +188,9 @@ add_executable(TestTransformMath test/TestTransformMath.cpp)
 target_link_libraries(TestTransformMath PRIVATE glm::glm)
 add_executable(TestPhysics test/TestPhysics.cpp src/cpp/core_engine/PhysicsWorld.cpp)
 target_link_libraries(TestPhysics PRIVATE glm::glm)
+add_executable(TestCinematic test/TestCinematic.cpp
+    src/cpp/core_engine/Cinematic.cpp src/cpp/core_engine/SceneFlow.cpp)
+target_link_libraries(TestCinematic PRIVATE glm::glm)
 add_executable(TestMovementScripts test/TestMovementScripts.cpp
     src/cpp/core_engine/MovementScript.cpp)
 target_link_libraries(TestMovementScripts PRIVATE glm::glm)
@@ -228,6 +231,9 @@ add_executable(IlmeeePlayer
     src/cpp/core_engine/PhysicsRuntime.cpp
     src/cpp/core_engine/UserMovementScripts.cpp
     src/cpp/core_engine/SceneLoader.cpp
+    src/cpp/core_engine/Cinematic.cpp
+    src/cpp/core_engine/SceneFlow.cpp
+    src/cpp/core_engine/SceneRuntime.cpp
     src/cpp/core_engine/SceneRenderer.cpp
     src/cpp/core_engine/BloomPass.cpp
     src/cpp/core_engine/TextureManager.cpp
@@ -330,6 +336,8 @@ set(ILMEEE_EDITOR_SOURCES
     src/cpp/ui/PrefabEditor.cpp
     src/cpp/ui/DialogInspector.cpp
     src/cpp/ui/AnimationEditor.cpp
+    src/cpp/ui/CinematicEditor.cpp
+    src/cpp/ui/SceneManager.cpp
     src/cpp/ui/AnimationControllerEditor.cpp
     src/cpp/ui/SpringBoneInspector.cpp
     src/cpp/ui/CharacterCreatorPanel.cpp
@@ -357,6 +365,9 @@ set(ILMEEE_EDITOR_SOURCES
     src/cpp/core_engine/MediaHttp.cpp
     src/cpp/core_engine/MediaSystem.cpp
     src/cpp/core_engine/SceneLoader.cpp
+    src/cpp/core_engine/Cinematic.cpp
+    src/cpp/core_engine/SceneFlow.cpp
+    src/cpp/core_engine/SceneRuntime.cpp
     src/cpp/core_engine/GameUI.cpp
     src/cpp/core_engine/DialogSystem.cpp
     src/cpp/core_engine/MovementScript.cpp

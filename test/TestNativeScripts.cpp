@@ -246,6 +246,56 @@ public:
   CHECK(world.volume == 0.5f && world.played == 1);
   CHECK(world.log.size() == 1 && world.log.front() == "[WARNING] not a light");
   runtime.Stop();
+  // Scene changes and cinematics (API 11).
+  CHECK(ilmeee::CreateScriptFiles(project / "assets/scripts", "Portal", error));
+  Write(project / "assets/scripts/Portal.hpp", R"cpp(
+#pragma once
+#include <core_engine/core/Component.hpp>
+class Portal : public Component {
+public:
+  void Start() override {
+    Log(CurrentScene());
+    Log(IsCinematicPlaying() ? "playing" : "idle");
+    if (!LoadScene("nowhere", 0.0f)) Log("no such scene");
+    if (LoadScene("level2")) Log("leaving");
+    if (PlayCinematic("intro")) StopCinematic(true);
+  }
+};
+)cpp");
+  Write(project / "assets/scripts/Portal.cpp", "#include \"Portal.hpp\"\n");
+  const auto portal =
+      ilmeee::CompileNativeScript(options, "assets/scripts/Portal.cpp");
+  if (!portal.ok)
+    std::fprintf(stderr, "%s\n", portal.diagnostics.c_str());
+  CHECK(portal.ok);
+  CHECK(runtime.Load(portal, error));
+  std::vector<ilmeee::NativeScriptBinding> portalBindings{
+      {"assets/scripts/Portal.cpp", "Portal", true, {}}};
+  // Against a host without these functions the calls do nothing.
+  world.log.clear();
+  runtime.Start(host, {{42, &portalBindings}});
+  runtime.Stop();
+  CHECK((world.log == std::vector<std::string>{"", "idle", "no such scene"}));
+  host.currentScene = [](void *) { return "scenes/main.ilmeeescene"; };
+  host.loadScene = [](void *ctx, const char *scene, float fade) {
+    static_cast<World *>(ctx)->log.push_back("load " + std::string(scene) +
+                                             (fade > 0.0f ? " fade" : " cut"));
+    return std::string(scene) == "level2";
+  };
+  host.cinematicPlaying = [](void *) { return true; };
+  host.playCinematic = [](void *ctx, const char *name) {
+    static_cast<World *>(ctx)->log.push_back("play " + std::string(name));
+    return true;
+  };
+  host.stopCinematic = [](void *ctx, bool finish) {
+    static_cast<World *>(ctx)->log.push_back(finish ? "finish" : "stop");
+  };
+  world.log.clear();
+  runtime.Start(host, {{42, &portalBindings}});
+  runtime.Stop();
+  CHECK((world.log == std::vector<std::string>{
+                          "scenes/main.ilmeeescene", "playing", "load nowhere cut", "no such scene",
+                          "load level2 fade", "leaving", "play intro", "finish"}));
   // String and std::vector fields.
   CHECK(ilmeee::CreateScriptFiles(project / "assets/scripts", "Lists", error));
   Write(project / "assets/scripts/Lists.hpp", R"cpp(

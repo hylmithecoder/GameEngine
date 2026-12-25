@@ -1,5 +1,6 @@
 #include "../../../include/ui/MainWindow.hpp"
 #include "../../../include/ui/AnimationEditor.hpp"
+#include "../../../include/ui/CinematicEditor.hpp"
 #include "CharacterCreatorPanel.hpp"
 #include "../../../include/audio/FFmpegWrapper.hpp"
 #include "../../../include/core_engine/Debugger.hpp"
@@ -62,6 +63,10 @@ void MainWindow::StartEditorSession() {
 }
 
 void MainWindow::RecordEditorHistory() {
+  // The running game is not the edited scene (it may even be another one);
+  // undoing to it after Stop would replace the scene being edited.
+  if (SceneStructureLocked())
+    return;
   if (sceneRenderer && editorSessionHistory.IsActive())
     editorSessionHistory.Push(CaptureEditorSnapshot());
   collabDirty = true; // realtime collab: diff the scene on the next update
@@ -95,6 +100,10 @@ void MainWindow::ApplyEditorSnapshot(
 }
 
 void MainWindow::UndoEditor() {
+  if (SceneStructureLocked()) {
+    PushMessage("[WARNING] Stop the game to undo or redo");
+    return;
+  }
   EditorSessionHistory::Snapshot snapshot;
   if (editorSessionHistory.Undo(snapshot)) {
     ApplyEditorSnapshot(snapshot);
@@ -104,6 +113,10 @@ void MainWindow::UndoEditor() {
 }
 
 void MainWindow::RedoEditor() {
+  if (SceneStructureLocked()) {
+    PushMessage("[WARNING] Stop the game to undo or redo");
+    return;
+  }
   EditorSessionHistory::Snapshot snapshot;
   if (editorSessionHistory.Redo(snapshot)) {
     ApplyEditorSnapshot(snapshot);
@@ -348,10 +361,12 @@ void MainWindow::OnUpdate(float deltaTime) {
     ipcBus->Poll();
   if (nativeScriptsProject != projectHandler.projectPath && !builder.IsStopped()) {
     nativeScripts.Stop();
+    EndSceneRuntime();
     builder.Stop();
     gameWasStopped = true;
   }
   EnsureSceneLoaded();
+  UpdateSceneManager();
   if (nativeScriptsProject != projectHandler.projectPath) {
     nativeScriptsProject = projectHandler.projectPath;
     nativeScripts.Configure(ilmeee::DefaultScriptCompileOptions(nativeScriptsProject));
@@ -370,6 +385,7 @@ void MainWindow::OnUpdate(float deltaTime) {
     movementSystem.Reset();
     physicsSystem.Reset();
     if (sceneRenderer) sceneRenderer->ResetAnimations();
+    BeginSceneRuntime(); // also remembers the scene as edited
     // Scripts and dialogs change the Canvas during Play; Stop restores it.
     gameUiBeforePlay = gameUi;
     nativeScriptContext.renderer = sceneRenderer;
@@ -400,11 +416,16 @@ void MainWindow::OnUpdate(float deltaTime) {
       dialogSystem.Start(*sceneRenderer, gameUi);
       nativeScripts.Start(ilmeee::ScriptSceneHost(nativeScriptContext),
                           ilmeee::ScriptSceneOwners(*sceneRenderer, &gameUi));
+      if (!playCinematic.empty()) // Cinematic window > Play in Game
+        cinematicPlayer.Play(nativeScriptContext, playCinematic);
+      playCinematic.clear();
+      ilmeee::StartSceneRuntime(nativeScriptContext);
     }
   }
   if (!gameWasStopped && builder.IsStopped()) {
-    if (sceneRenderer) sceneRenderer->ResetAnimations();
     nativeScripts.Stop();
+    EndSceneRuntime();
+    if (sceneRenderer) sceneRenderer->ResetAnimations();
     ilmeee::ScriptSceneSavePrefs(nativeScriptContext);
     nativeScriptContext.cursorMode = 0;
     nativeScriptContext.timeScale = 1.0f;
@@ -423,20 +444,25 @@ void MainWindow::OnUpdate(float deltaTime) {
       std::max(0.0f, deltaTime) * std::max(0.0f, nativeScriptContext.timeScale);
   nativeScriptContext.unscaledDeltaTime = std::max(0.0f, deltaTime);
   if (builder.IsPlaying() && sceneRenderer) {
+    const ilmeee::MovementInput input =
+        ilmeee::RuntimeMovementInput(nativeScriptContext, gameMovementInput);
     if (gameDt > 0.0f) {
       movementSystem.Update(*sceneRenderer,
                             dialogSystem.FreezesPlayer()
-                                ? ilmeee::FrozenMovementInput(gameMovementInput)
-                                : gameMovementInput,
+                                ? ilmeee::FrozenMovementInput(input)
+                                : input,
                             gameDt);
       physicsSystem.Update(*sceneRenderer, gameDt, &movementSystem);
     }
-    dialogSystem.Update(*sceneRenderer, gameUi, gameMovementInput, deltaTime);
+    // An open dialog goes on during a cinematic; none is started by E.
+    dialogSystem.Update(*sceneRenderer, gameUi,
+                        dialogSystem.IsTalking() ? gameMovementInput : input, deltaTime);
   }
   if (builder.IsPlaying()) {
     ilmeee::ScriptSceneDispatchPhysics(nativeScriptContext, nativeScripts);
     nativeScripts.Update(gameDt);
     ilmeee::ScriptSceneEndFrame(nativeScriptContext);
+    ilmeee::UpdateSceneRuntime(nativeScriptContext, gameDt, std::max(0.0f, deltaTime));
     if (sceneRenderer && gameDt > 0.0f) sceneRenderer->UpdateAnimations(gameDt);
     if (nativeScriptContext.quitRequested) {
       nativeScriptContext.quitRequested = false;
@@ -469,24 +495,31 @@ void MainWindow::OnRender(VkCommandBuffer cmd) {
 
   // Keep text fields' native Ctrl+Z behavior intact. Outside text input,
   // Ctrl+Z/Ctrl+Y operate on the current editor session history.
+  // The Cinematic window has its own history and file.
+  const bool inCinematic = showCinematic && cinematicEditor && cinematicEditor->Focused();
   if (!io.WantTextInput && io.KeyCtrl) {
-    if (ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
-      if (io.KeyShift)
-        RedoEditor();
-      else
-        UndoEditor();
-    } else if (ImGui::IsKeyPressed(ImGuiKey_Y, false)) {
-      RedoEditor();
-    }
+    const bool redo = ImGui::IsKeyPressed(ImGuiKey_Y, false) ||
+                      (io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z, false));
+    const bool undo = !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z, false);
+    if (redo)
+      inCinematic ? cinematicEditor->Redo() : RedoEditor();
+    else if (undo)
+      inCinematic ? cinematicEditor->Undo() : UndoEditor();
   }
 
   // Ctrl+S saves the active scene; Ctrl+Shift+S opens Save As...
   if (!io.WantTextInput && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) {
-    if (io.KeyShift)
+    if (inCinematic)
+      cinematicEditor->Save(*this);
+    else if (io.KeyShift)
       SaveAs3DScene();
     else
       Save3DScene();
   }
+
+  if (!io.WantTextInput && io.KeyCtrl && !SceneStructureLocked() &&
+      ImGui::IsKeyPressed(ImGuiKey_N, false))
+    newSceneDialog = true;
 
   // Ctrl+B builds the game, Ctrl+Shift+B builds and runs it.
   if (!io.WantTextInput && io.KeyCtrl &&
@@ -523,6 +556,7 @@ void MainWindow::OnRender(VkCommandBuffer cmd) {
 
   RenderSceneWindow(); // Also owns the independent Game tab.
   if (showAnimation) RenderAnimationWindow();
+  if (showCinematic) RenderCinematicWindow();
   if (showHierarchy)
     RenderHierarchyWindow();
   if (showExplorer) {
@@ -549,6 +583,7 @@ void MainWindow::OnRender(VkCommandBuffer cmd) {
   if (characterCreator)
     characterCreator->Render(*this);
   RenderCollabMergeDialog(); // modal; shown even when the panel is closed
+  RenderSceneDialogs();
 
   // Modular panels (e.g. VideoPlayerPanel). Each panel renders into
   // its own ImGui window via PanelManager — dockable like the rest.

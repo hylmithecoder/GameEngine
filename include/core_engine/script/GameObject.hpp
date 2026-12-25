@@ -5,7 +5,7 @@
 class ScriptableObject; // script/ScriptableObject.hpp
 
 namespace ilmeee::script {
-inline constexpr uint32_t kApiVersion = 10;
+inline constexpr uint32_t kApiVersion = 11;
 struct Vec3 {
   float x = 0, y = 0, z = 0;
   Vec3 operator+(Vec3 other) const {
@@ -215,6 +215,19 @@ struct HostApi {
   // colliders and slides along them (character-controller style). Returns
   // true when something blocked part of the move.
   bool (*moveAndSlide)(void *, uint64_t id, const Vec3 *delta) = nullptr;
+  // API 11: opens another scene at the end of the frame, after a fade to
+  // black of `fadeSeconds` (0 = at once). `scene` is its name under scenes/
+  // or its project-relative path. False (logged) when there is no such scene.
+  bool (*loadScene)(void *, const char *scene, float fadeSeconds) = nullptr;
+  // API 11: project-relative path of the scene being played.
+  const char *(*currentScene)(void *) = nullptr;
+  // API 11: plays a .ilmeeecinematic by name (under cinematics/) or path,
+  // replacing the one that plays. False (logged) when it cannot be loaded.
+  bool (*playCinematic)(void *, const char *cinematic) = nullptr;
+  // API 11: ends the cinematic; `finish` jumps to its end first (objects in
+  // their final place, remaining events sent, next scene opened).
+  void (*stopCinematic)(void *, bool finish) = nullptr;
+  bool (*cinematicPlaying)(void *) = nullptr;
 };
 class GameObject {
 public:

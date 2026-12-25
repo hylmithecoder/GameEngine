@@ -5,6 +5,7 @@
 #include "../../../include/core_engine/Physics.hpp"
 #include "../../../include/core_engine/SceneRenderer.hpp"
 #include "../../../include/core_engine/SceneLoader.hpp"
+#include "../../../include/core_engine/SceneRuntime.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -783,9 +784,7 @@ script::HostApi ScriptSceneHost(NativeScriptSceneContext &context) {
         return false;
       auto &renderer = *context->renderer;
       const auto index = static_cast<size_t>(mesh - renderer.meshes3d.data());
-      glm::vec3 lo(-0.5f), hi(0.5f);
-      renderer.GetMesh3DColliderBounds(index, lo, hi);
-      FitColliderToBounds(mesh->collider, lo, hi);
+      renderer.FitColliderToMesh(index, mesh->collider);
       return true;
     }
     if (command >= script::Command::DialogStart) {
@@ -1006,6 +1005,26 @@ script::HostApi ScriptSceneHost(NativeScriptSceneContext &context) {
     context.dataDirText = context.dataDir.string();
     return context.dataDirText.c_str();
   };
+  host.loadScene = [](void *ctx, const char *scene, float fadeSeconds) {
+    return scene && RequestScene(*static_cast<NativeScriptSceneContext *>(ctx),
+                                 scene, fadeSeconds);
+  };
+  host.currentScene = [](void *ctx) -> const char * {
+    const auto *flow = static_cast<NativeScriptSceneContext *>(ctx)->flow;
+    return flow ? flow->Current().c_str() : "";
+  };
+  host.playCinematic = [](void *ctx, const char *name) {
+    auto &context = *static_cast<NativeScriptSceneContext *>(ctx);
+    return name && context.cinematic && context.cinematic->Play(context, name);
+  };
+  host.stopCinematic = [](void *ctx, bool finish) {
+    auto &context = *static_cast<NativeScriptSceneContext *>(ctx);
+    if (context.cinematic) context.cinematic->Stop(context, finish);
+  };
+  host.cinematicPlaying = [](void *ctx) {
+    const auto *cinematic = static_cast<NativeScriptSceneContext *>(ctx)->cinematic;
+    return cinematic && cinematic->IsPlaying();
+  };
   return host;
 }
 bool ScriptSceneSavePrefs(NativeScriptSceneContext &context) {
@@ -1048,6 +1067,7 @@ void ScriptSceneBeginPlay(NativeScriptSceneContext &context) {
   context.failedPrefabs.clear();
   context.playOrder.clear();
   context.playSnapshot = {};
+  context.sceneSwitched = false;
   context.spawnedCount = 0;
   if (!context.renderer)
     return;
@@ -1089,6 +1109,19 @@ bool ScriptSceneRestore(NativeScriptSceneContext &context) {
   if (!context.renderer || !context.recordForRestore)
     return false;
   auto &renderer = *context.renderer;
+  if (context.sceneSwitched) {
+    // Another scene is loaded (or this one again, from disk): the edited
+    // scene, unsaved changes included, comes back as a whole.
+    context.sceneSwitched = false;
+    renderer.ClearMeshes3D();
+    const auto report =
+        InstantiateScene(renderer, context.playSnapshot, context.projectRoot);
+    if (report.failed)
+      SceneLog(context, "[WARNING] Could not fully restore the scene after Stop: " +
+                            std::to_string(report.failed) + " object(s) missing.");
+    context.playSnapshot = {};
+    return true;
+  }
   bool changed = false;
   const std::unordered_set<uint64_t> original(context.playOrder.begin(),
                                               context.playOrder.end());

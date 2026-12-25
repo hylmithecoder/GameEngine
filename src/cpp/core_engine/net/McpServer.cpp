@@ -674,6 +674,25 @@ json ToolList() {
       "Load a .ilmeeescene file from the open project into the stopped editor (replaces current scene state and resets undo session). Call save_scene first if you want to keep unsaved edits.",
       ObjectSchema({{"path", {{"type", "string"}, {"minLength", 1}, {"description", "Project-relative path (e.g. scenes/main.ilmeeescene) or scene name under scenes/"}}}},
                    {"path"}));
+  add("create_scene",
+      "Create scenes/<name>.ilmeeescene in the open project and open it: empty (camera and ground) or a copy of the open scene. Games change scenes with LoadScene(\"name\") in a script, a UI button action \"LoadScene:name\", or a cinematic's nextScene.",
+      ObjectSchema({{"name", {{"type", "string"}, {"minLength", 1}, {"maxLength", 64}, {"description", "New scene name without folder or extension, e.g. level2"}}},
+                    {"copyCurrent", {{"type", "boolean"}, {"description", "Copy the open scene, unsaved edits included (default false)"}}},
+                    {"open", {{"type", "boolean"}, {"description", "Open it in the editor (default true; needs a saved current scene)"}}},
+                    {"startScene", {{"type", "boolean"}, {"description", "Make it the scene the game starts in (default false)"}}}},
+                   {"name"}));
+  add("list_cinematics",
+      "List the cinematics (cutscenes, cinematics/*.ilmeeecinematic) of the open project with their scene, duration and next scene.",
+      ObjectSchema());
+  add("get_cinematic",
+      "Read one cinematic as JSON, in the format save_cinematic takes.",
+      ObjectSchema({{"name", {{"type", "string"}, {"minLength", 1}, {"description", "Name under cinematics/ or project-relative path"}}}},
+                   {"name"}));
+  add("save_cinematic",
+      "Create or replace a cinematic. Times in seconds, positions in world units, angles in degrees. Fields: duration, scene (default: the open one), playOnStart, skippable, lockPlayer, letterbox, hideUi, returnBlend, nextScene, nextFade; shots [{name, start, duration, from/to {position, target, fov, roll}, ease, blend, shake, track, follow}] (with track = an object name, target is an offset from it); objects [{object, keys [{time, position, rotation, scale, ease}]}] in parent-local values; animations [{time, object, clip, loop, speed}]; audio [{time, clip, volume}]; subtitles [{start, duration, speaker, text}]; fades [{start, duration, from, to, color}] (1 = covered); events [{time, message, argument}] sent to scripts' OnMessage. ease: linear, smooth, easeIn, easeOut, step.",
+      ObjectSchema({{"name", {{"type", "string"}, {"minLength", 1}, {"maxLength", 128}, {"description", "Name without folder or extension, e.g. intro"}}},
+                    {"cinematic", {{"type", "object"}, {"description", "The cinematic; fields left out keep their defaults"}}}},
+                   {"name", "cinematic"}));
   const auto look = [](const char *values, const char *text) -> json {
     return {{"type", "object"}, {"additionalProperties", {{"type", values}}}, {"description", text}};
   };

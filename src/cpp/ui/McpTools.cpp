@@ -7,6 +7,7 @@
 #include "core_engine/AnimationController.hpp"
 #include "core_engine/GifWriter.hpp"
 #include "core_engine/PMXLoader.hpp"
+#include "core_engine/ProjectIdentity.hpp"
 #include "core_engine/ScriptApiDocs.hpp"
 #include "core_engine/ScriptWorkspace.hpp"
 #include "core_engine/SoftwareRaster.hpp"
@@ -1921,7 +1922,109 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
     }
     return {{"currentScene", currentRel},
             {"currentSceneName", projectHandler.currentSceneName},
+            {"startScene", ilmeee::ReadProjectStartScene(projectHandler.projectPath)},
             {"scenes", std::move(scenes)}};
+  }
+  if (name == "list_cinematics" || name == "get_cinematic" || name == "save_cinematic") {
+    namespace fs = std::filesystem;
+    const std::string &root = projectHandler.projectPath;
+    if (root.empty())
+      return Error("No project is open");
+    const auto file = [&](const std::string &rel) {
+      return fs::path(root) / fs::path(std::u8string(rel.begin(), rel.end()));
+    };
+    const auto shortName = [](const std::string &rel) {
+      return ilmeee::ProjectFileName(rel, ilmeee::kCinematicFolder,
+                                     ilmeee::kCinematicExtension);
+    };
+    if (name == "list_cinematics") {
+      json list = json::array();
+      for (const auto &rel : ilmeee::ListProjectFiles(root, ilmeee::kCinematicFolder,
+                                                      ilmeee::kCinematicExtension)) {
+        json entry = {{"path", rel}, {"name", shortName(rel)}};
+        ilmeee::Cinematic c;
+        if (std::string error; ilmeee::LoadCinematic(file(rel), c, &error)) {
+          entry["scene"] = c.scene;
+          entry["duration"] = c.duration;
+          entry["playOnStart"] = c.playOnStart;
+          entry["nextScene"] = c.nextScene;
+          entry["shots"] = c.shots.size();
+        } else {
+          entry["error"] = error;
+        }
+        list.push_back(std::move(entry));
+      }
+      return {{"cinematics", std::move(list)}};
+    }
+    std::string cinematic, error;
+    if (!Optional(args, "name", cinematic) || cinematic.empty())
+      return Error("name is required");
+    if (name == "get_cinematic") {
+      const std::string rel = ilmeee::FindProjectFile(
+          root, cinematic, ilmeee::kCinematicFolder, ilmeee::kCinematicExtension, &error);
+      ilmeee::Cinematic c;
+      if (rel.empty() || !ilmeee::LoadCinematic(file(rel), c, &error))
+        return Error(error);
+      return {{"path", rel},
+              {"name", shortName(rel)},
+              {"cinematic", json::parse(ilmeee::CinematicToJson(c))}};
+    }
+    if (SceneStructureLocked())
+      return Error("Stop play mode before editing the scene");
+    const auto body = args.find("cinematic");
+    if (body == args.end() || !body->is_object())
+      return Error("cinematic must be an object; get_cinematic shows the format");
+    ilmeee::Cinematic c;
+    if (!ilmeee::CinematicFromJson(body->dump(), c, &error))
+      return Error("cinematic: " + error);
+    cinematic = shortName(cinematic);
+    if (!ilmeee::ValidProjectFileName(cinematic, &error))
+      return Error("name: " + error);
+    // A scene given by its short name is stored as the path the engine uses.
+    if (c.scene.empty() && !body->contains("scene")) {
+      c.scene = CurrentSceneRel();
+    } else if (!c.scene.empty()) {
+      c.scene = ilmeee::FindScene(root, c.scene, &error);
+      if (c.scene.empty())
+        return Error("cinematic.scene: " + error);
+    }
+    if (!c.nextScene.empty() && ilmeee::FindScene(root, c.nextScene, &error).empty())
+      return Error("cinematic.nextScene: " + error);
+    // Objects are found by id first: names an agent wrote get their id here.
+    json warnings = json::array();
+    const auto resolve = [&](ilmeee::CinematicObjectRef &ref) {
+      if (!ref.IsSet() || c.scene != CurrentSceneRel())
+        return;
+      for (const auto &mesh : sceneRenderer->meshes3d)
+        if (ref.id ? mesh.objectId == ref.id : mesh.displayName == ref.name) {
+          ref = {mesh.objectId, mesh.displayName};
+          return;
+        }
+      warnings.push_back("No object '" + ref.name + "' in the open scene");
+    };
+    for (auto &shot : c.shots)
+      resolve(shot.track);
+    for (auto &track : c.objects)
+      resolve(track.object);
+    for (auto &cue : c.animations)
+      resolve(cue.object);
+    const auto checkClip = [&](const std::string &clip) {
+      std::error_code ec;
+      if (!clip.empty() && !ilmeee::IsMediaUrl(clip) && !fs::exists(file(clip), ec))
+        warnings.push_back("Missing file: " + clip);
+    };
+    for (const auto &cue : c.animations)
+      checkClip(cue.clip);
+    for (const auto &cue : c.audio)
+      checkClip(cue.clip);
+    const std::string rel = std::string(ilmeee::kCinematicFolder) + "/" + cinematic +
+                            ilmeee::kCinematicExtension;
+    if (!ilmeee::SaveCinematic(file(rel), c, &error))
+      return Error("Could not write " + rel + ": " + error);
+    projectHandler.rootAsset = projectHandler.BuildAssetTree(root);
+    CollabKickFiles();
+    PushMessage("[INFO] Cinematic " + rel + " saved via MCP");
+    return {{"saved", true}, {"path", rel}, {"name", cinematic}, {"warnings", warnings}};
   }
   if (name == "set_play_mode") {
     std::string state;
@@ -1931,6 +2034,8 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
       if (builder.IsStopped()) {
         if (nativeScripts.IsCompiling())
           return Error("Scripts are still compiling; wait and retry");
+        if (SceneStructureLocked())
+          return Error("The game is still stopping; retry");
         builder.Play();
         focusGameTab = true;
         showConsole = true;
@@ -3680,22 +3785,13 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
       if (tIt == resolved.end() || *rIt != *tIt)
         return Error("Scene path must stay inside the active project");
     }
-    ilmeee::IlmeeeScene loaded;
-    if (!ilmeee::LoadScene(resolved.string(), loaded))
-      return Error("Could not parse scene file: " + resolved.string());
-    sceneRenderer->ClearMeshes3D();
-    const ilmeee::SceneLoadReport report =
-        ilmeee::InstantiateScene(*sceneRenderer, loaded,
-                                 projectHandler.projectPath);
-    projectHandler.currentScenePath = resolved.string();
-    projectHandler.currentSceneName = resolved.stem().string();
-    objectName[0] = '\0';
-    selectedSurface = -1;
-    selectedUiElement = -1;
-    StartEditorSession();
-    const fs::path rel = fs::relative(resolved, root, ec);
+    const std::string rel = SceneRelPath(resolved.string());
+    ilmeee::SceneLoadReport report;
+    std::string error;
+    if (!OpenSceneFile(rel, error, &report))
+      return Error(error);
     return {{"loaded", true},
-            {"path", ec ? resolved.string() : rel.generic_string()},
+            {"path", rel},
             {"name", projectHandler.currentSceneName},
             {"objectCount", sceneRenderer->GetMesh3DCount()},
             {"failedObjects", report.failed}};
@@ -3706,7 +3802,30 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
     if (!Save3DScene())
       return Error("Could not save scene");
     return {{"saved", true},
-            {"path", projectHandler.projectPath + "/scenes/main.ilmeeescene"}};
+            {"path", projectHandler.currentScenePath},
+            {"scene", CurrentSceneRel()}};
+  }
+  if (name == "create_scene") {
+    std::string sceneName, rel, error;
+    bool copy = false, open = true, start = false;
+    if (!Optional(args, "name", sceneName) || sceneName.empty())
+      return Error("name is required");
+    if (!Optional(args, "copyCurrent", copy) || !Optional(args, "open", open) ||
+        !Optional(args, "startScene", start))
+      return Error("copyCurrent, open and startScene must be true or false");
+    if (open && SceneDirty())
+      return Error("The open scene has unsaved changes; call save_scene first, or pass "
+                   "open=false");
+    if (!CreateSceneFile(sceneName, copy, rel, error))
+      return Error(error);
+    if (start && !SetStartScene(rel))
+      return Error("Created " + rel + " but could not make it the start scene");
+    if (open && !OpenSceneFile(rel, error))
+      return Error("Created " + rel + " but could not open it: " + error);
+    return {{"created", true},
+            {"path", rel},
+            {"open", open},
+            {"startScene", ilmeee::ReadProjectStartScene(projectHandler.projectPath)}};
   }
   return Error("Unknown tool");
 }
@@ -3927,9 +4046,7 @@ ilmeee::net::json MainWindow::HandleMcpComponentTool(const std::string &name,
     return Error("Unknown " + type + " property '" + key + "' (allowed: " + list + ")");
   };
   const auto fitCollider = [&](ilmeee::ColliderComponent &collider) {
-    glm::vec3 lo(-0.5f), hi(0.5f);
-    sceneRenderer->GetMesh3DColliderBounds(i, lo, hi);
-    ilmeee::FitColliderToBounds(collider, lo, hi);
+    sceneRenderer->FitColliderToMesh(i, collider);
   };
 
   // These already have dedicated tools; forward so validation stays in one place.

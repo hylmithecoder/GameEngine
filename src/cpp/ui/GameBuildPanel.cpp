@@ -190,8 +190,8 @@ void MainWindow::StartGameBuild(bool runWhenDone) {
     return;
   }
 
-  // The build reads scenes/main.ilmeeescene from disk: save what is on
-  // screen first, so the game is what the editor shows.
+  // The build reads the project's scenes from disk: save the open one first,
+  // so the game is what the editor shows.
   Save3DScene();
 
   if (gameBuildThread.joinable())

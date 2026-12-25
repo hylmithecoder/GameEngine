@@ -112,9 +112,7 @@ bool PhysicsSystem::MoveAndSlide(SceneRenderer &renderer, size_t index,
   } else {
     ColliderComponent capsule;
     capsule.shape = ColliderShape::Capsule;
-    glm::vec3 lo(-0.5f), hi(0.5f);
-    renderer.GetMesh3DColliderBounds(index, lo, hi);
-    FitColliderToBounds(capsule, lo, hi);
+    renderer.FitColliderToMesh(index, capsule);
     shape = MakeWorldShape(capsule, world);
   }
   glm::vec3 lo, hi;

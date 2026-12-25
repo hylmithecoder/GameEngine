@@ -71,6 +71,32 @@ inline std::string ReadProjectId(const std::filesystem::path &project) {
   return ValidProjectId(id) ? id : std::string();
 }
 
+// The scene a game starts in: `startScene` in the same file, picked in the
+// editor ("Set as Start Scene"). Falls back to scenes/main.ilmeeescene, also
+// when the chosen file is gone.
+inline std::string ReadProjectStartScene(const std::filesystem::path &project) {
+  const std::string fallback = "scenes/main.ilmeeescene";
+  std::ifstream in(ProjectMetaPath(project), std::ios::binary);
+  if (!in)
+    return fallback;
+  const auto j = nlohmann::json::parse(in, nullptr, false);
+  if (!j.is_object())
+    return fallback;
+  const auto it = j.find("startScene");
+  if (it == j.end() || !it->is_string())
+    return fallback;
+  const std::string scene = it->get<std::string>();
+  const std::filesystem::path path =
+      std::filesystem::path(std::u8string(scene.begin(), scene.end())).lexically_normal();
+  std::error_code ec;
+  if (path.empty() || path.is_absolute() || path.has_root_name() || *path.begin() == ".." ||
+      path.extension() != ".ilmeeescene" ||
+      !std::filesystem::is_regular_file(project / path, ec))
+    return fallback;
+  const std::u8string text = path.generic_u8string();
+  return std::string(text.begin(), text.end());
+}
+
 // 2D or 3D project: `dimension` ("2d" / "3d") in the same file, picked in the
 // Hub's New Project dialog. Projects from before it existed are 3D.
 inline bool ReadProjectIs2D(const std::filesystem::path &project) {
@@ -118,6 +144,11 @@ inline bool SetProjectMeta(const std::filesystem::path &project,
   return true;
 }
 } // namespace detail
+
+inline bool WriteProjectStartScene(const std::filesystem::path &project,
+                                   const std::string &scene) {
+  return !project.empty() && detail::SetProjectMeta(project, "startScene", scene);
+}
 
 inline bool WriteProjectIs2D(const std::filesystem::path &project, bool is2D) {
   return !project.empty() &&

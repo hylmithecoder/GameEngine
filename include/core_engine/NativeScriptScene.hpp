@@ -12,6 +12,8 @@ namespace ilmeee {
 class MediaSystem;
 class DialogSystem;
 class PhysicsSystem;
+class SceneFlow;
+class CinematicPlayer;
 struct GameUI;
 struct NativeScriptSceneContext {
   SceneRenderer *renderer = nullptr;
@@ -56,6 +58,19 @@ struct NativeScriptSceneContext {
   std::string dataDirText;
   std::map<std::string, std::string> prefs; // loaded lazily from dataDir
   bool prefsLoaded = false, prefsDirty = false;
+
+  // --- API 11: scene changes and cinematics (see SceneRuntime.hpp) ---
+  SceneFlow *flow = nullptr;
+  CinematicPlayer *cinematic = nullptr;
+  // After a scene change: its project-relative path and whether it has a
+  // Canvas (`ui` is empty otherwise). Called before its scripts start.
+  std::function<void(const std::string &scene, bool hasCanvas)> onSceneSwitched;
+  // Optional: provides a scene instead of its file. The editor returns the
+  // scene being edited, so a reload during Play shows unsaved changes too.
+  std::function<bool(const std::string &scene, IlmeeeScene &out)> readScene;
+  // Set by a scene change, cleared by ScriptSceneBeginPlay: Stop then
+  // rebuilds the edited scene from the Play-start snapshot.
+  bool sceneSwitched = false;
 };
 script::HostApi ScriptSceneHost(NativeScriptSceneContext &context);
 // Call when Play starts, before NativeScripts::Start: clears the runtime
