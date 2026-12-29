@@ -52,6 +52,7 @@
 #include <core_engine/net/ProjectSync.hpp>
 #include <hub/HubIcons.hpp>
 #include <ui/CrashMessageBox.hpp>
+#include <ui/FontRanges.hpp>
 #include <ui/LucideIcons.hpp>
 #include <json.hpp>
 #include <nfd.hpp>
@@ -3193,13 +3194,8 @@ public:
       ImFontConfig fontCfg;
       fontCfg.MergeMode = false;
       io.Fonts->AddFontFromFileTTF(latinFontPath.c_str(), 14.0f, &fontCfg);
-      if (fs::exists(cjkFontPath)) {
-        fontCfg.MergeMode = true;
-        fontCfg.GlyphOffset.y = 1.0f;
-        io.Fonts->AddFontFromFileTTF(
-            cjkFontPath.c_str(), 14.0f, &fontCfg,
-            io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
-      }
+      if (fs::exists(cjkFontPath))
+        ilmeee::MergeEastAsianFont(io.Fonts, cjkFontPath.c_str(), 14.0f);
     } else if (fs::exists(cjkFontPath)) {
       io.Fonts->AddFontFromFileTTF(cjkFontPath.c_str(), 14.0f);
     }

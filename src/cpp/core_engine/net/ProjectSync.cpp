@@ -137,7 +137,11 @@ std::string Sha256Hex(const void *data, std::size_t len) {
   return h.FinishHex();
 }
 
-std::string Sha256File(const fs::path &file) {
+namespace {
+// Hash of a file plus how many bytes went into it: the two always describe the
+// same content, even if the file grows while it is read.
+std::string HashFile(const fs::path &file, std::uint64_t &bytes) {
+  bytes = 0;
   std::ifstream in(file, std::ios::binary);
   if (!in)
     return {};
@@ -146,12 +150,20 @@ std::string Sha256File(const fs::path &file) {
   while (in) {
     in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
     const std::streamsize n = in.gcount();
-    if (n > 0)
+    if (n > 0) {
       h.Update(buf.data(), static_cast<std::size_t>(n));
+      bytes += static_cast<std::uint64_t>(n);
+    }
   }
   if (in.bad())
     return {};
   return h.FinishHex();
+}
+} // namespace
+
+std::string Sha256File(const fs::path &file) {
+  std::uint64_t bytes = 0;
+  return HashFile(file, bytes);
 }
 
 // ============================================================================
@@ -359,16 +371,27 @@ void SaveState(const fs::path &dir, const SyncState &st) {
 }
 
 // Hash of a local file, reusing the cache when size + mtime still match.
+// `size` is set to the size of the hashed content. The caller must not use a
+// size it read earlier: a file still being copied would be published with the
+// size of the half copy next to the hash of the whole one.
 std::string HashCached(SyncState &st, const fs::path &file, const std::string &rel,
-                       std::uint64_t size) {
+                       std::uint64_t &size) {
+  std::error_code ec;
   const std::int64_t mtime = MTimeOf(file);
+  size = fs::file_size(file, ec);
+  if (ec)
+    return {};
   auto it = st.hashes.find(rel);
   if (it != st.hashes.end() && it->second.size == size && it->second.mtime == mtime &&
       it->second.hash.size() == 64)
     return it->second.hash;
-  std::string h = Sha256File(file);
-  if (!h.empty())
+  const std::uint64_t before = size;
+  std::string h = HashFile(file, size);
+  // Changed while it was read: do not remember it, the next scan reads it again.
+  if (!h.empty() && size == before && MTimeOf(file) == mtime)
     st.hashes[rel] = CachedHash{size, mtime, h};
+  else
+    st.hashes.erase(rel);
   return h;
 }
 
@@ -432,7 +455,7 @@ std::vector<SyncFile> ScanProject(const fs::path &dir, std::string &error,
   s.phase = "Scanning";
   s.totalFiles = found.size();
   s.totalBytes = totalBytes;
-  for (const auto &[rel, size] : found) {
+  for (const auto &[rel, listedSize] : found) {
     if (Cancelled(cancel)) {
       error = "cancelled";
       return {};
@@ -441,6 +464,7 @@ std::vector<SyncFile> ScanProject(const fs::path &dir, std::string &error,
       s.file = rel;
       progress(s);
     }
+    std::uint64_t size = 0; // not listedSize: the file may have grown since
     const std::string h = HashCached(state, dir / PathFromUtf8(rel), rel, size);
     if (h.empty()) {
       error = "cannot read " + rel;
@@ -448,7 +472,7 @@ std::vector<SyncFile> ScanProject(const fs::path &dir, std::string &error,
     }
     out.push_back(SyncFile{rel, h, size});
     ++s.doneFiles;
-    s.doneBytes += size;
+    s.doneBytes += listedSize;
   }
   // Forget cache entries of files that are gone.
   std::set<std::string> live;
@@ -1048,8 +1072,11 @@ SyncResult DownloadProject(const std::string &wsUrl, const std::string &token,
     }
     const fs::path local = dir / PathFromUtf8(f.path);
     std::error_code fec;
-    const bool have = fs::is_regular_file(local, fec) && fs::file_size(local, fec) == f.size &&
-                      !fec && HashCached(state, local, f.path, f.size) == f.hash;
+    // The hash decides. The listed size can be wrong (older editors, see
+    // HashCached), and then the file would be fetched again on every Join.
+    std::uint64_t localSize = 0;
+    const bool have = fs::is_regular_file(local, fec) && !fec &&
+                      HashCached(state, local, f.path, localSize) == f.hash;
     if (!have) {
       need.push_back(&f);
       s.totalBytes += f.size;
@@ -1122,11 +1149,11 @@ SyncResult DownloadProject(const std::string &wsUrl, const std::string &token,
       why = "the server or a proxy compressed the file (" + enc->second + ")";
     } else if (!wrote) {
       why = "cannot write " + PathToUtf8(part) + " (disk full?)";
-    } else if (got != f.size) {
-      why = "incomplete download (" + std::to_string(got) + " of " + std::to_string(f.size) +
-            " bytes)";
     } else if (digest != f.hash) {
-      why = "download was damaged (hash mismatch)";
+      // Right hash = right content, whatever size the list says.
+      why = got < f.size ? "incomplete download (" + std::to_string(got) + " of " +
+                               std::to_string(f.size) + " bytes)"
+                         : "download was damaged (hash mismatch)";
     }
     if (!why.empty()) {
       fs::remove(part, fec);
@@ -1140,7 +1167,7 @@ SyncResult DownloadProject(const std::string &wsUrl, const std::string &token,
       s.doneBytes = before;
       return "cannot replace the old copy (is it open in another program?)";
     }
-    state.hashes[f.path] = CachedHash{f.size, MTimeOf(local), f.hash};
+    state.hashes[f.path] = CachedHash{got, MTimeOf(local), f.hash};
     s.doneBytes = before + f.size;
     return {};
   };
@@ -1369,7 +1396,7 @@ std::string FetchProjectFile(const std::string &wsUrl, const std::string &token,
     why = Describe(r);
   else if (!wrote)
     why = "cannot write " + PathToUtf8(part) + " (disk full?)";
-  else if (got != f.size || hasher.FinishHex() != f.hash)
+  else if (hasher.FinishHex() != f.hash)
     why = "download was damaged (hash mismatch)";
   if (!why.empty()) {
     fs::remove(part, ec);
@@ -1409,6 +1436,10 @@ FileSyncPlan PlanFileSync(const std::vector<SyncFile> &local,
     if (l == r) {
       if (l != b)
         plan.agreed.emplace_back(p, l);
+      // Same content, wrong size in the server's list (published by an older
+      // editor while the file was still being copied): send the entry again.
+      if (lf && rf && lf->size != rf->size)
+        plan.upload.push_back(*lf);
       continue;
     }
     if (r == b) { // only we changed it

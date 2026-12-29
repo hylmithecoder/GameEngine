@@ -133,6 +133,23 @@ int main() {
   for (std::size_t i = 0; i < files.size() && i < again.size(); ++i)
     CHECK(files[i].hash == again[i].hash);
 
+  // A file that grows between listing and hashing (still being copied into the
+  // project): size and hash must describe the same content.
+  {
+    const std::string big = "assets/characters/tex/\xE4\xBD\x93" "2.png"; // 体2.png
+    const fs::path grow = root / "grow";
+    WriteFile(grow / PathFromUtf8(big), std::string(196608, 'a'));
+    const std::string whole = std::string(196608, 'a') + std::string(5000, 'b');
+    auto scan = ScanProject(grow, err, [&](const SyncStatus &s) {
+      if (s.file == big)
+        WriteFile(grow / PathFromUtf8(big), whole);
+    });
+    CHECK(err.empty() && scan.size() == 1);
+    CHECK(!scan.empty() && scan[0].path == big);
+    CHECK(!scan.empty() && scan[0].size == whole.size());
+    CHECK(!scan.empty() && scan[0].hash == Sha256Hex(whole.data(), whole.size()));
+  }
+
   // ---- WorkspaceCacheDir ----
   const auto cache = WorkspaceCacheDir("wss://realtime.example.com:443/ws", "my-room");
   CHECK(PathToUtf8(cache).find("workspaces/realtime.example.com_443/my-room") != std::string::npos);
@@ -174,6 +191,11 @@ int main() {
     CHECK(PlanFileSync(R2, L2, {{"x", h1}}).removeLocal.size() == 1);
     CHECK(PlanFileSync(R2, R2, {}).Empty());
     CHECK(PlanFileSync(R2, R2, {}).agreed.size() == 1);
+    // Same content, wrong size on the server: only the list entry is resent.
+    std::vector<SyncFile> R3 = {SyncFile{"x", h1, 999}};
+    const FileSyncPlan heal = PlanFileSync(R2, R3, {{"x", h1}});
+    CHECK(heal.upload.size() == 1 && heal.upload[0].size == 1);
+    CHECK(heal.download.empty() && heal.conflicts.empty());
     CHECK(PlanFileSync(L2, L2, {{"x", h1}}).agreed.size() == 1); // gone on both sides
   }
   CHECK(ConflictCopyPath("Assets/a.png", "ana b!", 0) ==
@@ -387,6 +409,41 @@ int main() {
       CHECK(sceneCopies == 1);
       sa.Stop();
       sb.Stop();
+    }
+
+    // A manifest with the right hash but a wrong size (older editors published
+    // a file while it was still being copied): Join must work, and the next
+    // editor that has the file corrects the list.
+    {
+      const std::string room5 = room + "-size";
+      const std::string rel = "tex/\xE4\xBD\x93" "2.png";
+      const std::string data(300000, 'x');
+      const fs::path a = root / "size-a", b = root / "size-b";
+      WriteFile(a / PathFromUtf8(rel), data);
+      CHECK(PublishProject(url, token, room5, a, "ana").ok);
+      const SyncFile wrong{rel, Sha256Hex(data.data(), data.size()), 196608};
+      CHECK(PushProjectChanges(url, token, room5, a, {wrong}, {}, "old editor").empty());
+      auto sizeOnServer = [&]() -> std::uint64_t {
+        for (const auto &f : FetchProjectManifest(url, token, room5).files)
+          if (f.path == rel)
+            return f.size;
+        return 0;
+      };
+      CHECK(sizeOnServer() == 196608);
+      auto dl5 = DownloadProject(url, token, room5, b);
+      if (!dl5.ok)
+        std::cerr << "  wrong size: " << dl5.error << "\n";
+      CHECK(dl5.ok);
+      CHECK(ReadFile(b / PathFromUtf8(rel)) == data);
+      auto dl6 = DownloadProject(url, token, room5, b);
+      CHECK(dl6.ok && dl6.transferred == 0); // not fetched again
+      CHECK(FetchProjectFile(url, token, root / "size-c", wrong).empty());
+      CollabFileSync heal;
+      heal.Start({url, token, room5, b, "budi", 0.2, 0.5});
+      for (int i = 0; i < 50 && sizeOnServer() != data.size(); ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      CHECK(sizeOnServer() == data.size());
+      heal.Stop();
     }
 
     // Wrong token / unknown room.

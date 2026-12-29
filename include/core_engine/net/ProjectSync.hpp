@@ -159,7 +159,8 @@ std::string FetchProjectFile(const std::string &wsUrl, const std::string &token,
 // Three-way decision for one round of live file sync. local = files on disk
 // now, remote = the server's manifest, base = path -> hash both sides last
 // agreed on (per server + room, kept by CollabFileSync).
-//   same on both sides            -> agreed (base follows)
+//   same on both sides            -> agreed (base follows); if only the size
+//                                    in the manifest is wrong: upload (fixes it)
 //   only local changed            -> upload / removeRemote
 //   only remote changed           -> download / removeLocal
 //   both changed (different)      -> conflict: the local file is kept as a

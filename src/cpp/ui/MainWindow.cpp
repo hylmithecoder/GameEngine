@@ -11,6 +11,7 @@
 #include "../../../include/core_engine/core_editor/panels/VideoPlayerPanel.hpp"
 #include "../../../include/ui/SecondaryWindow.hpp"
 #include "../../../include/ui/assets.hpp"
+#include "../../../include/ui/FontRanges.hpp"
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
 #include <fstream>
@@ -170,11 +171,7 @@ void MainWindow::OnInit() {
   std::string cjkFontPath =
       SvgIconManager::ResolveSvgFilePath("assets/fonts/zh-cn.ttf");
   if (std::filesystem::exists(cjkFontPath)) {
-    fontCfg.MergeMode = true;
-    fontCfg.GlyphOffset.y = 1.0f;
-    io.Fonts->AddFontFromFileTTF(
-        cjkFontPath.c_str(), 13.0f, &fontCfg,
-        io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
+    ilmeee::MergeEastAsianFont(io.Fonts, cjkFontPath.c_str(), 13.0f);
   }
   std::string boldFontPath =
       SvgIconManager::ResolveSvgFilePath("assets/fonts/MiSansLatin-Bold.ttf");

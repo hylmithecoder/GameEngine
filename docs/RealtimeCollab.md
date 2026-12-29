@@ -295,6 +295,10 @@ File project bisa dibagi di **LAN** (server LAN yang dijalankan Hub memakai
   sampai 3x, lalu yang gagal ditulis di **Logs** Hub (`not downloaded: <path>:
   <alasan>`) dan editor tetap dibuka dengan file yang sudah ada. Download baru
   berhenti total kalau server tidak bisa dihubungi 3 file berturut-turut.
+- Isi file dicek dengan **SHA-256**, bukan ukuran. Kalau `size` di manifest salah
+  (editor lama mem-publish file yang masih disalin), file tetap diterima dan editor
+  berikutnya yang join dengan sync live memperbaiki entry-nya. Nama file Jepang /
+  China / Korea aman dipakai (UTF-8).
 - **Nama file yang tidak bisa dipakai di Windows** — karakter `< > " | ? *`,
   nama device (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`9`, `LPT1`–`9`, juga
   dengan ekstensi seperti `aux.png`), nama yang berakhiran titik/spasi, dua file
