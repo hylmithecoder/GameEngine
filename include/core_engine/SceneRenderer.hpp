@@ -180,7 +180,7 @@ private:
   VkDescriptorSetLayout spriteDescriptorSetLayout = VK_NULL_HANDLE;
   VkPipeline gridPipeline = VK_NULL_HANDLE;
   VkPipelineLayout gridPipelineLayout = VK_NULL_HANDLE;
-  // Editor-only line gizmos (dashed camera frustums + light direction
+  // Editor-only line gizmos (selected camera's frustum + light direction
   // rays). Lines are rebuilt on the CPU each frame into a growable
   // host-visible buffer — counts are tiny (a few cameras/lights).
   VkPipeline gizmoPipeline = VK_NULL_HANDLE;
@@ -190,6 +190,7 @@ private:
   VkDeviceSize gizmoCapacity = 0;
   uint32_t gizmoVertexCount = 0;
   bool gizmoVisible = true;
+  uint64_t gizmoSelection = 0; // objectId whose camera frustum is drawn
   // Self-contained "hello triangle" — no descriptor sets, no vertex
   // buffer, no UBO; vertex positions baked in the shader via
   // gl_VertexIndex. Serves as a render-pipeline smoke test inside the
@@ -839,6 +840,12 @@ public:
     npr = settings;
     npr.Clamp();
   }
+  // Single-model previews: light mesh 0 the way `source` lights its mesh
+  // `sourceMesh` (toon settings, bloom, sun and every Light object). Meshes
+  // after the first are replaced by the copied lights.
+  void MirrorLighting(const SceneRenderer &source, size_t sourceMesh);
+  void SetGizmoVisible(bool v) { gizmoVisible = v; }
+  void SetGizmoSelection(uint64_t objectId) { gizmoSelection = objectId; }
   glm::vec4 GetBackgroundColor() const {
     return glm::vec4(bgColor.x, bgColor.y, bgColor.z, bgColor.w);
   }

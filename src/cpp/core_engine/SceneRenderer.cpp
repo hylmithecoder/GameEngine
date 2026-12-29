@@ -1705,7 +1705,23 @@ void SceneRenderer::DrawMeshes(VkCommandBuffer cmd, const glm::mat4 &viewProj,
     if (!m.visible)
       continue; // hidden from scripts / MCP / Inspector
 
-    const glm::mat4 worldModel = GetMesh3DWorldModel(i);
+    glm::mat4 worldModel = GetMesh3DWorldModel(i);
+    if (m.isCamera) {
+      // The marker looks where the camera looks (yaw is mirrored there, see
+      // Mesh3DLocalDirToWorld).
+      const glm::vec3 fwd =
+          Mesh3DLocalDirToWorld(i, ForwardFromEulerDeg(m.userRotation));
+      const glm::vec3 worldUp = std::fabs(fwd.y) > 0.999f
+                                    ? glm::vec3(0.0f, 0.0f, 1.0f)
+                                    : glm::vec3(0.0f, 1.0f, 0.0f);
+      const glm::vec3 right = glm::normalize(glm::cross(fwd, worldUp));
+      const glm::vec3 up = glm::cross(right, fwd);
+      worldModel =
+          glm::mat4(glm::vec4(right * glm::length(glm::vec3(worldModel[0])), 0),
+                    glm::vec4(up * glm::length(glm::vec3(worldModel[1])), 0),
+                    glm::vec4(-fwd * glm::length(glm::vec3(worldModel[2])), 0),
+                    worldModel[3]);
+    }
     worldModelScratch_[i] = worldModel;
 
     // Skinned/animated meshes can deform outside bind-pose bounds; keep them.
@@ -3924,8 +3940,10 @@ bool SceneRenderer::LoadCube(const std::string &name, float size) {
   Mesh3D mesh;
   mesh.path = "<primitive:cube>";
   mesh.displayName = name;
-  mesh.aabbMin = glm::vec3(-s);
-  mesh.aabbMax = glm::vec3(s);
+  // Symmetric in X and Z: picking uses the object's own rotation, whose yaw
+  // turns the other way than the aim.
+  mesh.aabbMin = glm::vec3(-0.20f, -0.075f, -0.20f);
+  mesh.aabbMax = glm::vec3(0.20f, 0.215f, 0.20f);
   mesh.autoFit = glm::mat4(1.0f);
   if (!UploadMeshBuffers(mesh, verts, idx)) {
     DestroyMesh(mesh);
@@ -4418,6 +4436,53 @@ void SceneRenderer::SetMesh3DLightSpotAngle(size_t i, float angle) {
     meshes3d[i].lightSpotAngle = angle;
 }
 
+void SceneRenderer::MirrorLighting(const SceneRenderer &source,
+                                   size_t sourceMesh) {
+  if (meshes3d.empty() || sourceMesh >= source.meshes3d.size())
+    return;
+  npr = source.npr;
+  bloom = source.bloom;
+  bloom.sceneView = true; // this view has no separate Game tab
+  sunLight = source.sunLight;
+
+  // Scene space -> this view, so light reaches the model from the same side.
+  const glm::mat4 toView = GetMesh3DWorldModel(0) *
+                           glm::inverse(source.GetMesh3DWorldModel(sourceMesh));
+  const auto turn = [&](const glm::vec3 &dir) {
+    const glm::vec3 d = glm::mat3(toView) * dir;
+    const float len = glm::length(d);
+    return len > 1e-6f && std::isfinite(len) ? d / len : dir;
+  };
+  const float scale = std::cbrt(std::fabs(glm::determinant(glm::mat3(toView))));
+  sunLight.direction = turn(glm::normalize(sunLight.direction));
+
+  // Lights only: no buffers, so nothing is drawn or freed for them.
+  meshes3d.erase(meshes3d.begin() + 1, meshes3d.end());
+  for (size_t i = 0; i < source.meshes3d.size(); ++i) {
+    const Mesh3D &from = source.meshes3d[i];
+    if (!from.isLight)
+      continue;
+    const glm::vec3 fwd = turn(source.Mesh3DLocalDirToWorld(
+        i, ForwardFromEulerDeg(from.userRotation)));
+    Mesh3D light;
+    light.isLight = true;
+    light.visible = from.visible;
+    light.lightType = from.lightType;
+    light.lightColor = from.lightColor;
+    light.lightIntensity = from.lightIntensity;
+    light.lightRange = from.lightRange * (std::isfinite(scale) ? scale : 1.0f);
+    light.lightSpotAngle = from.lightSpotAngle;
+    light.lightGamma = from.lightGamma;
+    light.userPosition = glm::vec3(
+        toView * glm::vec4(source.GetMesh3DWorldPosition(i), 1.0f));
+    // Inverse of ForwardFromEulerDeg.
+    light.userRotation = {
+        glm::degrees(std::asin(glm::clamp(fwd.y, -1.0f, 1.0f))),
+        glm::degrees(std::atan2(fwd.z, fwd.x)) + 90.0f, 0.0f};
+    meshes3d.push_back(std::move(light));
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Player camera object + gizmos + preview
 // ---------------------------------------------------------------------------
@@ -4440,11 +4505,10 @@ bool SceneRenderer::LoadCamera(const std::string &name, int projection,
   if (device == VK_NULL_HANDLE)
     return false;
 
-  // Small box marker for the camera body. The dashed frustum gizmo (drawn
-  // separately) is what actually shows where it points.
+  // Marker shaped like a film camera, looking down -Z like the view itself:
+  // body, lens hood and two reels. DrawMeshes turns it to the aim direction.
   std::vector<MeshVertex> verts;
   std::vector<uint32_t> idx;
-  float s = 0.15f;
   auto tri = [&](const glm::vec3 &a, const glm::vec3 &b, const glm::vec3 &c) {
     glm::vec3 n = glm::normalize(glm::cross(b - a, c - a));
     uint32_t base = (uint32_t)verts.size();
@@ -4455,26 +4519,51 @@ bool SceneRenderer::LoadCamera(const std::string &name, int projection,
     idx.push_back(base + 1);
     idx.push_back(base + 2);
   };
-  glm::vec3 v[8] = {{-s, -s, -s}, {s, -s, -s}, {s, s, -s}, {-s, s, -s},
-                    {-s, -s, s},  {s, -s, s},  {s, s, s},  {-s, s, s}};
-  tri(v[0], v[2], v[1]);
-  tri(v[0], v[3], v[2]);
-  tri(v[4], v[5], v[6]);
-  tri(v[4], v[6], v[7]);
-  tri(v[0], v[7], v[3]);
-  tri(v[0], v[4], v[7]);
-  tri(v[1], v[2], v[6]);
-  tri(v[1], v[6], v[5]);
-  tri(v[0], v[1], v[5]);
-  tri(v[0], v[5], v[4]);
-  tri(v[3], v[7], v[6]);
-  tri(v[3], v[6], v[2]);
+  auto quad = [&](const glm::vec3 &a, const glm::vec3 &b, const glm::vec3 &c,
+                  const glm::vec3 &d) {
+    tri(a, b, c);
+    tri(a, c, d);
+  };
+  // Box whose front (-Z) and back (+Z) faces may differ in size.
+  auto frustumBox = [&](float zFront, float zBack, const glm::vec2 &front,
+                        const glm::vec2 &back) {
+    const glm::vec3 f[4] = {{-front.x, -front.y, zFront}, {front.x, -front.y, zFront},
+                            {front.x, front.y, zFront}, {-front.x, front.y, zFront}};
+    const glm::vec3 k[4] = {{-back.x, -back.y, zBack}, {back.x, -back.y, zBack},
+                            {back.x, back.y, zBack}, {-back.x, back.y, zBack}};
+    quad(f[0], f[3], f[2], f[1]);
+    quad(k[0], k[1], k[2], k[3]);
+    for (int e = 0; e < 4; ++e) {
+      const int n = (e + 1) % 4;
+      quad(f[e], f[n], k[n], k[e]);
+    }
+  };
+  // Reel: a short cylinder around X, standing on the body.
+  auto reel = [&](float y, float z, float radius) {
+    constexpr int kSides = 20;
+    const float w = 0.03f;
+    for (int e = 0; e < kSides; ++e) {
+      const float a0 = 6.2831853f * (float)e / kSides;
+      const float a1 = 6.2831853f * (float)(e + 1) / kSides;
+      const glm::vec2 p0(y + radius * std::cos(a0), z + radius * std::sin(a0));
+      const glm::vec2 p1(y + radius * std::cos(a1), z + radius * std::sin(a1));
+      tri({w, y, z}, {w, p0.x, p0.y}, {w, p1.x, p1.y});
+      tri({-w, y, z}, {-w, p1.x, p1.y}, {-w, p0.x, p0.y});
+      quad({-w, p0.x, p0.y}, {-w, p1.x, p1.y}, {w, p1.x, p1.y}, {w, p0.x, p0.y});
+    }
+  };
+  frustumBox(-0.10f, 0.14f, {0.055f, 0.075f}, {0.055f, 0.075f});
+  frustumBox(-0.20f, -0.10f, {0.075f, 0.060f}, {0.030f, 0.030f});
+  reel(0.135f, -0.035f, 0.060f);
+  reel(0.145f, 0.085f, 0.070f);
 
   Mesh3D mesh;
   mesh.path = "";
   mesh.displayName = name;
-  mesh.aabbMin = glm::vec3(-s);
-  mesh.aabbMax = glm::vec3(s);
+  // Symmetric in X and Z: picking uses the object's own rotation, whose yaw
+  // turns the other way than the aim.
+  mesh.aabbMin = glm::vec3(-0.20f, -0.075f, -0.20f);
+  mesh.aabbMax = glm::vec3(0.20f, 0.215f, 0.20f);
   mesh.autoFit = glm::mat4(1.0f);
   mesh.isCamera = true;
   mesh.camProjection = projection;
@@ -4750,6 +4839,11 @@ void SceneRenderer::DrawGizmos(VkCommandBuffer cmd, const glm::mat4 &viewProj) {
       t = e + gap;
     }
   };
+  auto addLine = [&](const glm::vec3 &a, const glm::vec3 &b,
+                     const glm::vec3 &col) {
+    verts.push_back({a, col});
+    verts.push_back({b, col});
+  };
   auto basis = [&](const glm::vec3 &fwd, glm::vec3 &right, glm::vec3 &up) {
     glm::vec3 wup(0.0f, 1.0f, 0.0f);
     if (std::fabs(glm::dot(fwd, wup)) > 0.999f)
@@ -4767,50 +4861,35 @@ void SceneRenderer::DrawGizmos(VkCommandBuffer cmd, const glm::mat4 &viewProj) {
       glm::vec3 fwd = Mesh3DLocalDirToWorld(mi, ForwardFromEuler(m.userRotation));
       glm::vec3 right, up;
       basis(fwd, right, up);
-      glm::vec3 col(0.30f, 0.85f, 0.95f); // cyan
+      const glm::vec3 col(0.78f, 0.82f, 0.88f);
+      const bool ortho = m.camProjection == 1;
+      // The marker shows where a perspective camera is and looks; its view
+      // volume would cross the whole scene, so only the selected one shows it.
+      // A 2D camera always keeps its frame: that is the picture's border.
+      const bool selected = m.objectId != 0 && m.objectId == gizmoSelection;
+      if (!ortho && !selected)
+        continue;
       const float dist = 2.5f;
-
-      if (m.camProjection == 1) {
-        // Orthographic: a box from a near rect (at the camera) to a far rect.
-        float hH = m.camOrthoSize, hW = hH * gizAspect;
-        glm::vec3 nc = pos, fc = pos + fwd * dist;
-        glm::vec3 nTL = nc - right * hW + up * hH,
-                  nTR = nc + right * hW + up * hH;
-        glm::vec3 nBL = nc - right * hW - up * hH,
-                  nBR = nc + right * hW - up * hH;
-        glm::vec3 fTL = fc - right * hW + up * hH,
-                  fTR = fc + right * hW + up * hH;
-        glm::vec3 fBL = fc - right * hW - up * hH,
-                  fBR = fc + right * hW - up * hH;
-        addDashed(nTL, nTR, col);
-        addDashed(nTR, nBR, col);
-        addDashed(nBR, nBL, col);
-        addDashed(nBL, nTL, col);
-        addDashed(fTL, fTR, col);
-        addDashed(fTR, fBR, col);
-        addDashed(fBR, fBL, col);
-        addDashed(fBL, fTL, col);
-        addDashed(nTL, fTL, col);
-        addDashed(nTR, fTR, col);
-        addDashed(nBL, fBL, col);
-        addDashed(nBR, fBR, col);
-      } else {
-        // Perspective: apex at the camera, lines to a far rectangle.
-        float hH = std::tan(glm::radians(m.camFov) * 0.5f) * dist;
-        float hW = hH * gizAspect;
-        glm::vec3 fc = pos + fwd * dist;
-        glm::vec3 fTL = fc - right * hW + up * hH,
-                  fTR = fc + right * hW + up * hH;
-        glm::vec3 fBL = fc - right * hW - up * hH,
-                  fBR = fc + right * hW - up * hH;
-        addDashed(pos, fTL, col);
-        addDashed(pos, fTR, col);
-        addDashed(pos, fBL, col);
-        addDashed(pos, fBR, col);
-        addDashed(fTL, fTR, col);
-        addDashed(fTR, fBR, col);
-        addDashed(fBR, fBL, col);
-        addDashed(fBL, fTL, col);
+      const float nearD = ortho ? 0.0f : 0.25f; // clear of the marker
+      const auto corners = [&](float d, glm::vec3 (&c)[4]) {
+        const float hH =
+            ortho ? m.camOrthoSize : std::tan(glm::radians(m.camFov) * 0.5f) * d;
+        const glm::vec3 x = right * (hH * gizAspect), y = up * hH;
+        const glm::vec3 at = pos + fwd * d;
+        c[0] = at - x + y;
+        c[1] = at + x + y;
+        c[2] = at + x - y;
+        c[3] = at - x - y;
+      };
+      glm::vec3 n[4], f[4];
+      corners(nearD, n);
+      corners(dist, f);
+      for (int e = 0; e < 4; ++e) {
+        addLine(n[e], n[(e + 1) % 4], col);
+        if (!selected)
+          continue;
+        addLine(f[e], f[(e + 1) % 4], col);
+        addLine(n[e], f[e], col);
       }
     } else if (m.isLight && m.lightType == 0) {
       // Directional light: dashed ray + small arrowhead along its direction.

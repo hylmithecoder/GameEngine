@@ -142,6 +142,36 @@ static gltf::Model BakeAndCheck(const CharacterCatalog &catalog, const Character
   for (const char *name : {"Face", "Eyes", "Skin", "Hair", "Top", "Bottom", "Shoes"})
     CHECK(names.count(name));
 
+  // A skirt always has opaque shorts under it: cloth on both thighs, all the
+  // way around, that ends above the skirt's hem.
+  const auto bottom = recipe.parts.find("bottom");
+  if (bottom != recipe.parts.end() && bottom->second == "pleated_skirt") {
+    const gltf::Part *lining = FindPart(m, "TopAccent"), *cloth = FindPart(m, "Bottom");
+    CHECK(lining && cloth);
+    if (lining && cloth) {
+      float skirtHem = 1e9f, shortsHem = 1e9f;
+      for (uint32_t i = 0; i < cloth->indexCount; ++i)
+        skirtHem = std::min(skirtHem, m.vertices[m.indices[cloth->indexOffset + i]].pos.y);
+      std::set<int> sides[2]; // eighths of a turn around each thigh
+      for (uint32_t i = 0; i < lining->indexCount; ++i) {
+        const gltf::Vertex &v = m.vertices[m.indices[lining->indexOffset + i]];
+        for (int leg = 0; leg < 2; ++leg) {
+          const int bone = Bone(m, leg ? "RightUpLeg" : "LeftUpLeg");
+          const glm::vec3 d = v.pos - m.skeleton[(size_t)bone].bindPosition;
+          float w = 0;
+          for (int k = 0; k < 4; ++k)
+            if (v.joints[k] == bone) w += v.weights[k];
+          if (w < 0.5f || d.y > -0.05f)
+            continue;
+          shortsHem = std::min(shortsHem, v.pos.y);
+          sides[leg].insert((int)std::floor((std::atan2(d.z, d.x) / 3.14159265f + 1.0f) * 3.999f));
+        }
+      }
+      CHECK(sides[0].size() == 8 && sides[1].size() == 8);
+      CHECK(shortsHem > skirtHem + 0.02f && shortsHem < skirtHem + 0.25f);
+    }
+  }
+
   // Rig: humanoid roles and spring bones.
   const auto roles = HumanoidRoles(m.skeleton);
   for (const char *role : {"center", "upper_body", "upper_body2", "neck", "head", "arm_l", "arm_r",

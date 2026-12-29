@@ -1180,6 +1180,39 @@ float MorphWeight(const CharacterRecipe &r, const std::string &id) {
   return it == r.faceMorphs.end() ? 0.0f : it->second;
 }
 
+// Opaque shorts worn under every skirt: the hip and thigh part of the slim
+// pants (waist hidden by the skirt, hem above the skirt's), in the plain dark
+// lining swatch of the TopAccent texture.
+gltf::Model UnderSkirtShorts(const gltf::Model &pants) {
+  constexpr float kHem = 0.645f, kWaist = 0.930f;
+  constexpr glm::vec4 kLining{0.04f, 0.93f, 0.46f, 0.98f};
+  gltf::Model out = pants;
+  out.indices.clear();
+  out.parts.clear();
+  for (const gltf::Part &part : pants.parts) {
+    if (part.name != "Bottom")
+      continue;
+    gltf::Part shorts = part;
+    shorts.name = "TopAccent";
+    shorts.indexOffset = (uint32_t)out.indices.size();
+    for (uint32_t k = part.indexOffset; k + 2 < part.indexOffset + part.indexCount; k += 3) {
+      const uint32_t *t = &pants.indices[k];
+      if (std::all_of(t, t + 3, [&](uint32_t i) {
+            const float y = pants.vertices[i].pos.y;
+            return y > kHem && y < kWaist;
+          }))
+        out.indices.insert(out.indices.end(), t, t + 3);
+    }
+    shorts.indexCount = (uint32_t)out.indices.size() - shorts.indexOffset;
+    out.parts.push_back(std::move(shorts));
+  }
+  for (gltf::Vertex &v : out.vertices) {
+    const glm::vec2 uv = glm::clamp(v.uv, 0.0f, 1.0f);
+    v.uv = {glm::mix(kLining.x, kLining.z, uv.x), glm::mix(kLining.y, kLining.w, uv.y)};
+  }
+  return out;
+}
+
 // Morphs `model` and appends its parts to the matching surfaces, with joints
 // renumbered for `skeleton`.
 void AddModel(const gltf::Model &model, const std::string &file, const std::string &slot,
@@ -1665,6 +1698,12 @@ Geometry BuildGeometry(const CharacterRecipe &recipe, const CharacterTemplate &t
       continue;
     const std::string path = (fs::path(tpl.rootDir) / part->relPath).string();
     AddModel(LoadModel(path), path, slot, recipe, tpl.expressions, skeleton, surfaces);
+    if (slot == "bottom" && part->id.find("skirt") != std::string::npos)
+      if (const PartOption *pants = tpl.FindPart(slot, "slim_pants")) {
+        const std::string under = (fs::path(tpl.rootDir) / pants->relPath).string();
+        AddModel(UnderSkirtShorts(LoadModel(under)), under, slot, recipe, tpl.expressions,
+                 skeleton, surfaces);
+      }
   }
   const JointMorpher morpher(skeleton);
   for (SkeletonBone &b : skeleton)

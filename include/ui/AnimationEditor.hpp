@@ -48,5 +48,5 @@ private:
   void BuildPreview(MainWindow &app, size_t mesh);
   void Timeline();
   void BoneControls();
-  void Viewport();
+  void Viewport(const MainWindow &app, size_t targetIndex);
 };

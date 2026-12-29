@@ -124,6 +124,7 @@ void AnimationEditor::BuildPreview(MainWindow &app, size_t index) {
   preview_->SetBackgroundColor(0.055f, 0.075f, 0.10f, 1);
   preview_->SetGrid3DVisible(false);
   preview_->SetSunVisible(false);
+  preview_->SetGizmoVisible(false);
   preview_->camera3d.fovDeg = 40;
   modelPath_ = source.path;
   controllerPlayer_.Reset();
@@ -308,7 +309,7 @@ void AnimationEditor::Timeline() {
   }
 }
 
-void AnimationEditor::Viewport() {
+void AnimationEditor::Viewport(const MainWindow &app, size_t targetIndex) {
   if (!preview_) return;
   const ImVec2 size(std::max(100.0f, GetContentRegionAvail().x),
                      std::max(100.0f, GetContentRegionAvail().y - (controllerMode_ ? 0 : 140)));
@@ -323,6 +324,8 @@ void AnimationEditor::Viewport() {
       message_ = "Cannot preview this pose: " + preview_->meshes3d[0].animationError;
     poseDirty_ = false;
   }
+  // Every frame: the Lighting menu and light objects can change at any time.
+  preview_->MirrorLighting(*app.sceneRenderer, targetIndex);
   preview_->RenderSceneToTexture(Scene{});
   const ImVec2 origin = GetCursorScreenPos();
   Image((ImTextureID)preview_->GetViewportDescriptorSet(), size, {0, 1}, {1, 0});
@@ -519,7 +522,7 @@ void AnimationEditor::Render(MainWindow &app) {
   BoneControls();
   EndChild(); SameLine();
   BeginChild("##animationWorkspace", {0, 0});
-  Viewport();
+  Viewport(app, size_t(targetIndex));
   Timeline();
   EndChild();
   End();

@@ -281,7 +281,7 @@ void AnimationEditor::ControllerPanel(MainWindow &app, int targetIndex) {
           previewSpeed_, controllerPlaying_ ? GetIO().DeltaTime : 0);
       poseDirty_ = true;
       Text("State: %s | Transition: %.0f%%", LocomotionName(controllerPlayer_.State()), controllerPlayer_.Blend() * 100);
-      Viewport();
+      Viewport(app, size_t(targetIndex));
     } else TextWrapped("%s", invalid.c_str());
   } else TextWrapped("Choose a PMX character and load a controller or use starter motions.");
   EndChild();

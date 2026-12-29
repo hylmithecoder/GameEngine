@@ -1605,8 +1605,8 @@ void MainWindow::RenderInspectorWindow() {
       if (propertyFinished)
         RecordEditorHistory();
 
-      TextDisabled("Aim with the object's Rotation. See the cyan");
-      TextDisabled("frustum gizmo + the Game tab.");
+      TextDisabled("Aim with the object's Rotation. See the frustum");
+      TextDisabled("lines (while selected) + the Game tab.");
     }
   }
 
@@ -2528,6 +2528,9 @@ void MainWindow::RenderSceneWindow() {
     }
 
     // Render scene dengan ukuran penuh
+    const int gizmoMesh = SelectedMeshIndex();
+    sceneRenderer->SetGizmoSelection(
+        gizmoMesh >= 0 ? sceneRenderer->meshes3d[(size_t)gizmoMesh].objectId : 0);
     sceneRenderer->RenderSceneToTexture(projectHandler.currentScene);
     if (gameCameraView && sceneRenderer->HasPlayerCamera())
       sceneRenderer->RenderPlayerCameraPreview();
