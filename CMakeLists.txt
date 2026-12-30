@@ -554,6 +554,24 @@ target_link_libraries(IlmeeePlayer PRIVATE
     ${GTK3_LIBRARIES}
     curl
 )
+# VR (IlmeeePlayer --vr) needs the OpenXR loader; without it the player is
+# built for the desktop only.
+option(ILMEEE_XR "Build IlmeeePlayer with OpenXR when the loader is found" ON)
+if(ILMEEE_XR)
+    find_package(OpenXR CONFIG QUIET)
+endif()
+if(OpenXR_FOUND)
+    message(STATUS "OpenXR: ${OpenXR_VERSION} - IlmeeePlayer supports --vr")
+    target_sources(IlmeeePlayer PRIVATE src/cpp/xr/XrContext.cpp)
+    target_compile_definitions(IlmeeePlayer PRIVATE ILMEEE_HAS_OPENXR)
+    target_link_libraries(IlmeeePlayer PRIVATE OpenXR::openxr_loader)
+else()
+    message(STATUS "OpenXR: not used - IlmeeePlayer has no VR support")
+endif()
+
+# VR camera maths and the simulator runner; no headset or runtime needed.
+add_executable(TestXr test/TestXr.cpp src/cpp/xr/XrSimulator.cpp)
+target_link_libraries(TestXr PRIVATE ilmeee_net glm::glm)
 
 # Spawns the real HandlerIlmeeeEngine; needs a display (run under xvfb-run).
 add_executable(TestEngineIpc test/net/TestEngineIpc.cpp)

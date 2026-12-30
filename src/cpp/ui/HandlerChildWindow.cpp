@@ -3837,6 +3837,7 @@ void MainWindow::RenderMenuBar() {
       MenuItem(LC_VIDEO " Cinematic", nullptr, &showCinematic);
       MenuItem(ICON_UI_LIGHTING " Lighting", nullptr, &showLighting);
       MenuItem(ICON_UI_DEVICE " Device Monitor", nullptr, &showDeviceMonitor);
+      MenuItem(LC_EYE " VR Preview", nullptr, &showXrPanel);
       MenuItem(LC_USERS " Realtime Collab", nullptr, &showCollab);
       MenuItem(LC_MESSAGES_SQUARE " Collab Chat & Voice", nullptr, &showCollabChat);
       MenuItem(LC_BOT " AI Agent (ACP)", nullptr, &showAcpAgent);

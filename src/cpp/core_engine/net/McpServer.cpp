@@ -595,6 +595,7 @@ json ToolList() {
   add("build_game", "Trigger a standalone desktop (Linux or Windows: the OS the editor runs on) or Android APK game build for the active project (stopped editor). Use get_game_log and get_device_stats to monitor when run=true.",
       ObjectSchema({{"target", {{"type", "string"}, {"enum", {"desktop", "linux", "windows", "android"}}}},
                     {"run", {{"type", "boolean"}, {"description", "Launch on desktop or connected Android device when build finishes (default false)"}}},
+                    {"vr", {{"type", "boolean"}, {"description", "Desktop only: run the game in VR when the build finishes, in the simulated headset unless Windows > VR Preview says otherwise (implies run)"}}},
                     {"portable", {{"type", "boolean"}, {"description", "Bundle portable runtime libraries on Linux"}}},
                     {"includeUnusedAssets", {{"type", "boolean"}, {"description", "Package all project assets even if not referenced by scenes"}}},
                     {"androidMaxVideoHeight", {{"type", "integer"}, {"enum", {0, 720, 1080}}, {"description", "Max local video height on Android (0 = original); internet stream URLs are never transcoded"}}}}));

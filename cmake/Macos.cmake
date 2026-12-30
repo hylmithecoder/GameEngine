@@ -327,6 +327,8 @@ set(ILMEEE_EDITOR_SOURCES
     src/cpp/ui/CharacterCreatorPanel.cpp
     src/cpp/ui/HandlerChildWindow.cpp
     src/cpp/ui/GameBuildPanel.cpp
+    src/cpp/ui/XrPanel.cpp
+    src/cpp/xr/XrSimulator.cpp
     src/cpp/ui/ViewportGizmo.cpp
     src/cpp/core_engine/SceneSerializer.cpp
     src/cpp/core_engine/SceneRenderer.cpp

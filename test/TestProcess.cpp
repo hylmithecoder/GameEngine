@@ -7,8 +7,12 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <thread>
+#ifndef _WIN32
+#include <sys/wait.h>
+#endif
 
 static int g_checks = 0, g_failed = 0;
 #define CHECK(cond)                                                            \
@@ -40,6 +44,12 @@ int main(int argc, char **argv) {
     std::fprintf(stderr, "to-stderr\n");
     return 7;
   }
+  if (argc >= 2 && std::strcmp(argv[1], "--stdin") == 0) {
+    std::printf("started\n");
+    std::fflush(stdout);
+    std::printf("%s\n", std::getchar() == EOF ? "closed" : "data");
+    return 0;
+  }
   if (argc >= 2 && std::strcmp(argv[1], "--sleep") == 0) {
     std::this_thread::sleep_for(std::chrono::seconds(30));
     return 0;
@@ -56,6 +66,38 @@ int main(int argc, char **argv) {
 
   const std::string self = ilmeee::CurrentExecutablePath();
   CHECK(!self.empty());
+
+#ifndef _WIN32
+  // ---- ownStdin: open while the Process lives, not kept by later children --
+  {
+    auto p = std::make_unique<ilmeee::Process>();
+    ilmeee::ProcessOptions o;
+    o.program = self;
+    o.args = {"--stdin"};
+    o.ownStdin = true;
+    o.captureOutput = false;
+    std::string err;
+    CHECK(p->Start(o, err));
+    ilmeee::Process other;
+    ilmeee::ProcessOptions sleeper;
+    sleeper.program = self;
+    sleeper.args = {"--sleep"};
+    CHECK(other.Start(sleeper, err));
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    int code = -1;
+    CHECK(!p->TryWait(code)); // still waiting for input
+    const pid_t pid = (pid_t)p->Pid();
+    p.reset();
+    pid_t ended = 0;
+    for (int i = 0; i < 200 && ended == 0; ++i) {
+      ended = waitpid(pid, nullptr, WNOHANG);
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(ended == pid);
+    other.Terminate();
+    other.Wait();
+  }
+#endif
 
   // ---- output capture, args with spaces/quotes, env, exit code ----
   {

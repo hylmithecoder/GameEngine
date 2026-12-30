@@ -31,6 +31,10 @@ struct ProcessOptions {
   std::vector<std::pair<std::string, std::string>> env; // set/override
   std::string workingDir;      // empty = inherit
   bool captureOutput = true;   // stdout+stderr merged into Read()
+  // POSIX: give the child a silent stdin of its own that stays open until this
+  // Process is destroyed (or the parent dies), instead of the parent's. For
+  // programs that watch stdin to know when to quit.
+  bool ownStdin = false;
 };
 
 class Process {
@@ -49,6 +53,8 @@ public:
   bool TryWait(int &exitCode);
   // Ask the child to stop (SIGTERM / TerminateProcess). Safe to repeat.
   void Terminate();
+  // Force it to end now (SIGKILL), for a child that ignores Terminate().
+  void Kill();
   long Pid() const { return pid_; }
   bool Started() const { return pid_ > 0; }
 
@@ -61,6 +67,7 @@ private:
   void *readPipe_ = nullptr;
 #else
   int readFd_ = -1;
+  int stdinFd_ = -1;
 #endif
 };
 

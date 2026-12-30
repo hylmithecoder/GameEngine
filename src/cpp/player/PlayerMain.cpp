@@ -12,11 +12,16 @@
 // On Android the same folder is packed into the APK (assets/game/) and
 // extracted to internal storage on first start; see AndroidAssets.hpp.
 //
-// Usage: <Game> [--game <dir>] [--screenshot <out.png> [--frames N]]
+// Usage: <Game> [--game <dir>] [--vr] [--screenshot <out.png> [--frames N]]
 //   --game        game folder (default: the folder holding game.json next to
 //                 or one above this binary)
 //   --screenshot  render N frames (default 5), write the last one as PNG and
 //                 exit — used by the build tests to check what a game shows.
+//                 With --vr: both eyes side by side.
+//   --vr          show the game in the headset of the active OpenXR runtime
+//                 (XR_RUNTIME_JSON picks another one, e.g. Monado's
+//                 simulator); the window mirrors the left eye. Without a
+//                 headset the game runs on the desktop as usual.
 
 #include "../../../include/core_engine/IlmeeeScene.hpp"
 #include "../../../include/core_engine/MovementScript.hpp"
@@ -29,6 +34,10 @@
 #include "../../../include/core_engine/SceneRuntime.hpp"
 #include "../../../include/core_engine/UserDataDir.hpp"
 #include "../../../include/vulkan/VulkanBase.hpp"
+#ifdef ILMEEE_HAS_OPENXR
+#include "../../../include/core_engine/xr/XrContext.hpp"
+#include "../../../include/core_engine/xr/XrMath.hpp"
+#endif
 #include "../../../vendor/nlohmann/json.hpp"
 #include <algorithm>
 #include <chrono>
@@ -156,6 +165,15 @@ public:
 
   int ExitCode() const { return exitCode_; }
 
+#ifdef ILMEEE_HAS_OPENXR
+  // Before Init(). `xr` is already connected to a runtime and must outlive
+  // this object.
+  void SetXr(ilmeee::XR::XrContext *xr) {
+    xr_ = xr;
+    SetVulkanProvider(xr);
+  }
+#endif
+
 protected:
   void OnInit() override {
     ilmeee::RegisterUserMovementScripts();
@@ -174,6 +192,18 @@ protected:
     liveStats_ = LiveStatsRequested();
     if (liveStats_)
       ReportDeviceInfo();
+#ifdef ILMEEE_HAS_OPENXR
+    if (xr_) {
+      if (xr_->CreateSession(ctx.instance, ctx.physicalDevice, ctx.device,
+                             ctx.graphicsQueueFamily))
+        ::Log("VR session created (" + std::to_string(xr_->Eye(0).width) + "x" +
+                  std::to_string(xr_->Eye(0).height) + " per eye)",
+              Debug::LogLevel::SUCCESS);
+      else
+        ::Log("VR session failed, playing on the desktop: " + xr_->Error(),
+              Debug::LogLevel::ERROR);
+    }
+#endif
 
     fs::path scenePath = root_ / manifest_.startScene;
     ilmeee::IlmeeeScene scene;
@@ -414,6 +444,18 @@ protected:
 
   void OnUpdate(float deltaTime) override {
     const auto updateStart = FrameStats::Clock::now();
+#ifdef ILMEEE_HAS_OPENXR
+    if (VrActive()) {
+      xr_->PollEvents();
+      if (xr_->ExitRequested()) {
+        ::Log("The VR session ended", Debug::LogLevel::WARNING);
+        isRunning = false;
+        return;
+      }
+      vrInput_ = xr_->ReadInput();
+      if (vrInput_.menu) paused_ = !paused_;
+    }
+#endif
     if (IsKeyPressed(ImGuiKey_F11, false)) {
       bool fs = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
       SDL_SetWindowFullscreen(window, !fs);
@@ -494,7 +536,12 @@ protected:
         h = std::max(180, ((int)std::lround(h * kAndroidRenderScale)) & ~1);
       }
 #endif
-      if (w > 0 && h > 0) {
+      if (VrActive()) {
+        const auto sceneStart = FrameStats::Clock::now();
+        RenderVrFrame(true);
+        AddTiming(&FrameStats::sceneMs, sceneStart);
+        rendered = hasFrame_;
+      } else if (w > 0 && h > 0) {
         renderer_->SetViewportSize(w, h);
         if (!paused_ || !hasFrame_ || w != lastRenderWidth_ ||
             h != lastRenderHeight_) {
@@ -508,8 +555,18 @@ protected:
       }
       if (rendered) {
         // V flipped exactly like the editor's viewport.
-        Image((ImTextureID)renderer_->GetViewportDescriptorSet(),
-                     vp->Size, ImVec2(0, 1), ImVec2(1, 0));
+        ImVec2 uv0(0, 1), uv1(1, 0);
+        if (VrActive()) { // an eye is about square: fill the window, crop
+          const float crop = (vp->Size.x / std::max(vp->Size.y, 1.0f)) /
+                             ((float)lastRenderWidth_ / (float)lastRenderHeight_);
+          const float u = crop < 1.0f ? (1.0f - crop) * 0.5f : 0.0f;
+          const float v = crop > 1.0f ? (1.0f - 1.0f / crop) * 0.5f : 0.0f;
+          uv0 = {u, 1.0f - v};
+          uv1 = {1.0f - u, v};
+        }
+        Image((ImTextureID)(VrActive() ? renderer_->GetXrEyeDescriptorSet(0)
+                                       : renderer_->GetViewportDescriptorSet()),
+                     vp->Size, uv0, uv1);
         const ImVec2 imagePos = GetItemRectMin();
         const auto texture = [&](const std::string &asset) -> ImTextureID {
           if (asset.empty()) return ImTextureID{};
@@ -523,6 +580,7 @@ protected:
         lockedLook_ = glm::vec2(0.0f);
         if (!paused_) input_.lookDelta += touchLook_;
         touchLook_ = glm::vec2(0.0f);
+        ApplyVrInput();
         // Same flow as the editor's Game tab: sticks mirror the keyboard,
         // a held stick overrides it.
         ilmeee::EchoKeyboardOnJoysticks(*renderer_, input_);
@@ -569,6 +627,7 @@ protected:
       }
     }
     if (!error_.empty()) {
+      if (VrActive()) RenderVrFrame(false); // keep the headset responsive
       ImVec2 ts = CalcTextSize(error_.c_str());
       SetCursorPos(
           ImVec2((vp->Size.x - ts.x) * 0.5f, (vp->Size.y - ts.y) * 0.5f));
@@ -578,7 +637,9 @@ protected:
     PopStyleVar(2);
 
     ReportFrameStats();
-    if (!screenshotPath_.empty() && ++frame_ >= screenshotFrames_) {
+    // In VR the headset needs a moment before it shows (and counts) frames.
+    if (!screenshotPath_.empty() && (!VrActive() || hasFrame_) &&
+        ++frame_ >= screenshotFrames_) {
       exitCode_ = rendered && WriteScreenshot() ? 0 : 1;
       isRunning = false;
     }
@@ -590,9 +651,95 @@ protected:
     if (renderer_)
       media_.Shutdown(*renderer_);
     renderer_.reset();
+#ifdef ILMEEE_HAS_OPENXR
+    if (xr_) xr_->DestroySession(); // before the device it draws with
+#endif
   }
 
 private:
+#ifdef ILMEEE_HAS_OPENXR
+  ilmeee::XR::XrContext *xr_ = nullptr;
+  ilmeee::XR::XrInput vrInput_;
+  bool VrActive() const { return xr_ && xr_->HasSession(); }
+
+  // How the followed camera sits in the world decides what the head controls.
+  ilmeee::CameraStyle VrCameraStyle() const {
+    for (const auto &mesh : renderer_->meshes3d)
+      if (mesh.movable && mesh.movementRig.style != ilmeee::CameraStyle::None)
+        return mesh.movementRig.style;
+    return ilmeee::CameraStyle::None;
+  }
+
+  // One headset frame: wait for the runtime's pace, draw both eyes from the
+  // game camera plus the head pose, hand them over. Sets hasFrame_.
+  void RenderVrFrame(bool draw) {
+    if (!xr_->BeginFrame()) {
+      SDL_Delay(5); // the headset is not showing us yet; nothing paces the loop
+      return;
+    }
+    glm::mat4 view, proj;
+    if (draw && xr_->ShouldRender() &&
+        renderer_->ComputePlayerCameraMatrices(1.0f, view, proj)) {
+      float nearP = 0.05f, farP = 1000.0f;
+      ilmeee::XR::ClipPlanes(proj, nearP, farP);
+      const glm::mat4 origin = ilmeee::XR::TrackingOriginView(
+          view, VrCameraStyle() == ilmeee::CameraStyle::TopDown);
+      bool both = true;
+      for (uint32_t i = 0; i < ilmeee::XR::XrContext::kEyes; ++i) {
+        if (!xr_->AcquireEye(i)) {
+          both = false;
+          break;
+        }
+        const ilmeee::XR::XrEye &eye = xr_->Eye(i);
+        const bool drawn = renderer_->RenderXrEye(
+            i, glm::inverse(eye.pose) * origin,
+            ilmeee::XR::XrContext::Projection(eye.fov, nearP, farP),
+            (int)eye.width, (int)eye.height, eye.image);
+        xr_->ReleaseEye(i, drawn);
+        both = both && drawn;
+      }
+      if (both) {
+        hasFrame_ = true;
+        lastRenderWidth_ = (int)xr_->Eye(0).width;
+        lastRenderHeight_ = (int)xr_->Eye(0).height;
+      }
+    }
+    xr_->EndFrame(); // every begun frame, drawn or not
+  }
+
+  // Controllers on top of keyboard and mouse.
+  void ApplyVrInput() {
+    if (!VrActive() || paused_) return;
+    // The head looks up and down; a tilting camera would fight it.
+    input_.look.y = 0.0f;
+    input_.lookDelta.y = 0.0f;
+    if (!vrInput_.active) return;
+    input_.look.x = std::clamp(input_.look.x + vrInput_.turn.x, -1.0f, 1.0f);
+    const ilmeee::CameraStyle style = VrCameraStyle();
+    input_.stick = style == ilmeee::CameraStyle::FirstPerson ||
+                           style == ilmeee::CameraStyle::ThirdPerson
+                       ? ilmeee::XR::HeadRelativeStick(vrInput_.move,
+                                                       xr_->Eye(0).pose)
+                       : vrInput_.move;
+    // Scripts read keys by name, so press those as well.
+    const auto press = [&](const char *key) {
+      for (int slot : ilmeee::InputKeySlots(key)) input_.keys.set((size_t)slot);
+    };
+    if (vrInput_.jump) {
+      input_.jump = true;
+      press("Space");
+    }
+    if (vrInput_.interact) {
+      input_.interact = true;
+      press("E");
+    }
+  }
+#else
+  bool VrActive() const { return false; }
+  void RenderVrFrame(bool) {}
+  void ApplyVrInput() {}
+#endif
+
   // Script cursor mode (API 9). Desktop only; phones have no cursor.
   int appliedCursor_ = 0;
   glm::vec2 lockedLook_{0.0f};
@@ -615,8 +762,20 @@ private:
   bool WriteScreenshot() {
     std::vector<uint8_t> rgba;
     int w = 0, h = 0;
-    if (!renderer_->ReadbackViewport(rgba, w, h))
+    if (VrActive()) {
+      std::vector<uint8_t> left, right;
+      if (!renderer_->ReadbackXrEye(0, left, w, h) ||
+          !renderer_->ReadbackXrEye(1, right, w, h))
+        return false;
+      const size_t eyeRow = (size_t)w * 4;
+      for (int y = 0; y < h; ++y)
+        for (const auto *eye : {&left, &right})
+          rgba.insert(rgba.end(), eye->begin() + (std::ptrdiff_t)(y * eyeRow),
+                      eye->begin() + (std::ptrdiff_t)((y + 1) * eyeRow));
+      w *= 2;
+    } else if (!renderer_->ReadbackViewport(rgba, w, h)) {
       return false;
+    }
     // The target is stored bottom-up relative to what the window shows (the
     // display flips V); flip rows so the PNG matches the screen.
     std::vector<uint8_t> flipped(rgba.size());
@@ -680,6 +839,7 @@ int main(int argc, char *argv[]) {
   fs::path root;
   std::string screenshot;
   int frames = 5;
+  bool vr = false;
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
     if (a == "--game" && i + 1 < argc)
@@ -688,6 +848,8 @@ int main(int argc, char *argv[]) {
       screenshot = argv[++i];
     else if (a == "--frames" && i + 1 < argc)
       frames = std::max(1, std::atoi(argv[++i]));
+    else if (a == "--vr")
+      vr = true;
   }
 #if defined(__ANDROID__)
   root = androidRoot;
@@ -723,7 +885,23 @@ int main(int argc, char *argv[]) {
 #if defined(__ANDROID__)
   manifest.fullscreen = true;
 #endif
+#ifdef ILMEEE_HAS_OPENXR
+  ilmeee::XR::XrContext xr; // before the player: it must be destroyed last
+#endif
   GamePlayer player(root, manifest, screenshot, frames);
+  if (vr) {
+#ifdef ILMEEE_HAS_OPENXR
+    if (xr.Init(manifest.name))
+      player.SetXr(&xr);
+    else
+      ::Log("No VR headset or OpenXR runtime, playing on the desktop: " +
+                xr.Error(),
+            Debug::LogLevel::ERROR);
+#else
+    ::Log("--vr ignored: this player was built without OpenXR",
+          Debug::LogLevel::ERROR);
+#endif
+  }
   if (!player.Init(manifest.name, manifest.width, manifest.height))
     return 1;
   player.Run();

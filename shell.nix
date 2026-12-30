@@ -33,6 +33,7 @@ pkgs.mkShell {
     libGL
     libGLU
     ffmpeg
+    openxr-loader   # VR: IlmeeePlayer --vr
     libopus         # voice chat codec in realtime collab (optional: ADPCM without it)
     
     # UI & System
@@ -63,6 +64,8 @@ pkgs.mkShell {
     export VK_LAYER_PATH="${pkgs.vulkan-validation-layers}/share/vulkan/explicit_layer.d"
     export LD_LIBRARY_PATH="${pkgs.vulkan-loader}/lib:${pkgs.lib.makeLibraryPath [ pkgs.libGL pkgs.libGLU pkgs.libnotify pkgs.gtk3 pkgs.discord-gamesdk ]}:$LD_LIBRARY_PATH"
     export XDG_DATA_DIRS="${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}:${pkgs.gtk3}/share/gsettings-schemas/${pkgs.gtk3.name}''${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}"
+    # Headset simulator the editor starts (Windows > VR Preview)
+    export ILMEEE_MONADO="${pkgs.monado}"
     export GTK_USE_PORTAL="''${GTK_USE_PORTAL:-1}"
     export DISCORD_SDK_PATH="${pkgs.discord-gamesdk}"
     export DISCORD_SDK_DEV_PATH="${pkgs.discord-gamesdk.dev}"

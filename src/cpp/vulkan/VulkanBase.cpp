@@ -135,6 +135,8 @@ void VulkanBase::Cleanup() {
     ImGui::DestroyContext();
 
     CleanupSwapChain();
+    vkDestroyRenderPass(ctx.device, renderPass, nullptr);
+    renderPass = VK_NULL_HANDLE;
 
     for (VkSemaphore s : presentSemaphores)
       vkDestroySemaphore(ctx.device, s, nullptr);
@@ -217,7 +219,9 @@ bool VulkanBase::CreateInstance() {
 
   // Not VK_CHECK_RESULT: that asserts, and a missing driver is a user's
   // setup problem to explain, not a crash.
-  const VkResult res = vkCreateInstance(&createInfo, nullptr, &ctx.instance);
+  const VkResult res =
+      vkProvider ? vkProvider->CreateInstance(createInfo, ctx.instance)
+                 : vkCreateInstance(&createInfo, nullptr, &ctx.instance);
   if (res != VK_SUCCESS) {
     ctx.instance = VK_NULL_HANDLE;
     ReportVulkanFailure("create the Vulkan instance",
@@ -236,17 +240,24 @@ bool VulkanBase::SelectPhysicalDevice() {
   std::vector<VkPhysicalDevice> devices(deviceCount);
   vkEnumeratePhysicalDevices(ctx.instance, &deviceCount, devices.data());
 
-  // Simple selection: pick discrete GPU if available, else first one
-  for (const auto &device : devices) {
-    VkPhysicalDeviceProperties properties;
-    vkGetPhysicalDeviceProperties(device, &properties);
-    if (properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
-      ctx.physicalDevice = device;
-      break;
+  if (vkProvider) {
+    // The headset is wired to one GPU: any other choice cannot show anything.
+    ctx.physicalDevice = vkProvider->PickPhysicalDevice(ctx.instance);
+    if (ctx.physicalDevice == VK_NULL_HANDLE)
+      return false;
+  } else {
+    // Simple selection: pick discrete GPU if available, else first one
+    for (const auto &device : devices) {
+      VkPhysicalDeviceProperties properties;
+      vkGetPhysicalDeviceProperties(device, &properties);
+      if (properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
+        ctx.physicalDevice = device;
+        break;
+      }
     }
+    if (ctx.physicalDevice == VK_NULL_HANDLE)
+      ctx.physicalDevice = devices[0];
   }
-  if (ctx.physicalDevice == VK_NULL_HANDLE)
-    ctx.physicalDevice = devices[0];
 
   // Find queue families
   uint32_t queueFamilyCount = 0;
@@ -318,8 +329,19 @@ bool VulkanBase::CreateLogicalDevice() {
       static_cast<uint32_t>(deviceExtensions.size());
   createInfo.ppEnabledExtensionNames = deviceExtensions.data();
 
-  VK_CHECK_RESULT(
-      vkCreateDevice(ctx.physicalDevice, &createInfo, nullptr, &ctx.device));
+  if (vkProvider) {
+    const VkResult res =
+        vkProvider->CreateDevice(ctx.physicalDevice, createInfo, ctx.device);
+    if (res != VK_SUCCESS) {
+      ctx.device = VK_NULL_HANDLE;
+      ReportVulkanFailure("create the Vulkan device for the VR headset",
+                          tools::errorString(res));
+      return false;
+    }
+  } else {
+    VK_CHECK_RESULT(
+        vkCreateDevice(ctx.physicalDevice, &createInfo, nullptr, &ctx.device));
+  }
   vkGetDeviceQueue(ctx.device, ctx.graphicsQueueFamily, 0, &ctx.graphicsQueue);
   vkGetDeviceQueue(ctx.device, ctx.presentQueueFamily, 0, &ctx.presentQueue);
 
@@ -406,6 +428,22 @@ bool VulkanBase::CreateSwapChain() {
     }
   }
   createInfo.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+  if (vkProvider) {
+    // The headset sets the pace: waiting for the monitor as well would drop
+    // headset frames.
+    uint32_t modeCount = 0;
+    vkGetPhysicalDeviceSurfacePresentModesKHR(ctx.physicalDevice, surface,
+                                              &modeCount, nullptr);
+    std::vector<VkPresentModeKHR> modes(modeCount);
+    vkGetPhysicalDeviceSurfacePresentModesKHR(ctx.physicalDevice, surface,
+                                              &modeCount, modes.data());
+    for (VkPresentModeKHR wanted :
+         {VK_PRESENT_MODE_MAILBOX_KHR, VK_PRESENT_MODE_IMMEDIATE_KHR})
+      if (std::find(modes.begin(), modes.end(), wanted) != modes.end()) {
+        createInfo.presentMode = wanted;
+        break;
+      }
+  }
   createInfo.clipped = VK_TRUE;
 
   VK_CHECK_RESULT(

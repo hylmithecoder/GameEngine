@@ -1,6 +1,7 @@
 #include "../core_engine/Builder.hpp"
 #include "../core_engine/EditorSessionHistory.hpp"
 #include "../core_engine/GameBuilder.hpp"
+#include "../core_engine/xr/XrSimulator.hpp"
 #include "../core_engine/net/MessageBus.hpp"
 #include "../core_engine/DeviceMonitor.hpp"
 #include "../core_engine/net/AcpClient.hpp"
@@ -424,8 +425,9 @@ public:
   // Saves the scene, then builds <project>/build/<linux|windows|android>/<Game> on a
   // worker thread; with runWhenDone the game is started once it succeeds
   // (Android: installed on the USB device with adb, logcat streamed back).
-  void StartGameBuild(bool runWhenDone);
-  void LaunchBuiltGame();
+  // vr: run it with --vr (see PlayInVr).
+  void StartGameBuild(bool runWhenDone, bool vr = false);
+  void LaunchBuiltGame(bool vr = false);
   // Per frame: pick up a finished build, start the game, reap it on exit.
   void PollGameBuild();
   void RenderBuildMenu();
@@ -437,6 +439,20 @@ public:
   // Windows > Device Monitor: live FPS/frame time/RAM of the game started
   // with Run (desktop or the phone), plus device and battery state.
   void RenderDeviceMonitorWindow();
+  // ---- VR (XrPanel.cpp) ----
+  // Starts the simulator if wanted, then the game in the headset; `build`
+  // makes a new desktop build first.
+  void PlayInVr(bool build);
+  bool StartXrSimulator();
+  void UpdateXr(); // per frame
+  void RenderXrPanel();
+  ilmeee::XR::XrSimulator xrSimulator;
+  std::vector<std::string> xrLog;
+  bool showXrPanel = false;
+  bool vrUseSimulator = true;
+  bool vrKeyboardMouse = true;
+  bool vrLaunchPending = false; // the game waits for the simulator
+  bool lastGameVr = false;      // the running game was started with --vr
   void RenderLightingMenu();   // LightingPanel.cpp
   void RenderLightingWindow();
   ilmeee::DeviceMonitor deviceMonitor;
@@ -647,6 +663,7 @@ public:
   // Written by the worker; read only after gameBuildFinished is seen.
   ilmeee::GameBuildResult gameBuildResult;
   bool gameBuildRunAfter = false;
+  bool gameBuildRunVr = false;
   bool gameBuildPortable = false;
   // Ship the whole assets/ folder instead of only what the scenes use.
   bool gameBuildIncludeUnused = false;

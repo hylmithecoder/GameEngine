@@ -376,6 +376,7 @@ void MainWindow::OnUpdate(float deltaTime) {
   UpdateCollab(deltaTime);
   UpdateAcp();
   PollGameBuild();
+  UpdateXr();
   // Each play session starts with fresh rig angles and jump state; Builder
   // restores the transforms (camera included) on Stop.
   if (gameWasStopped && !builder.IsStopped()) {
@@ -569,6 +570,8 @@ void MainWindow::OnRender(VkCommandBuffer cmd) {
     RenderConsoleWindow();
   if (showDeviceMonitor)
     RenderDeviceMonitorWindow();
+  if (showXrPanel)
+    RenderXrPanel();
   if (showLighting)
     RenderLightingWindow();
   if (showCollab)

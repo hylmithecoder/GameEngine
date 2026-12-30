@@ -262,6 +262,8 @@ void Process::Terminate() {
     TerminateProcess((HANDLE)process_, 1);
 }
 
+void Process::Kill() { Terminate(); }
+
 std::string CurrentExecutablePath() {
   std::wstring buf(32768, L'\0');
   const DWORD n = GetModuleFileNameW(nullptr, buf.data(), (DWORD)buf.size());
@@ -276,6 +278,8 @@ std::string CurrentExecutablePath() {
 Process::~Process() {
   if (readFd_ >= 0)
     ::close(readFd_);
+  if (stdinFd_ >= 0)
+    ::close(stdinFd_);
 }
 
 bool Process::Start(const ProcessOptions &o, std::string &error) {
@@ -317,6 +321,20 @@ bool Process::Start(const ProcessOptions &o, std::string &error) {
   }
   if (fds[0] >= 0)
     ::fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+  int in[2] = {-1, -1};
+  if (o.ownStdin) {
+    if (::pipe(in) != 0) {
+      error = std::string("pipe() failed: ") + std::strerror(errno);
+      if (fds[0] >= 0) {
+        ::close(fds[0]);
+        ::close(fds[1]);
+      }
+      return false;
+    }
+    // Later children must not hold the write end, or it would never close.
+    ::fcntl(in[0], F_SETFD, FD_CLOEXEC);
+    ::fcntl(in[1], F_SETFD, FD_CLOEXEC);
+  }
 
   const pid_t pid = ::fork();
   if (pid < 0) {
@@ -325,9 +343,15 @@ bool Process::Start(const ProcessOptions &o, std::string &error) {
       ::close(fds[0]);
       ::close(fds[1]);
     }
+    if (in[0] >= 0) {
+      ::close(in[0]);
+      ::close(in[1]);
+    }
     return false;
   }
   if (pid == 0) {
+    if (in[0] >= 0)
+      ::dup2(in[0], STDIN_FILENO);
     if (fds[1] >= 0) {
       ::dup2(fds[1], STDOUT_FILENO);
       ::dup2(fds[1], STDERR_FILENO);
@@ -345,6 +369,9 @@ bool Process::Start(const ProcessOptions &o, std::string &error) {
   }
   if (fds[1] >= 0)
     ::close(fds[1]);
+  if (in[0] >= 0)
+    ::close(in[0]);
+  stdinFd_ = in[1];
   readFd_ = fds[0];
   pid_ = (long)pid;
   return true;
@@ -401,6 +428,11 @@ bool Process::TryWait(int &exitCode) {
 void Process::Terminate() {
   if (pid_ > 0 && !waited_) // after the reap the pid may belong to someone else
     ::kill((pid_t)pid_, SIGTERM);
+}
+
+void Process::Kill() {
+  if (pid_ > 0 && !waited_)
+    ::kill((pid_t)pid_, SIGKILL);
 }
 
 std::string CurrentExecutablePath() {

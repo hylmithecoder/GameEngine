@@ -168,6 +168,12 @@ private:
   Offscreen spectator;
   int spectatorWidth = 0;
   int spectatorHeight = 0;
+
+  // VR: one target per eye, copied into the headset's own images. The desktop
+  // window shows the left one.
+  Offscreen xrEyes[2];
+  int xrEyeWidth = 0;
+  int xrEyeHeight = 0;
   bool CreateOffscreenTarget(Offscreen &target, int w, int h, bool transferSrc,
                              bool registerImGui);
   void DestroyOffscreenTarget(Offscreen &target);
@@ -528,9 +534,11 @@ private:
   // Begin `target`'s render pass at w x h, clear to the background colour,
   // run `record`, then submit and wait.
   // `bloom`: run the bloom post-process on `target` after the pass.
-  void SubmitOffscreenPass(const Offscreen &target, int w, int h,
-                           const std::function<void(VkCommandBuffer)> &record,
-                           bool bloom = false);
+  // `after`: record more commands once the picture is finished.
+  void SubmitOffscreenPass(
+      const Offscreen &target, int w, int h,
+      const std::function<void(VkCommandBuffer)> &record, bool bloom = false,
+      const std::function<void(VkCommandBuffer)> &after = {});
   // Bloom (BloomPass.hpp), applied to Game views (and Scene view on request).
   ilmeee::BloomSettings bloom;
   ilmeee::BloomPass bloomPass;
@@ -786,6 +794,16 @@ public:
   // GetViewportDescriptorSet(), V flipped like the editor viewport. Returns
   // false (nothing rendered) when the scene has no camera.
   bool RenderGameView();
+  // VR: draw the Game view for one eye (0 = left, 1 = right) and copy it into
+  // `target`, an R8G8B8A8_SRGB image of the headset, which is left in
+  // COLOR_ATTACHMENT_OPTIMAL. The picture is stored bottom-up like every
+  // other target here; the caller tells the runtime so.
+  bool RenderXrEye(uint32_t eye, const glm::mat4 &view, const glm::mat4 &proj,
+                   int w, int h, VkImage target);
+  // Null until that eye was drawn. Shown V flipped like the viewport.
+  VkDescriptorSet GetXrEyeDescriptorSet(uint32_t eye) const;
+  bool ReadbackXrEye(uint32_t eye, std::vector<uint8_t> &rgba, int &outWidth,
+                     int &outHeight);
   // Copy the viewport target back to the CPU as tightly packed RGBA8, top
   // row first. For screenshots and automated checks; stalls the GPU.
   bool ReadbackViewport(std::vector<uint8_t> &rgba, int &outWidth,

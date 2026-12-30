@@ -3613,11 +3613,13 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
       return Error("A game build is already running");
     std::string target = ilmeee::BuildTargetFolder(gameBuildTarget);
     bool runWhenDone = false;
+    bool vr = false;
     bool portable = gameBuildPortable;
     bool includeUnused = gameBuildIncludeUnused;
     int maxVideoHeight = gameBuildAndroidVideoHeight;
     if (!Optional(args, "target", target) ||
         !Optional(args, "run", runWhenDone) ||
+        !Optional(args, "vr", vr) ||
         !Optional(args, "portable", portable) ||
         !Optional(args, "includeUnusedAssets", includeUnused) ||
         !Optional(args, "androidMaxVideoHeight", maxVideoHeight))
@@ -3637,9 +3639,22 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
     gameBuildPortable = portable;
     gameBuildIncludeUnused = includeUnused;
     gameBuildAndroidVideoHeight = maxVideoHeight;
-    StartGameBuild(runWhenDone);
+    if (vr) {
+      if (gameBuildTarget != ilmeee::kDesktopTarget)
+        return Error("vr needs the desktop target");
+      if (GameRunning())
+        return Error("The game is already running");
+      runWhenDone = true;
+      PlayInVr(true);
+      if (!gameBuildRunning.load())
+        return Error(xrLog.empty() ? "Could not start the VR simulator"
+                                   : xrLog.back());
+    } else {
+      StartGameBuild(runWhenDone);
+    }
     return {{"started", gameBuildRunning.load()},
             {"target", target},
+            {"vr", vr},
             {"runWhenDone", runWhenDone},
             {"portable", gameBuildPortable},
             {"includeUnusedAssets", gameBuildIncludeUnused},

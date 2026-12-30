@@ -3,6 +3,7 @@
 #include "../core_engine/Debugger.hpp"
 #include "VkInitializer.hpp"
 #include "VkTools.hpp"
+#include "VulkanProvider.hpp"
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
 #include <imgui.h>
@@ -49,6 +50,10 @@ public:
   void Run();
   void Cleanup();
 
+  // Call before Init(). VR: the OpenXR runtime creates the Vulkan instance and
+  // device and says which GPU to use. Not owned; must outlive this object.
+  void SetVulkanProvider(IVulkanProvider *provider) { vkProvider = provider; }
+
   // Getters
   SDL_Window *GetWindow() const { return window; }
   const VulkanContext &GetContext() const { return ctx; }
@@ -87,6 +92,7 @@ protected:
   // Common Vulkan members
   SDL_Window *window = nullptr;
   VulkanContext ctx;
+  IVulkanProvider *vkProvider = nullptr;
 
   // Swapchain resources
   VkSurfaceKHR surface = VK_NULL_HANDLE;

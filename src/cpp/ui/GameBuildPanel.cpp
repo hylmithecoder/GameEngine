@@ -174,7 +174,7 @@ void MainWindow::HandleGameOutput(const std::string &rawLine) {
   PushMessage(std::string(level) + " [GAME] " + line);
 }
 
-void MainWindow::StartGameBuild(bool runWhenDone) {
+void MainWindow::StartGameBuild(bool runWhenDone, bool vr) {
   if (gameBuildRunning)
     return;
   showConsole = true;
@@ -224,6 +224,7 @@ void MainWindow::StartGameBuild(bool runWhenDone) {
   }
 
   gameBuildRunAfter = runWhenDone;
+  gameBuildRunVr = vr;
   gameBuildFinished = false;
   gameBuildRunning = true;
   gameBuildThread = std::thread([this, options] {
@@ -235,7 +236,7 @@ void MainWindow::StartGameBuild(bool runWhenDone) {
   });
 }
 
-void MainWindow::LaunchBuiltGame() {
+void MainWindow::LaunchBuiltGame(bool vr) {
   showConsole = true;
   focusBuildTab = true;
   if (lastGameLauncher.empty() && !projectHandler.projectPath.empty()) {
@@ -254,7 +255,13 @@ void MainWindow::LaunchBuiltGame() {
     PushBuildLog("The game is already running.");
     return;
   }
+  if (vr && xrSimulator.GetState() ==
+                ilmeee::XR::XrSimulator::State::Starting) {
+    vrLaunchPending = true; // UpdateXr() comes back here
+    return;
+  }
   const bool android = lastGameTarget == ilmeee::BuildTarget::Android;
+  lastGameVr = vr && !android;
 #ifdef _WIN32
   deviceMonitor.Reset(android ? "Android" : "Windows");
 #elif defined(__APPLE__)
@@ -280,6 +287,12 @@ void MainWindow::LaunchBuiltGame() {
   }
   // Desktop games read it; on the phone the run script sets a property.
   o.env = {{"ILMEEE_STATS", "1"}};
+  if (lastGameVr) {
+    o.args.push_back("--vr");
+    if (vrUseSimulator)
+      for (const auto &variable : xrSimulator.GameEnvironment())
+        o.env.push_back(variable);
+  }
   auto proc = std::make_shared<ilmeee::Process>();
   std::string error;
   if (!proc->Start(o, error)) {
@@ -331,7 +344,7 @@ void MainWindow::PollGameBuild() {
                                       gameBuildResult.outputDir.string(),
                                       ImVec4(0.3f, 1.0f, 0.3f, 1.0f));
       if (gameBuildRunAfter)
-        LaunchBuiltGame();
+        LaunchBuiltGame(gameBuildRunVr);
     } else {
       projectHandler.ShowNotification("Build Failed", gameBuildResult.error,
                                       ImVec4(1.0f, 0.3f, 0.3f, 1.0f));
@@ -382,6 +395,12 @@ void MainWindow::RenderBuildMenu() {
   if (MenuItem(LC_PLAY " Run Last Build", nullptr, false,
                !busy && hasBuild && !GameRunning()))
     LaunchBuiltGame();
+  if (MenuItem(LC_EYE " Build and Play in VR", nullptr, false,
+               !busy && hasProject && !GameRunning() && !vrLaunchPending))
+    PlayInVr(true);
+  if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+    SetTooltip("Runs the desktop game in a VR headset, or in a simulated one "
+               "(Windows > VR Preview).");
   Separator();
   const std::string desktopItem =
       std::string(LC_MONITOR " Target: ") + ilmeee::BuildTargetName(ilmeee::kDesktopTarget);

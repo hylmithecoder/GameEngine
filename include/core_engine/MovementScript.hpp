@@ -32,6 +32,9 @@ struct MovementInput {
   // Every keyboard key and mouse button held this frame, by InputKeySlots()
   // slot (script IsKeyDown("F"), "LeftShift", "Mouse0", ...).
   std::bitset<256> keys;
+  // Analog stick that is not on the screen (VR controller), x = right,
+  // y = forward. Added to WASD by KeyboardMoveAxis.
+  glm::vec2 stick{0.0f};
 };
 
 // Slots of a key name for MovementInput::keys, case-insensitive: every

@@ -58,6 +58,7 @@ std::map<std::string, MovementFunction> &Registry() {
 glm::vec2 KeyboardMoveAxis(const MovementInput &input) {
   glm::vec2 axis((input.right ? 1.0f : 0.0f) - (input.left ? 1.0f : 0.0f),
                  (input.forward ? 1.0f : 0.0f) - (input.backward ? 1.0f : 0.0f));
+  axis += input.stick;
   const float length = glm::length(axis);
   return length > 1.0f ? axis / length : axis;
 }

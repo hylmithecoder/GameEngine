@@ -54,6 +54,8 @@ SceneRenderer::~SceneRenderer() {
     bloomPass.Destroy();
     DestroyOffscreenTarget(spectator);
     DestroyOffscreenTarget(cinematicPreview);
+    for (Offscreen &eye : xrEyes)
+      DestroyOffscreenTarget(eye);
     DestroyOffscreenResources();
 
     // Destroy pipelines
@@ -166,6 +168,8 @@ void SceneRenderer::SetVulkanContext(VkDevice device,
     offscreen.depthFormat = VK_FORMAT_D16_UNORM;
     preview.depthFormat = VK_FORMAT_D16_UNORM;
     spectator.depthFormat = VK_FORMAT_D16_UNORM;
+    for (Offscreen &eye : xrEyes)
+      eye.depthFormat = VK_FORMAT_D16_UNORM;
     cout << "[SceneRenderer] D32_SFLOAT unsupported, using D16_UNORM" << endl;
   }
 
@@ -5012,7 +5016,8 @@ void SceneRenderer::EnsureBloomPass() {
 
 void SceneRenderer::SubmitOffscreenPass(
     const Offscreen &target, int w, int h,
-    const std::function<void(VkCommandBuffer)> &record, bool applyBloom) {
+    const std::function<void(VkCommandBuffer)> &record, bool applyBloom,
+    const std::function<void(VkCommandBuffer)> &after) {
   VkCommandBuffer cmd = AcquireOffscreenCmd();
   if (cmd == VK_NULL_HANDLE)
     return;
@@ -5059,6 +5064,8 @@ void SceneRenderer::SubmitOffscreenPass(
     bloomPass.Record(cmd, target.view, w, h, bloom);
 #endif
   }
+  if (after)
+    after(cmd);
   vkEndCommandBuffer(cmd);
   SubmitOffscreenCommands(cmd);
 }
@@ -5074,6 +5081,92 @@ bool SceneRenderer::RenderGameView() {
       offscreen, width, height,
       [&](VkCommandBuffer cmd) { RecordWorld(cmd, view, proj, WorldView::Game); },
       /*bloom=*/true);
+  return true;
+}
+
+bool SceneRenderer::RenderXrEye(uint32_t eye, const glm::mat4 &view,
+                                const glm::mat4 &proj, int w, int h,
+                                VkImage target) {
+  if (device == VK_NULL_HANDLE || target == VK_NULL_HANDLE || eye > 1 ||
+      w <= 0 || h <= 0)
+    return false;
+  if (xrEyeWidth != w || xrEyeHeight != h) {
+    vkDeviceWaitIdle(device); // the window may still be showing the old one
+    WaitOffscreenWork();
+    xrEyeWidth = xrEyeHeight = 0;
+    for (Offscreen &e : xrEyes) {
+      DestroyOffscreenTarget(e);
+      if (!CreateOffscreenTarget(e, w, h, /*transferSrc=*/true,
+                                 /*registerImGui=*/true))
+        return false;
+    }
+    xrEyeWidth = w;
+    xrEyeHeight = h;
+  }
+  const Offscreen &source = xrEyes[eye];
+  SubmitOffscreenPass(
+      source, w, h,
+      [&](VkCommandBuffer cmd) { RecordWorld(cmd, view, proj, WorldView::Game); },
+      /*bloom=*/true,
+      [&](VkCommandBuffer cmd) {
+        VkImageMemoryBarrier in[2]{};
+        for (VkImageMemoryBarrier &b : in) {
+          b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+          b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+          b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+          b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        }
+        in[0].image = source.image;
+        in[0].oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        in[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        in[0].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        in[0].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        in[1].image = target;
+        in[1].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED; // all of it is replaced
+        in[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        in[1].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
+                             nullptr, 2, in);
+
+        // A copy, not a blit: our bytes are already sRGB encoded, and a blit
+        // into an sRGB image would encode them a second time (washed out).
+        VkImageCopy region{};
+        region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        region.dstSubresource = region.srcSubresource;
+        region.extent = {(uint32_t)w, (uint32_t)h, 1};
+        vkCmdCopyImage(cmd, source.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                       target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+
+        VkImageMemoryBarrier out[2] = {in[0], in[1]};
+        out[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        out[0].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        out[0].srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        out[0].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        out[1].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        out[1].newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        out[1].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        out[1].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                               VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                                 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                             0, 0, nullptr, 0, nullptr, 2, out);
+      });
+  return true;
+}
+
+VkDescriptorSet SceneRenderer::GetXrEyeDescriptorSet(uint32_t eye) const {
+  return eye < 2 ? xrEyes[eye].descriptorSet : VK_NULL_HANDLE;
+}
+
+bool SceneRenderer::ReadbackXrEye(uint32_t eye, std::vector<uint8_t> &rgba,
+                                  int &outWidth, int &outHeight) {
+  if (eye > 1 || !ReadbackOffscreenImage(xrEyes[eye].image, xrEyeWidth,
+                                         xrEyeHeight, rgba, /*flipY=*/false))
+    return false;
+  outWidth = xrEyeWidth;
+  outHeight = xrEyeHeight;
   return true;
 }
 
