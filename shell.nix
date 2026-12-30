@@ -6,7 +6,7 @@
 
 pkgs.mkShell {
   stdenv = pkgs.gcc15Stdenv;
-  
+
   nativeBuildInputs = with pkgs; [
     pkg-config
     patchelf
@@ -14,7 +14,7 @@ pkgs.mkShell {
     ninja
     gdb
   ];
-  
+
   buildInputs = with pkgs; [
     # Core Libraries
     SDL2
@@ -25,7 +25,7 @@ pkgs.mkShell {
     glm
     stb
     ktx-tools
-    
+
     # Graphics & Media
     vulkan-loader
     vulkan-headers
@@ -35,7 +35,7 @@ pkgs.mkShell {
     ffmpeg
     openxr-loader   # VR: IlmeeePlayer --vr
     libopus         # voice chat codec in realtime collab (optional: ADPCM without it)
-    
+
     # UI & System
     gtk3
     gsettings-desktop-schemas
@@ -44,7 +44,7 @@ pkgs.mkShell {
     xorg.libX11
     xorg.libXdmcp
     xorg.libXau
-    
+
     # Utilities
     nlohmann_json
     sqlite
@@ -74,7 +74,7 @@ pkgs.mkShell {
 
     # Symlink compile_commands.json for LSP
     ln -sf build/compile_commands.json compile_commands.json
-    
+
     echo "=== Game Engine Development Environment ==="
     echo "GCC version: $(gcc --version | head -n1)"
     echo "CMake version: $(cmake --version | head -n1)"
