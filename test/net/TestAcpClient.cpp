@@ -352,6 +352,16 @@ int main() {
            fs::path(agy.argv[0]).stem() == "agy");
     assert(agy.argv[1] == "acp");
 
+    AcpProviderConfig agyYoloCfg;
+    agyYoloCfg.yoloMode = true;
+    const auto agyYolo =
+        ResolveAcpProviderLaunch(AcpProvider::Antigravity, agyYoloCfg);
+    assert(agyYolo.argv.size() == 3);
+    assert(fs::path(agyYolo.argv[0]).filename() == "agy" ||
+           fs::path(agyYolo.argv[0]).stem() == "agy");
+    assert(agyYolo.argv[1] == "acp");
+    assert(agyYolo.argv[2] == "--dangerously-skip-permissions");
+
     const auto codex = ResolveAcpProviderLaunch(AcpProvider::Codex);
     assert(!codex.argv.empty());
 
@@ -726,6 +736,31 @@ int main() {
       assert(agent.lastPermissionOutcome == "selected");
       assert(agent.lastPermissionOption == "allow_mcp_read");
     }
+
+    // Enabling YOLO (autoApproveAllTools) mid-turn approves queued edit
+    // permissions immediately and auto-approves subsequent non-read tools.
+    assert(client.SendPrompt("ask_perm", "", err));
+    assert(WaitUntil([&] {
+      return !client.Snapshot().pendingPermissions.empty();
+    }));
+    client.SetAutoApproveAllTools(true);
+    assert(WaitUntil([&] { return client.State() == AcpState::Ready; }));
+    assert(client.Snapshot().pendingPermissions.empty());
+    {
+      std::lock_guard lock(agent.mu);
+      assert(agent.lastPermissionOutcome == "selected");
+      assert(agent.lastPermissionOption == "allow");
+      agent.lastPermissionOutcome.clear();
+      agent.lastPermissionOption.clear();
+    }
+    assert(client.SendPrompt("ask_perm", "", err));
+    assert(WaitUntil([&] { return client.State() == AcpState::Ready; }));
+    {
+      std::lock_guard lock(agent.mu);
+      assert(agent.lastPermissionOutcome == "selected");
+      assert(agent.lastPermissionOption == "allow");
+    }
+    client.SetAutoApproveAllTools(false);
 
     // Cancel running turn
     assert(client.SendPrompt("slow_cancel", "", err));

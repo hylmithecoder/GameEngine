@@ -921,18 +921,24 @@ ResolveAcpProviderLaunchInDirs(AcpProvider provider,
                              "@agentclientprotocol/claude-agent-acp", {},
                              searchDirs, spec, priorityDirs);
     break;
-  case AcpProvider::Antigravity:
+  case AcpProvider::Antigravity: {
+    std::vector<std::string> args = {"acp"};
+    if (config.yoloMode)
+      args.push_back("--dangerously-skip-permissions");
     if (auto agyPath = FindBinaryInDirs("agy", searchDirs)) {
-      spec.argv = {*agyPath, "acp"};
-      spec.description = *agyPath + " acp";
+      spec.argv.push_back(*agyPath);
+      spec.argv.insert(spec.argv.end(), args.begin(), args.end());
+      spec.description = *agyPath + JoinArgsSuffix(args);
       const std::string agyDir = fs::path(*agyPath).parent_path().string();
       if (!agyDir.empty())
         priorityDirs.push_back(agyDir);
     } else {
-      spec.argv = {"agy", "acp"};
-      spec.description = "agy acp";
+      spec.argv.push_back("agy");
+      spec.argv.insert(spec.argv.end(), args.begin(), args.end());
+      spec.description = "agy" + JoinArgsSuffix(args);
     }
     break;
+  }
   case AcpProvider::Codex:
     ResolveJsPackageProvider("codex-acp", {}, "@agentclientprotocol/codex-acp",
                              {}, searchDirs, spec, priorityDirs);
@@ -1000,12 +1006,14 @@ bool AcpClient::ResolveSandboxedPath(const std::string &projectRoot,
 }
 
 struct AcpClient::Impl final : public acp::Client {
-  explicit Impl(std::atomic<bool> &autoApproveFlag)
-      : autoApprove(autoApproveFlag) {}
+  explicit Impl(std::atomic<bool> &autoApproveFlag,
+                std::atomic<bool> &autoApproveAllFlag)
+      : autoApprove(autoApproveFlag), autoApproveAll(autoApproveAllFlag) {}
 
   ~Impl() override { shutdown(); }
 
   std::atomic<bool> &autoApprove;
+  std::atomic<bool> &autoApproveAll;
   mutable std::mutex mutex;
   AcpSessionSnapshot snapshot;
   AcpConnectOptions options;
@@ -1355,7 +1363,8 @@ struct AcpClient::Impl final : public acp::Client {
   }
 
   void requestPermission(const acp::PermissionRequest &request) override {
-    if (autoApprove.load() && IsSafeReadOnlyTool(request.toolCall)) {
+    if (autoApproveAll.load() ||
+        (autoApprove.load() && IsSafeReadOnlyTool(request.toolCall))) {
       const std::string chosen = PickAllowOption(request.options);
       acp::ClientConnection *c = nullptr;
       {
@@ -1494,13 +1503,16 @@ struct AcpClient::Impl final : public acp::Client {
   }
 };
 
-AcpClient::AcpClient() : impl_(std::make_unique<Impl>(autoApproveSafeTools_)) {}
+AcpClient::AcpClient()
+    : impl_(std::make_unique<Impl>(autoApproveSafeTools_,
+                                   autoApproveAllTools_)) {}
 
 AcpClient::~AcpClient() { Disconnect(); }
 
 bool AcpClient::Connect(const AcpConnectOptions &options, std::string &error) {
   Disconnect();
   autoApproveSafeTools_.store(options.autoApproveSafeTools);
+  autoApproveAllTools_.store(options.autoApproveAllTools);
 
   const AcpLaunchSpec spec =
       ResolveAcpProviderLaunch(options.provider, options.providerConfig);
@@ -1570,6 +1582,7 @@ bool AcpClient::ConnectTransport(std::unique_ptr<acp::Transport> transport,
   }
   Disconnect();
   autoApproveSafeTools_.store(options.autoApproveSafeTools);
+  autoApproveAllTools_.store(options.autoApproveAllTools);
 
   auto connection =
       std::make_unique<acp::ClientConnection>(*impl_, std::move(transport));
@@ -2073,6 +2086,45 @@ void AcpClient::RespondPermission(const json &rpcId,
 
 void AcpClient::SetAutoApproveSafeTools(bool enabled) {
   autoApproveSafeTools_.store(enabled);
+}
+
+void AcpClient::SetAutoApproveAllTools(bool enabled) {
+  autoApproveAllTools_.store(enabled);
+  if (!enabled || !impl_)
+    return;
+  std::vector<std::pair<json, std::string>> toApprove;
+  acp::ClientConnection *rawConn = nullptr;
+  {
+    std::lock_guard lock(impl_->mutex);
+    rawConn = impl_->conn.get();
+    if (rawConn && !impl_->snapshot.pendingPermissions.empty()) {
+      for (const auto &p : impl_->snapshot.pendingPermissions) {
+        std::string chosen;
+        for (const auto &o : p.options) {
+          if (o.kind == "allow_once") {
+            chosen = o.optionId;
+            break;
+          }
+        }
+        if (chosen.empty()) {
+          for (const auto &o : p.options) {
+            if (o.kind == "allow_always") {
+              chosen = o.optionId;
+              break;
+            }
+          }
+        }
+        if (chosen.empty() && !p.options.empty())
+          chosen = p.options.front().optionId;
+        toApprove.emplace_back(p.rpcId, std::move(chosen));
+      }
+      impl_->snapshot.pendingPermissions.clear();
+    }
+  }
+  if (rawConn) {
+    for (const auto &[rpcId, optionId] : toApprove)
+      rawConn->respondPermission(rpcId, optionId);
+  }
 }
 
 void AcpClient::Poll() {

@@ -1037,6 +1037,7 @@ void MainWindow::LoadAcpSettings() {
   acpAttachMcp = j.value("attach_mcp", true);
   acpIncludeContext = j.value("include_context", true);
   acpAutoApproveSafe = j.value("auto_approve_safe", false);
+  acpAntigravityYolo = j.value("antigravity_yolo", true);
   if (auto it = j.find("commands"); it != j.end() && it->is_object()) {
     for (int i = 0; i < ilmeee::net::kAcpProviderCount; ++i) {
       const char *id =
@@ -1062,6 +1063,7 @@ void MainWindow::SaveAcpSettings() const {
       {"attach_mcp", acpAttachMcp},
       {"include_context", acpIncludeContext},
       {"auto_approve_safe", acpAutoApproveSafe},
+      {"antigravity_yolo", acpAntigravityYolo},
       {"commands", std::move(cmds)},
   };
   std::error_code ec;
@@ -1300,13 +1302,18 @@ void MainWindow::StartAcpAgent() {
   const auto provider = static_cast<ilmeee::net::AcpProvider>(
       std::clamp(acpProviderIndex, 0, ilmeee::net::kAcpProviderCount - 1));
 
+  const bool isAntigravityYolo =
+      (provider == ilmeee::net::AcpProvider::Antigravity) && acpAntigravityYolo;
+
   ilmeee::net::AcpConnectOptions opts;
   opts.provider = provider;
   opts.providerConfig.customCommand = acpCustomCommands[acpProviderIndex];
+  opts.providerConfig.yoloMode = isAntigravityYolo;
   opts.projectRoot = projectHandler.projectPath;
   opts.attachMcp = acpAttachMcp;
   opts.enableFsTools = !projectHandler.projectPath.empty();
   opts.autoApproveSafeTools = acpAutoApproveSafe;
+  opts.autoApproveAllTools = isAntigravityYolo;
   opts.mcpEndpoint = EnsureMcpEndpointForAcp();
   opts.onProjectFileWritten = [this](const std::string &relPath) {
     PushMessage("[ACP] Agent updated file: " + relPath);
@@ -1501,6 +1508,12 @@ void MainWindow::RenderAcpWindow() {
     TextColored(kColMuted, "| MCP: Standby");
   } else {
     TextColored(kColMuted, "| MCP: OFF");
+  }
+  if (connected && acpClient && acpClient->AutoApproveAllTools()) {
+    SameLine();
+    TextColored(kColYellow, "| YOLO");
+    if (IsItemHovered())
+      SetTooltip("Auto-approving all tool permission requests");
   }
   if (snap.contextSize > 0) {
     SameLine();
@@ -1821,6 +1834,8 @@ void MainWindow::RenderAcpWindow() {
     const auto prov = static_cast<ilmeee::net::AcpProvider>(acpProviderIndex);
     ilmeee::net::AcpProviderConfig cfg;
     cfg.customCommand = acpCustomCommands[acpProviderIndex];
+    cfg.yoloMode =
+        (prov == ilmeee::net::AcpProvider::Antigravity) && acpAntigravityYolo;
     const auto resolved = ilmeee::net::ResolveAcpProviderLaunch(prov, cfg);
     TextColored(kColMuted, "Resolved command: %s",
                 resolved.description.c_str());
@@ -1844,6 +1859,19 @@ void MainWindow::RenderAcpWindow() {
       if (acpClient)
         acpClient->SetAutoApproveSafeTools(acpAutoApproveSafe);
       SaveAcpSettings();
+    }
+    if (Checkbox("Antigravity YOLO mode (auto-approve all tool calls)",
+                 &acpAntigravityYolo)) {
+      if (acpClient &&
+          snap.provider == ilmeee::net::AcpProvider::Antigravity) {
+        acpClient->SetAutoApproveAllTools(acpAntigravityYolo);
+      }
+      SaveAcpSettings();
+    }
+    if (IsItemHovered()) {
+      SetTooltip(
+          "Launches Antigravity with --dangerously-skip-permissions and "
+          "auto-approves tool permission requests without prompting.");
     }
 
     if (!snap.stderrLines.empty() &&

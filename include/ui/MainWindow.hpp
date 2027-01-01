@@ -696,6 +696,7 @@ public:
   bool acpAttachMcp = true;
   bool acpIncludeContext = true;
   bool acpAutoApproveSafe = false;
+  bool acpAntigravityYolo = true;
   char acpCustomCommands[ilmeee::net::kAcpProviderCount][256] = {};
   char acpPromptInput[4096] = {};
   size_t acpLastDigest = 0;

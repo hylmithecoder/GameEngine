@@ -38,6 +38,10 @@ struct AcpProviderConfig {
   std::string customCommand;
   // Additional environment variables set when spawning the agent.
   std::vector<std::pair<std::string, std::string>> extraEnv;
+  // When true for providers that support a CLI YOLO / skip-permissions flag
+  // (e.g. Antigravity `agy acp --dangerously-skip-permissions`), append it
+  // automatically to the resolved command (ignored when customCommand is set).
+  bool yoloMode = false;
 };
 
 struct AcpLaunchSpec {
@@ -80,6 +84,7 @@ struct AcpConnectOptions {
   bool attachMcp = true;
   bool enableFsTools = true;
   bool autoApproveSafeTools = false;
+  bool autoApproveAllTools = false;
   std::function<void(const std::string &relPath)> onProjectFileWritten;
 };
 
@@ -250,6 +255,9 @@ public:
   void SetAutoApproveSafeTools(bool enabled);
   bool AutoApproveSafeTools() const { return autoApproveSafeTools_.load(); }
 
+  void SetAutoApproveAllTools(bool enabled);
+  bool AutoApproveAllTools() const { return autoApproveAllTools_.load(); }
+
   // Drain any main-thread callbacks (e.g. onProjectFileWritten).
   void Poll();
 
@@ -273,6 +281,7 @@ private:
   struct Impl;
   std::unique_ptr<Impl> impl_;
   std::atomic<bool> autoApproveSafeTools_{false};
+  std::atomic<bool> autoApproveAllTools_{false};
 };
 
 } // namespace ilmeee::net
