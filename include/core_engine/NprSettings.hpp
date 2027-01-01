@@ -26,6 +26,24 @@ struct NprSettings {
   glm::vec3 outlineColor{0.08f, 0.07f, 0.10f};
   float outlineWidth = 1.5f; // about pixels at 1080p
 
+  // Names for scripts and MCP; see SceneParams.hpp.
+  template <class S, class V> static void Fields(S &s, V &&v) {
+    v("enabled", s.enabled);
+    v("bands", s.bands, 2.0f, 5.0f);
+    v("softness", s.softness, 0.0f, 0.5f);
+    v("shadowColor", s.shadowColor, 0.0f, 1.0f);
+    v("rim", s.rim);
+    v("rimColor", s.rimColor, 0.0f, 1.0f);
+    v("rimWidth", s.rimWidth, 0.0f, 1.0f);
+    v("rimStrength", s.rimStrength, 0.0f, 2.0f);
+    v("specular", s.specular);
+    v("specularSize", s.specularSize, 0.0f, 0.5f);
+    v("specularStrength", s.specularStrength, 0.0f, 2.0f);
+    v("outline", s.outline);
+    v("outlineColor", s.outlineColor, 0.0f, 1.0f);
+    v("outlineWidth", s.outlineWidth, 0.0f, 10.0f);
+  }
+
   enum Flags : uint32_t { Enabled = 1, Rim = 2, Specular = 4, Outline = 8 };
   uint32_t PackFlags() const {
     return (enabled ? Enabled : 0) | (rim ? Rim : 0) |

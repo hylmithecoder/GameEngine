@@ -10,6 +10,7 @@
 //   .ogg  stb_vorbis             (all platforms)
 //   other FFmpeg                 (only where ILMEEE_HAS_FFMPEG is defined)
 
+#include "AudioFx.hpp"
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -95,11 +96,17 @@ public:
 
   VoiceId PlayClip(std::shared_ptr<const AudioClip> clip, bool loop);
   VoiceId PlayStream(std::shared_ptr<PcmRing> ring);
-  void StopVoice(VoiceId id);
+  // `letRing`: a voice with reverb stops reading its source but the echo
+  // still fades out.
+  void StopVoice(VoiceId id, bool letRing = false);
   void StopAll();
   bool IsVoiceActive(VoiceId id) const;
   // Applied to everything pushed from now on (ramped in).
   void SetVoiceSpatial(VoiceId id, const VoiceSpatial &spatial);
+  // Pitch, filters and reverb, ramped the same way. The first call sets the
+  // starting values. Pitch is ignored for streams (video sound is the clock
+  // of its picture).
+  void SetVoiceFx(VoiceId id, const AudioFx &fx);
   // Plain stereo volume (2D voices).
   void SetVoiceGains(VoiceId id, float left, float right, bool mono);
   // Seconds of this voice the device has actually played.
@@ -115,13 +122,21 @@ private:
     std::shared_ptr<const AudioClip> clip;
     std::shared_ptr<PcmRing> ring;
     size_t cursor = 0;
+    float fraction = 0.0f; // position between two frames, while pitched
+    float pitch = 1.0f;    // at the end of the last chunk
     bool loop = false;
     bool done = false; // source exhausted; removed once drained
     VoiceSpatial target;
     SpatialState dsp;
+    AudioFx fxTarget;
+    AudioFxState fx;
+    size_t tail = 0;      // frames of echo left after the source ended
+    bool ending = false;  // source over, echo still sounding
     uint64_t framesPushed = 0;
   };
 
+  // Reads up to n frames at the voice's pitch; fewer = the clip ended.
+  static size_t ReadClip(Voice &v, float *out, size_t n);
   void DestroyVoice(Voice &v);
   size_t QueuedFrames(const Voice &v) const;
 

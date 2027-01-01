@@ -43,9 +43,25 @@ constexpr auto MAX_CONCURRENT_FRAMES = 2;
 class VulkanHandler {
 public:
   VkDescriptorSet LoadImage(const char *filename);
+  // Images shown by the UI until the program ends (icons, thumbnails): their
+  // owner hands them over, DestroyUiImages gives them all back before the
+  // device goes away.
+  struct UiImage {
+    VkImage image = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkImageView view = VK_NULL_HANDLE;
+    VkSampler sampler = VK_NULL_HANDLE;
+  };
+  void KeepUiImage(const UiImage &image) { uiImages.push_back(image); }
+  void DestroyUiImages();
+  // Before the device goes away: the video, its texture and every UI image.
+  void ReleaseGpuResources();
 
   // Public accessors for Vulkan device handles (used by SvgIconManager)
   VkDevice GetDevice() const { return currentDevice; }
+  // For a linear image whose pixels were written through mapped memory: moves
+  // it from PREINITIALIZED to the layout its descriptor promises.
+  void MakeHostImageSampleable(VkImage image);
   VkPhysicalDevice GetPhysicalDevice() const { return currentPhysicalDevice; }
 
   string currentFile;
@@ -63,6 +79,8 @@ public:
   // FFmpeg
   bool OpenFileVideo(const char *filename);
   bool openAudio();
+  // Takes the video texture out of use. The frame being drawn may still show
+  // it, so it is destroyed when the next one is made, or at the end.
   void cleanupVideoTexture();
   VkDescriptorSet getVideoDescriptorSet() const { return videoDescriptorSet; }
   bool createVideoTexture();
@@ -126,7 +144,11 @@ public:
   VkRenderPass currentRenderPass;
 
 protected:
-  VkDevice currentDevice;
+  vector<UiImage> uiImages;
+  UiImage retiredVideo;
+  VkDescriptorSet retiredVideoSet = VK_NULL_HANDLE;
+  void destroyRetiredVideo();
+  VkDevice currentDevice = VK_NULL_HANDLE;
   VkPhysicalDevice currentPhysicalDevice;
   VkQueue currentGraphicsQueue;
   VkCommandPool currentOffscreenCommandPool;

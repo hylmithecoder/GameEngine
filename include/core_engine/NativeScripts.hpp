@@ -115,6 +115,9 @@ public:
   // OnMessage on the scripts of `target` (0 = all); text comes from the
   // HostApi messageText callback. Returns the number of receivers.
   int DispatchMessage(uint64_t target, uint64_t sender);
+  // OnAnimationFinished on the scripts of `target`; the clip comes from the
+  // messageText callback, like a message.
+  int DispatchAnimationFinished(uint64_t target);
   void Update(float deltaTime);
   void Stop();
   std::function<void(const std::string &)> log;
@@ -150,6 +153,7 @@ private:
   std::unique_ptr<Instance> CreateInstance(uint64_t owner,
                                            const NativeScriptBinding &binding);
   void FlushLifecycle();
+  int DispatchText(int op, const char *event, uint64_t target, uint64_t sender);
   std::vector<std::unique_ptr<Instance>> instances_;
   // Attached during Play, waiting for Start (instances_ may be iterating).
   std::vector<std::unique_ptr<Instance>> spawned_;

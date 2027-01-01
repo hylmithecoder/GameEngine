@@ -44,6 +44,11 @@ bool MediaSystem::Preview(const std::string &clip, std::string *error) {
   return preview_ != 0;
 }
 
+void MediaSystem::SetPreviewFx(const AudioFx &fx) {
+  if (preview_)
+    audio_.SetVoiceFx(preview_, fx);
+}
+
 void MediaSystem::StopPreview() {
   if (preview_)
     audio_.StopVoice(preview_);
@@ -157,7 +162,9 @@ bool MediaSystem::PlayAudio(SceneRenderer &renderer, size_t mesh) {
     audioRequests_[mesh] = true;
     return true;
   }
-  StopAudio(mesh);
+  // Repeated footsteps keep each other's echo.
+  if (mesh < sources_.size() && sources_[mesh])
+    audio_.StopVoice(sources_[mesh], true);
   if (sources_.size() <= mesh)
     sources_.resize(mesh + 1, 0);
   sources_[mesh] = StartAudio(renderer, mesh);
@@ -234,6 +241,7 @@ bool MediaSystem::IsVideoPlaying(const SceneRenderer &renderer,
 
 void MediaSystem::StopPlayback(SceneRenderer &renderer) {
   audio_.StopAll();
+  oneShots_.clear();
   preview_ = 0;
   sources_.clear();
   audioRequests_.clear();
@@ -257,8 +265,10 @@ VoiceId MediaSystem::PlayOneShot(const std::string &clip, float volume) {
   auto data = audio_.LoadClip(ResolvePath(clip), &err);
   SetError(clip, data ? "" : err);
   const VoiceId voice = data ? audio_.PlayClip(data, false) : 0;
-  if (voice)
-    audio_.SetVoiceGains(voice, std::max(0.0f, volume), std::max(0.0f, volume), false);
+  if (voice) {
+    oneShots_[voice] = std::max(0.0f, volume);
+    audio_.SetVoiceGains(voice, oneShots_[voice], oneShots_[voice], false);
+  }
   return voice;
 }
 
@@ -270,12 +280,26 @@ void MediaSystem::StopVoice(VoiceId voice) {
 void MediaSystem::UpdateAudioGains(SceneRenderer &renderer) {
   glm::vec3 lpos(0.0f), lright(1.0f, 0.0f, 0.0f), lfwd(0.0f, 0.0f, -1.0f);
   const bool hasListener = renderer.GetPlayerCameraPose(lpos, lright, lfwd);
+  const AudioMixSettings &mix = renderer.GetAudioMix();
+  const AudioBusSettings master = MixAudio({}, mix, 0);
+  for (auto it = oneShots_.begin(); it != oneShots_.end();) {
+    if (!audio_.IsVoiceActive(it->first)) {
+      it = oneShots_.erase(it);
+      continue;
+    }
+    const float v = it->second * master.volume;
+    audio_.SetVoiceGains(it->first, v, v, false);
+    audio_.SetVoiceFx(it->first, master.fx);
+    ++it;
+  }
   for (size_t i = 0; i < sources_.size() && i < renderer.GetMesh3DCount();
        ++i) {
     if (!sources_[i])
       continue;
     const AudioSourceComponent &a = renderer.meshes3d[i].audio;
-    const float vol = std::max(0.0f, a.volume);
+    const AudioBusSettings mixed = MixAudio(a.fx, mix, a.bus);
+    audio_.SetVoiceFx(sources_[i], mixed.fx);
+    const float vol = std::max(0.0f, a.volume) * mixed.volume;
     if (!a.spatial || !hasListener) {
       audio_.SetVoiceGains(sources_[i], vol, vol, false);
       continue;
@@ -386,9 +410,12 @@ void MediaSystem::UpdateVideos(SceneRenderer &renderer, bool advance,
       else
         slot.clock += dt;
     }
-    if (slot.voice)
-      audio_.SetVoiceGains(slot.voice, std::max(0.0f, v.volume),
-                           std::max(0.0f, v.volume), false);
+    if (slot.voice) {
+      const AudioBusSettings master = MixAudio({}, renderer.GetAudioMix(), 0);
+      const float vol = std::max(0.0f, v.volume) * master.volume;
+      audio_.SetVoiceGains(slot.voice, vol, vol, false);
+      audio_.SetVoiceFx(slot.voice, master.fx);
+    }
 
     VideoFrame frame;
     if (slot.decoder->TakeFrame(slot.playing ? slot.clock : 0.0, frame,
@@ -444,6 +471,7 @@ void MediaSystem::Update(SceneRenderer &renderer, State state, float dt) {
 
 void MediaSystem::Shutdown(SceneRenderer &renderer) {
   audio_.StopAll();
+  oneShots_.clear();
   preview_ = 0;
   sources_.clear();
   for (VideoSlot &slot : videos_)

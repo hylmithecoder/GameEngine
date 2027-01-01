@@ -103,12 +103,18 @@ int main() {
   assert(list->statusCode == 200);
   const auto tools = json::parse(list->body)["result"]["tools"];
   assert(discovery["result"]["capabilities"].contains("resources"));
-  assert(tools.size() == 69);
+  assert(tools.size() == 82);
   for (const char *name : {"get_compile_status", "get_editor_log",
+                           "get_audio_mixer", "set_audio_mixer",
+                           "get_post_process", "set_post_process",
+                           "list_settings", "fade_setting",
                            "list_assets", "set_surface_texture",
                            "download_asset", "delete_object", "set_object_properties",
                            "list_prefabs", "create_prefab", "instantiate_prefab",
                            "get_scene_environment", "set_scene_environment",
+                           "get_scene_fog", "set_scene_fog",
+                           "get_character_state", "set_blend_shapes", "set_expression",
+                           "edit_expression_presets", "play_character_animation",
                            "create_ui_element", "delete_ui_element",
                            "create_animation_controller", "set_play_mode", "build_game",
                            "list_components", "add_component", "remove_component",

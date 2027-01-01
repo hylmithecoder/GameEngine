@@ -272,7 +272,7 @@ const char *TriggerName(ilmeee::DialogTrigger trigger) {
 // text_3d and audio emitters are object kinds, not components.
 constexpr const char *kComponentTypes[] = {
     "movement", "physics", "collider", "audio_source", "video_player",
-    "dialog",   "animation", "spring_bones", "script"};
+    "dialog",   "particles", "animation", "spring_bones", "script"};
 
 constexpr const char *kColliderShapes[] = {"box", "sphere", "capsule", "mesh"};
 
@@ -298,6 +298,7 @@ json AttachedComponents(const SceneRenderer::Mesh3D &mesh) {
   if (mesh.audio.enabled) out.push_back("audio_source");
   if (mesh.video.enabled) out.push_back("video_player");
   if (mesh.dialog.enabled) out.push_back("dialog");
+  if (mesh.particle.enabled) out.push_back("particles");
   if (HasAnimation(mesh)) out.push_back("animation");
   if (mesh.springBones.enabled || !mesh.springBones.chains.empty())
     out.push_back("spring_bones");
@@ -943,8 +944,9 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
       return Error("Invalid argument type");
     if (category != "all" && category != "model" && category != "audio" &&
         category != "video" && category != "image" &&
-        category != "animation" && category != "script")
-      return Error("category must be all, model, audio, video, image, animation or script");
+        category != "animation" && category != "expression" &&
+        category != "script")
+      return Error("category must be all, model, audio, video, image, animation, expression or script");
     std::string containsLower = contains;
     std::transform(containsLower.begin(), containsLower.end(),
                    containsLower.begin(),
@@ -966,6 +968,8 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
         return "image";
       if (ext == ".ilmeeeanim" || ext == ".vmd" || ext == ".ilmeeecontroller")
         return "animation";
+      if (ext == ilmeee::kExpressionExtension)
+        return "expression";
       if (ext == ".cpp" || ext == ".hpp")
         return "script";
       return nullptr;
@@ -1497,12 +1501,16 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
                 {"enabled", d.enabled}};
     if (!d.enabled)
       return out;
+    json choiceLinks = json::array();
+    for (uint64_t cid : d.choices)
+      choiceLinks.push_back(uiName(cid));
     out.update({{"trigger", TriggerName(d.trigger)},
                 {"range", d.range},
                 {"box", uiName(d.box)},
                 {"text", uiName(d.text)},
                 {"speaker", uiName(d.speaker)},
                 {"prompt", uiName(d.prompt)},
+                {"choices", std::move(choiceLinks)},
                 {"lines", d.lines},
                 {"file", d.file},
                 {"lineCount",
@@ -1511,8 +1519,18 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
                 {"repeatable", d.repeatable},
                 {"freezePlayer", d.freezePlayer},
                 {"talking", dialogSystem.Owner() == mesh.objectId}});
-    if (dialogSystem.Owner() == mesh.objectId)
+    if (dialogSystem.Owner() == mesh.objectId) {
       out["lineIndex"] = dialogSystem.LineIndex();
+      out["label"] = dialogSystem.CurrentLabel();
+      json active = json::array();
+      for (const auto &c : dialogSystem.ActiveChoices())
+        active.push_back({{"text", c.text}, {"target", c.target}});
+      out["activeChoices"] = std::move(active);
+      json flags = json::array();
+      for (const auto &f : dialogSystem.Flags())
+        flags.push_back(f);
+      out["flags"] = std::move(flags);
+    }
     return out;
   };
   auto object = [&](size_t i) -> json {
@@ -1819,6 +1837,24 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
   };
   if (name == "get_scene_environment")
     return envJson();
+  const auto fogJson = [&]() -> json {
+    const auto &fog = sceneRenderer->GetFog();
+    return {{"enabled", fog.enabled},
+            {"mode", ilmeee::FogModeId(fog.mode)},
+            {"color", Array(fog.color)},
+            {"density", fog.density},
+            {"start", fog.start},
+            {"end", fog.end},
+            {"heightFog", fog.heightFog},
+            {"heightDensity", fog.heightDensity},
+            {"heightBase", fog.heightBase},
+            {"heightFalloff", fog.heightFalloff},
+            {"note", "start/end are used by mode linear, density by the "
+                     "exponential modes. While enabled, the sky is drawn in "
+                     "the fog color instead of backgroundColor."}};
+  };
+  if (name == "get_scene_fog")
+    return fogJson();
   if (name == "get_selection") {
     const int selIdx = SelectedMeshIndex();
     json out = {
@@ -2104,6 +2140,19 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
     out["teleported"] = true;
     return out;
   }
+  if (name == "get_character_state" || name == "set_blend_shapes" ||
+      name == "set_expression" || name == "edit_expression_presets" ||
+      name == "play_character_animation") {
+    size_t i;
+    if (!Index(args, "index", count, i))
+      return Error("Invalid object index");
+    return HandleMcpCharacterTool(name, args, i);
+  }
+  if (name == "get_audio_mixer" || name == "set_audio_mixer" ||
+      name == "get_post_process" || name == "set_post_process" ||
+      name == "set_scene_environment" || name == "set_scene_fog" ||
+      name == "list_settings" || name == "fade_setting")
+    return HandleMcpEffectsTool(name, args);
   if (SceneStructureLocked())
     return Error("Stop play mode before editing the scene");
   if (name == "create_script") {
@@ -2346,6 +2395,7 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
         mesh.dialog.text = 0;
         mesh.dialog.speaker = 0;
         mesh.dialog.prompt = 0;
+        mesh.dialog.choices.fill(0);
       }
       RecordEditorHistory();
       return {{"clearedCanvas", true}, {"saved", false}};
@@ -2364,6 +2414,8 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
       if (mesh.dialog.text == removedId) mesh.dialog.text = 0;
       if (mesh.dialog.speaker == removedId) mesh.dialog.speaker = 0;
       if (mesh.dialog.prompt == removedId) mesh.dialog.prompt = 0;
+      for (uint64_t &cid : mesh.dialog.choices)
+        if (cid == removedId) cid = 0;
     }
     RecordEditorHistory();
     return {{"deleted", elementName},
@@ -2467,6 +2519,23 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
       if (it == gameUi.elements.end())
         return Error("No UI element named " + element);
       *link = it->objectId;
+    }
+    if (auto cit = args.find("choices"); cit != args.end()) {
+      if (!cit->is_array() || cit->size() > ilmeee::kMaxDialogChoices)
+        return Error("choices must be an array of up to 4 UI element names");
+      d.choices.fill(0);
+      for (size_t k = 0; k < cit->size(); ++k) {
+        if (!(*cit)[k].is_string())
+          return Error("choices entries must be UI element names");
+        const std::string element = (*cit)[k].get<std::string>();
+        if (element.empty())
+          continue;
+        auto it = std::find_if(gameUi.elements.begin(), gameUi.elements.end(),
+                               [&](const auto &e) { return e.id == element; });
+        if (it == gameUi.elements.end())
+          return Error("No UI element named " + element);
+        d.choices[k] = it->objectId;
+      }
     }
     if (createUi)
       CreateDialogUi(d);
@@ -2575,6 +2644,8 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
       kindIndex = 7;
     else if (kind == "sprite")
       kindIndex = 8;
+    else if (kind == "particles")
+      kindIndex = 9;
     if (kindIndex < 0)
       return Error("Unsupported object kind");
     if (!rawPath.empty()) {
@@ -2622,6 +2693,14 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
       } else if (kind == "screen") {
         sceneRenderer->meshes3d[createdIdx].video.enabled = true;
         sceneRenderer->meshes3d[createdIdx].video.clip = clip;
+      } else if (kind == "particles") {
+        if (!ilmeee::ApplyParticlePreset(
+                sceneRenderer->meshes3d[createdIdx].particle, rawPath)) {
+          DeleteSceneObject(createdIdx);
+          return Error("particle preset must be dust, smoke, mist or ash");
+        }
+        sceneRenderer->meshes3d[createdIdx].particleRuntime.Reset(
+            sceneRenderer->meshes3d[createdIdx].objectId);
       }
     }
     if (args.contains("rotation") || args.contains("scale") ||
@@ -3383,150 +3462,6 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
       RecordEditorHistory();
     return object(i);
   }
-  if (name == "set_scene_environment") {
-    if (const std::string bad = UnknownKey(
-            args, {"backgroundColor", "sunDirection", "sunColor", "sunIntensity",
-                   "sunVisible", "gridVisible", "nprPreset", "npr",
-                   "bloomPreset", "bloom"});
-        !bad.empty())
-      return Error("Unknown argument '" + bad + "'");
-    if (args.contains("backgroundColor")) {
-      const glm::vec4 cur = sceneRenderer->GetBackgroundColor();
-      ImVec4 bg(cur.r, cur.g, cur.b, cur.a);
-      if (!Color4(args, "backgroundColor", bg))
-        return Error("backgroundColor must be [r, g, b] or [r, g, b, a] in 0..1");
-      sceneRenderer->SetBackgroundColor(bg.x, bg.y, bg.z, bg.w);
-    }
-    if (args.contains("sunDirection")) {
-      glm::vec3 dir = sceneRenderer->sunLight.direction;
-      if (!Vec3(args, "sunDirection", dir))
-        return Error("Invalid sunDirection");
-      sceneRenderer->sunLight.direction = dir;
-    }
-    if (args.contains("sunColor")) {
-      glm::vec3 col = sceneRenderer->sunLight.color;
-      if (!Vec3(args, "sunColor", col))
-        return Error("Invalid sunColor");
-      sceneRenderer->sunLight.color = glm::clamp(col, 0.0f, 10.0f);
-    }
-    if (args.contains("sunIntensity")) {
-      float intensity = sceneRenderer->sunLight.intensity;
-      if (!Optional(args, "sunIntensity", intensity) || intensity < 0.0f ||
-          intensity > 20.0f)
-        return Error("sunIntensity must be 0..20");
-      sceneRenderer->sunLight.intensity = intensity;
-    }
-    if (args.contains("sunVisible")) {
-      bool vis = sceneRenderer->IsSunVisible();
-      if (!Optional(args, "sunVisible", vis))
-        return Error("sunVisible must be a boolean");
-      sceneRenderer->SetSunVisible(vis);
-    }
-    if (args.contains("gridVisible")) {
-      bool grid = sceneRenderer->IsGrid3DVisible();
-      if (!Optional(args, "gridVisible", grid))
-        return Error("gridVisible must be a boolean");
-      sceneRenderer->SetGrid3DVisible(grid);
-    }
-    ilmeee::NprSettings npr = sceneRenderer->GetNpr();
-    bool nprChanged = false;
-    if (args.contains("nprPreset")) {
-      std::string preset;
-      if (!Optional(args, "nprPreset", preset))
-        return Error("nprPreset must be a string");
-      if (preset == "anime_cel") {
-        npr = ilmeee::NprSettings{};
-        npr.enabled = true;
-      } else if (preset == "soft_toon") {
-        npr = ilmeee::NprSettings{};
-        npr.enabled = true;
-        npr.bands = 3;
-        npr.softness = 0.2f;
-        npr.shadowColor = {0.70f, 0.68f, 0.78f};
-        npr.rimWidth = 0.3f;
-        npr.rimStrength = 0.35f;
-        npr.specular = false;
-        npr.outlineColor = {0.25f, 0.20f, 0.22f};
-        npr.outlineWidth = 1.0f;
-      } else if (preset == "comic_ink") {
-        npr = ilmeee::NprSettings{};
-        npr.enabled = true;
-        npr.softness = 0.0f;
-        npr.shadowColor = {0.35f, 0.35f, 0.40f};
-        npr.rim = false;
-        npr.specularSize = 0.03f;
-        npr.specularStrength = 0.8f;
-        npr.outlineColor = {0.0f, 0.0f, 0.0f};
-        npr.outlineWidth = 3.0f;
-      } else {
-        return Error("nprPreset must be anime_cel, soft_toon or comic_ink");
-      }
-      nprChanged = true;
-    }
-    if (auto it = args.find("npr"); it != args.end()) {
-      if (!it->is_object())
-        return Error("npr must be an object");
-      const json &n = *it;
-      int bands = npr.bands;
-      if (!Optional(n, "enabled", npr.enabled) ||
-          !Optional(n, "bands", bands) ||
-          !Optional(n, "softness", npr.softness) ||
-          !Vec3(n, "shadowColor", npr.shadowColor) ||
-          !Optional(n, "rim", npr.rim) ||
-          !Vec3(n, "rimColor", npr.rimColor) ||
-          !Optional(n, "rimWidth", npr.rimWidth) ||
-          !Optional(n, "rimStrength", npr.rimStrength) ||
-          !Optional(n, "specular", npr.specular) ||
-          !Optional(n, "specularSize", npr.specularSize) ||
-          !Optional(n, "specularStrength", npr.specularStrength) ||
-          !Optional(n, "outline", npr.outline) ||
-          !Vec3(n, "outlineColor", npr.outlineColor) ||
-          !Optional(n, "outlineWidth", npr.outlineWidth))
-        return Error("Invalid npr field type");
-      npr.bands = bands;
-      npr.Clamp();
-      nprChanged = true;
-    }
-    if (nprChanged)
-      sceneRenderer->SetNpr(npr);
-    ilmeee::BloomSettings bloom = sceneRenderer->GetBloom();
-    bool bloomChanged = false;
-    if (args.contains("bloomPreset")) {
-      std::string preset;
-      if (!Optional(args, "bloomPreset", preset))
-        return Error("bloomPreset must be a string");
-      if (preset == "off") {
-        bloom.enabled = false;
-      } else if (!ilmeee::ApplyBloomPreset(bloom, preset)) {
-        return Error("bloomPreset must be subtle, neon_night, dreamy or off");
-      }
-      bloomChanged = true;
-    }
-    if (auto it = args.find("bloom"); it != args.end()) {
-      if (!it->is_object())
-        return Error("bloom must be an object");
-      const json &b = *it;
-      if (const std::string bad = UnknownKey(
-              b, {"enabled", "threshold", "softKnee", "intensity", "radius",
-                  "iterations", "tint", "sceneView"});
-          !bad.empty())
-        return Error("Unknown bloom field '" + bad + "'");
-      if (!Optional(b, "enabled", bloom.enabled) ||
-          !Optional(b, "threshold", bloom.threshold) ||
-          !Optional(b, "softKnee", bloom.softKnee) ||
-          !Optional(b, "intensity", bloom.intensity) ||
-          !Optional(b, "radius", bloom.radius) ||
-          !Optional(b, "iterations", bloom.iterations) ||
-          !Vec3(b, "tint", bloom.tint) ||
-          !Optional(b, "sceneView", bloom.sceneView))
-        return Error("Invalid bloom field type");
-      bloomChanged = true;
-    }
-    if (bloomChanged)
-      sceneRenderer->SetBloom(bloom); // clamps to the documented ranges
-    RecordEditorHistory();
-    return envJson();
-  }
   if (name == "create_animation_controller") {
     if (projectHandler.projectPath.empty())
       return Error("No project is open");
@@ -3889,6 +3824,10 @@ ilmeee::net::json MainWindow::McpComponentList(size_t i) {
                           {"playOnStart", a.playOnStart}, {"spatial", a.spatial},
                           {"minDistance", a.minDistance},
                           {"maxDistance", a.maxDistance},
+                          {"bus", ilmeee::kAudioBusIds[a.bus]},
+                          {"pitch", a.fx.pitch}, {"lowPass", a.fx.lowPass},
+                          {"highPass", a.fx.highPass}, {"reverb", a.fx.reverb},
+                          {"reverbSize", a.fx.reverbSize},
                           {"removable", !mesh.isAudioEmitter}});
   }
   if (mesh.video.enabled) {
@@ -3916,6 +3855,31 @@ ilmeee::net::json MainWindow::McpComponentList(size_t i) {
                           {"chains", mesh.springBones.chains.size()},
                           {"colliders", mesh.springBones.colliders.size()},
                           {"note", "Details: get_spring_bones"}});
+  if (mesh.particle.enabled) {
+    const auto &p = mesh.particle;
+    components.push_back(
+        {{"type", "particles"},
+         {"playing", p.playing},
+         {"prewarm", p.prewarm},
+         {"additive", p.additive},
+         {"rate", p.rate},
+         {"maxParticles", p.maxParticles},
+         {"lifetime", p.lifetime},
+         {"lifetimeVariance", p.lifetimeVariance},
+         {"boxSize", Array(p.boxSize)},
+         {"velocity", Array(p.velocity)},
+         {"velocitySpread", p.velocitySpread},
+         {"gravity", p.gravity},
+         {"turbulence", p.turbulence},
+         {"sizeStart", p.sizeStart},
+         {"sizeEnd", p.sizeEnd},
+         {"colorStart", json::array({p.colorStart.r, p.colorStart.g,
+                                     p.colorStart.b, p.colorStart.a})},
+         {"colorEnd", json::array({p.colorEnd.r, p.colorEnd.g, p.colorEnd.b,
+                                   p.colorEnd.a})},
+         {"softness", p.softness},
+         {"spin", p.spin}});
+  }
   for (const auto &binding : mesh.scripts) {
     json fields = json::object();
     for (const auto &value : nativeScripts.Properties(binding)) {
@@ -4025,6 +3989,10 @@ ilmeee::net::json MainWindow::HandleMcpComponentTool(const std::string &name,
     } else if (type == "dialog") {
       if (!mesh.dialog.enabled) return Error("No dialog component");
       mesh.dialog = {};
+    } else if (type == "particles") {
+      if (!mesh.particle.enabled) return Error("No particles component");
+      mesh.particle = {};
+      mesh.particleRuntime.Reset(mesh.objectId);
     } else if (type == "animation") {
       if (!HasAnimation(mesh)) return Error("No animation component");
       mesh.animation = {};
@@ -4218,10 +4186,24 @@ ilmeee::net::json MainWindow::HandleMcpComponentTool(const std::string &name,
     mesh.collider = c;
   } else if (type == "audio_source") {
     if (json e = badKey({"clip", "volume", "loop", "playOnStart", "spatial",
-                         "minDistance", "maxDistance"});
+                         "minDistance", "maxDistance", "bus", "pitch",
+                         "lowPass", "highPass", "reverb", "reverbSize"});
         !e.is_null())
       return e;
     ilmeee::AudioSourceComponent a = mesh.audio;
+    std::string bus = ilmeee::kAudioBusIds[a.bus];
+    if (!Optional(props, "bus", bus) || (a.bus = ilmeee::FindAudioBus(bus)) < 1)
+      return Error("bus must be music, sfx, voice or ambience");
+    if (!Optional(props, "pitch", a.fx.pitch) ||
+        !Optional(props, "lowPass", a.fx.lowPass) ||
+        !Optional(props, "highPass", a.fx.highPass) ||
+        !Optional(props, "reverb", a.fx.reverb) ||
+        !Optional(props, "reverbSize", a.fx.reverbSize))
+      return Error("Invalid audio_source property type");
+    if (a.fx.pitch < 0 || a.fx.pitch > 4 || a.fx.lowPass < 20 || a.fx.lowPass > 20000 ||
+        a.fx.highPass < 20 || a.fx.highPass > 20000 || a.fx.reverb < 0 ||
+        a.fx.reverb > 1 || a.fx.reverbSize < 0 || a.fx.reverbSize > 1)
+      return Error("pitch must be 0..4, lowPass and highPass 20..20000 Hz, reverb and reverbSize 0..1");
     if (!Optional(props, "clip", a.clip) || !Optional(props, "volume", a.volume) ||
         !Optional(props, "loop", a.loop) || !Optional(props, "playOnStart", a.playOnStart) ||
         !Optional(props, "spatial", a.spatial) ||
@@ -4263,6 +4245,49 @@ ilmeee::net::json MainWindow::HandleMcpComponentTool(const std::string &name,
       v.clip = ProjectMediaPath(projectHandler.projectPath, v.clip);
     v.enabled = true;
     mesh.video = std::move(v);
+  } else if (type == "particles") {
+    if (json e = badKey({"preset", "playing", "prewarm", "additive", "rate",
+                         "maxParticles", "lifetime", "lifetimeVariance",
+                         "boxSize", "velocity", "velocitySpread", "gravity",
+                         "turbulence", "sizeStart", "sizeEnd", "colorStart",
+                         "colorEnd", "softness", "spin"});
+        !e.is_null())
+      return e;
+    ilmeee::ParticleEmitterComponent p = mesh.particle;
+    if (props.contains("preset")) {
+      std::string preset;
+      if (!Optional(props, "preset", preset) ||
+          !ilmeee::ApplyParticlePreset(p, preset))
+        return Error("preset must be dust, smoke, mist or ash");
+    } else if (!p.enabled && p == ilmeee::ParticleEmitterComponent{}) {
+      ilmeee::ApplyParticlePreset(p, "dust");
+    }
+    ImVec4 cs(p.colorStart.r, p.colorStart.g, p.colorStart.b, p.colorStart.a);
+    ImVec4 ce(p.colorEnd.r, p.colorEnd.g, p.colorEnd.b, p.colorEnd.a);
+    if (!Optional(props, "playing", p.playing) ||
+        !Optional(props, "prewarm", p.prewarm) ||
+        !Optional(props, "additive", p.additive) ||
+        !Optional(props, "rate", p.rate) ||
+        !Optional(props, "maxParticles", p.maxParticles) ||
+        !Optional(props, "lifetime", p.lifetime) ||
+        !Optional(props, "lifetimeVariance", p.lifetimeVariance) ||
+        !Vec3(props, "boxSize", p.boxSize) ||
+        !Vec3(props, "velocity", p.velocity) ||
+        !Optional(props, "velocitySpread", p.velocitySpread) ||
+        !Optional(props, "gravity", p.gravity) ||
+        !Optional(props, "turbulence", p.turbulence) ||
+        !Optional(props, "sizeStart", p.sizeStart) ||
+        !Optional(props, "sizeEnd", p.sizeEnd) ||
+        !Color4(props, "colorStart", cs) || !Color4(props, "colorEnd", ce) ||
+        !Optional(props, "softness", p.softness) ||
+        !Optional(props, "spin", p.spin))
+      return Error("Invalid particles property type");
+    p.colorStart = {cs.x, cs.y, cs.z, cs.w};
+    p.colorEnd = {ce.x, ce.y, ce.z, ce.w};
+    p.enabled = true;
+    p.Clamp();
+    mesh.particle = p;
+    mesh.particleRuntime.Reset(mesh.objectId);
   } else { // script
     if (json e = badKey({"source", "enabled", "values"}); !e.is_null())
       return e;
@@ -4359,8 +4384,8 @@ bool MainWindow::PrepareSpectatorJob(const ilmeee::net::json &args,
   if (const std::string bad = UnknownKey(
           args, {"view", "target", "position", "lookAt", "yaw", "pitch",
                  "distance", "fov", "width", "height", "overlays", "bloom",
-                 "drawBoxes", "applyToEditorCamera", "savePath", "frames",
-                 "duration", "fps", "gifPath", "visionFormat"});
+                 "postProcess", "drawBoxes", "applyToEditorCamera", "savePath",
+                 "frames", "duration", "fps", "gifPath", "visionFormat"});
       !bad.empty()) {
     error = "Unknown argument '" + bad + "'";
     return false;
@@ -4542,6 +4567,13 @@ bool MainWindow::PrepareSpectatorJob(const ilmeee::net::json &args,
     error = "bloom must be a boolean";
     return false;
   }
+  const auto &postCfg = sceneRenderer->GetPostProcess();
+  job.applyPostProcess =
+      postCfg.Active() && (viewMode == "game" || postCfg.sceneView);
+  if (!Optional(args, "postProcess", job.applyPostProcess)) {
+    error = "postProcess must be a boolean";
+    return false;
+  }
   if (!Optional(args, "drawBoxes", job.drawBoxes)) {
     error = "drawBoxes must be a boolean";
     return false;
@@ -4638,7 +4670,8 @@ bool MainWindow::CaptureSpectatorFrame(SpectatorCaptureJob &job,
 
   std::vector<uint8_t> rgba;
   if (!sceneRenderer->RenderSpectatorView(view, proj, job.width, job.height,
-                                          job.overlays, job.applyBloom, rgba)) {
+                                          job.overlays, job.applyBloom, rgba,
+                                          job.applyPostProcess)) {
     error = "Vulkan spectator offscreen render failed";
     return false;
   }
@@ -4649,6 +4682,254 @@ bool MainWindow::CaptureSpectatorFrame(SpectatorCaptureJob &job,
   job.frames.push_back(std::move(rgba));
   job.frameTimes.push_back(job.elapsed);
   return true;
+}
+
+// Face and body of a character; the same layers as the Character panel and
+// CharacterGameObject. Works stopped (live preview) and in Play.
+ilmeee::net::json MainWindow::HandleMcpCharacterTool(const std::string &name,
+                                                     const json &args, size_t i) {
+  using namespace ilmeee;
+  if (!sceneRenderer->IsCharacter(i))
+    return Error("The object has no bones or blend shapes");
+  auto &r = *sceneRenderer;
+  const auto rounded = [](float value) { return std::round(value * 10000.0) / 10000.0; };
+  const auto asJson = [&](const std::vector<std::pair<std::string, float>> &weights) {
+    json out = json::object();
+    for (const auto &[morph, weight] : weights)
+      out[morph] = rounded(weight);
+    return out;
+  };
+  const auto shown = [&] {
+    std::vector<std::pair<std::string, float>> out;
+    const auto &mesh = r.meshes3d[i];
+    for (size_t m = 0; m < mesh.morphs.size(); ++m)
+      if (const float w = mesh.face.Weight((int)m); w > 0.001f)
+        out.emplace_back(mesh.morphs[m].name, w);
+    return out;
+  };
+  const auto state = [&](bool listShapes, bool nonZeroOnly) {
+    const auto &mesh = r.meshes3d[i];
+    json out = {{"index", i}, {"name", r.GetMesh3DName(i)},
+                {"playing", !builder.IsStopped()},
+                {"expression", mesh.face.Expression()},
+                {"blending", mesh.face.Blending()},
+                {"startingFace", asJson(mesh.faceSettings.weights)}};
+    if (listShapes) {
+      json shapes = json::array();
+      for (size_t m = 0; m < mesh.morphs.size(); ++m) {
+        const auto &morph = mesh.morphs[m];
+        const float weight = mesh.face.Weight((int)m);
+        if (nonZeroOnly && weight <= 0.001f)
+          continue;
+        json entry = {{"name", morph.name}, {"part", MorphPanelName(morph.panel)},
+                      {"weight", rounded(weight)}};
+        if (const char *hint = MorphHint(morph.name); *hint)
+          entry["hint"] = hint;
+        else if (!morph.altName.empty())
+          entry["hint"] = morph.altName;
+        shapes.push_back(std::move(entry));
+      }
+      out["blendShapeCount"] = mesh.morphs.size();
+      out["blendShapes"] = std::move(shapes);
+    } else {
+      out["weights"] = asJson(shown());
+    }
+    json presets = json::array();
+    std::string error;
+    if (const auto *set = r.GetExpressions(i, error))
+      for (const auto &preset : set->expressions)
+        presets.push_back({{"name", preset.name}, {"weights", asJson(preset.morphs)}});
+    else if (!mesh.faceSettings.expressions.empty())
+      out["expressionsError"] = error;
+    out["expressionsFile"] = mesh.faceSettings.expressions;
+    out["expressions"] = std::move(presets);
+    const auto body = r.GetBodyStatus(i);
+    out["animation"] = {{"clip", body.clip}, {"playing", body.playing},
+                        {"source", body.scripted ? "script" : body.clip.empty() ? "none" : "component"},
+                        {"time", body.time}, {"length", body.length},
+                        {"crossfade", mesh.body.Blend()}, {"speed", mesh.bodySpeed}};
+    if (!mesh.animationError.empty())
+      out["animation"]["error"] = mesh.animationError;
+    return out;
+  };
+  if (name == "get_character_state") {
+    bool nonZeroOnly = false;
+    if (!Optional(args, "nonZeroOnly", nonZeroOnly))
+      return Error("nonZeroOnly must be a boolean");
+    return state(true, nonZeroOnly);
+  }
+
+  const bool stopped = builder.IsStopped();
+  float duration = name == "play_character_animation" ? 0.25f : 0.0f;
+  std::string easingName = "easeInOut";
+  if (!Optional(args, "duration", duration) || duration < 0 || duration > 60)
+    return Error("duration must be 0..60 seconds");
+  if (!Optional(args, "easing", easingName))
+    return Error("easing must be a string");
+  int easing = -1;
+  for (int k = 0; k < (int)std::size(kFaceEasingNames); ++k)
+    if (easingName == kFaceEasingNames[k])
+      easing = k;
+  if (easing < 0)
+    return Error("easing must be linear, easeIn, easeOut or easeInOut");
+  // Name -> weight, checked against the model.
+  const auto readWeights = [&](const json &from, std::vector<std::pair<std::string, float>> &out) {
+    if (!from.is_object())
+      return std::string("weights must be an object of blend shape: 0..1");
+    for (const auto &[morph, weight] : from.items()) {
+      const int found = FindMorph(r.meshes3d[i].morphs, morph);
+      if (found < 0)
+        return "Unknown blend shape '" + morph + "'; see get_character_state";
+      if (!weight.is_number() || weight.get<double>() < 0 || weight.get<double>() > 1)
+        return "The weight of '" + morph + "' must be 0..1";
+      out.emplace_back(r.meshes3d[i].morphs[(size_t)found].name, weight.get<float>());
+    }
+    return std::string();
+  };
+
+  if (name == "set_blend_shapes") {
+    if (const std::string bad = UnknownKey(args, {"index", "weights", "duration", "easing",
+                                                  "reset", "save"});
+        !bad.empty())
+      return Error("Unknown argument '" + bad + "'");
+    bool reset = false, save = false;
+    if (!Optional(args, "reset", reset) || !Optional(args, "save", save))
+      return Error("reset and save must be booleans");
+    std::vector<std::pair<std::string, float>> weights;
+    if (args.contains("weights"))
+      if (const std::string bad = readWeights(args["weights"], weights); !bad.empty())
+        return Error(bad);
+    if (save && SceneStructureLocked())
+      return Error("save needs the stopped editor");
+    BeginCharacterPreview(i, false);
+    auto &mesh = r.meshes3d[i];
+    if (save)
+      duration = 0;
+    if (reset)
+      mesh.face.Clear(duration, (FaceEasing)easing);
+    for (const auto &[morph, weight] : weights)
+      mesh.face.Blend(FindMorph(mesh.morphs, morph), weight, duration, (FaceEasing)easing);
+    if (!stopped || duration <= 0)
+      r.RefreshMesh3DFace(i); // also while the game is paused
+    if (save) {
+      mesh.faceSettings.weights = shown();
+      RecordEditorHistory();
+    }
+    json out = state(false, false);
+    out["saved"] = save;
+    out["note"] = save ? "Starting face set; call save_scene to keep it"
+                  : stopped ? "Preview only; pass save=true to keep it"
+                            : "Lasts until Stop";
+    return out;
+  }
+  if (name == "set_expression") {
+    std::string expression, error;
+    if (!Optional(args, "name", expression) || !args.contains("name"))
+      return Error("name is required (\"\" = the saved face)");
+    BeginCharacterPreview(i, false);
+    if (expression.empty())
+      r.meshes3d[i].face.Clear(duration, (FaceEasing)easing);
+    else if (!r.SetExpression(i, expression, duration, (FaceEasing)easing, error))
+      return Error(error);
+    if (!stopped || duration <= 0)
+      r.RefreshMesh3DFace(i);
+    return state(false, false);
+  }
+  if (name == "edit_expression_presets") {
+    if (const std::string bad = UnknownKey(args, {"index", "path", "starter", "presets",
+                                                  "saveCurrentAs", "remove"});
+        !bad.empty())
+      return Error("Unknown argument '" + bad + "'");
+    if (r.meshes3d[i].morphs.empty())
+      return Error("The model has no blend shapes");
+    std::string path, current, error;
+    bool starter = false;
+    if (!Optional(args, "path", path) || !Optional(args, "saveCurrentAs", current) ||
+        !Optional(args, "starter", starter))
+      return Error("Invalid argument type");
+    // Start from the file that will be written, when it exists.
+    ExpressionSet set;
+    const std::string source = path.empty() ? r.meshes3d[i].faceSettings.expressions : path;
+    if (!source.empty()) {
+      std::string absolute, relative;
+      if (!ResolveAnimationAsset(projectHandler.projectPath, source, true, absolute, relative, error))
+        return Error(error);
+      if (!IsExpressionPath(source))
+        return Error(std::string("path must end with ") + kExpressionExtension);
+      if (std::filesystem::exists(absolute) && !LoadExpressions(absolute, set, error))
+        return Error(error); // never overwrite a file that cannot be read
+    }
+    const auto put = [&](ExpressionPreset preset) {
+      if (auto *existing = set.Find(preset.name))
+        *existing = std::move(preset);
+      else
+        set.expressions.push_back(std::move(preset));
+    };
+    if (starter)
+      for (auto &preset : StarterExpressions(r.meshes3d[i].morphs).expressions)
+        if (!set.Find(preset.name))
+          put(std::move(preset));
+    if (const auto it = args.find("presets"); it != args.end()) {
+      if (!it->is_array())
+        return Error("presets must be an array");
+      for (const auto &item : *it) {
+        ExpressionPreset preset;
+        if (!item.is_object() || !Optional(item, "name", preset.name) || preset.name.empty() ||
+            !item.contains("weights"))
+          return Error("Each preset needs a name and weights");
+        if (const std::string bad = readWeights(item["weights"], preset.morphs); !bad.empty())
+          return Error(preset.name + ": " + bad);
+        put(std::move(preset));
+      }
+    }
+    if (!current.empty())
+      put({current, shown()});
+    if (const auto it = args.find("remove"); it != args.end()) {
+      if (!it->is_array())
+        return Error("remove must be an array of names");
+      for (const auto &item : *it) {
+        if (!item.is_string() || !set.Find(item.get<std::string>()))
+          return Error("remove: no expression " + item.dump());
+        std::erase_if(set.expressions, [&](const ExpressionPreset &preset) {
+          return preset.name == item.get<std::string>();
+        });
+      }
+    }
+    const std::string before = r.meshes3d[i].faceSettings.expressions;
+    if (!SaveCharacterExpressions(i, set, path, error))
+      return Error(error);
+    PushMessage("[INFO] Expression presets " + r.meshes3d[i].faceSettings.expressions +
+                " saved via MCP");
+    json out = state(false, false);
+    out["assigned"] = before != r.meshes3d[i].faceSettings.expressions;
+    if (out["assigned"])
+      out["note"] = "The object now uses this file; call save_scene to keep that";
+    return out;
+  }
+  // play_character_animation
+  std::string action, clip, error;
+  bool loop = true;
+  float speed = r.meshes3d[i].bodySpeed;
+  if (!Optional(args, "action", action) || !Optional(args, "clip", clip) ||
+      !Optional(args, "loop", loop) || !Optional(args, "speed", speed) || speed < 0 || speed > 10)
+    return Error("Invalid argument (speed is 0..10)");
+  if (r.meshes3d[i].skeleton.empty())
+    return Error("The object has no bones to animate");
+  if (action == "stop") {
+    r.StopBodyClip(i, duration);
+    if (stopped && characterPreview.target == r.meshes3d[i].objectId && duration <= 0)
+      EndCharacterPreview();
+  } else if (action == "play" || action == "crossfade") {
+    if (clip.empty())
+      return Error("clip is required");
+    BeginCharacterPreview(i, false, true);
+    if (!r.PlayBodyClip(i, clip, loop, action == "play" ? 0.0f : duration, error))
+      return Error(error);
+  } else {
+    return Error("action must be play, crossfade or stop");
+  }
+  r.meshes3d[i].bodySpeed = speed;
+  return state(false, false);
 }
 
 ilmeee::net::json MainWindow::BuildSpectatorReport(
@@ -4682,8 +4963,15 @@ ilmeee::net::json MainWindow::BuildSpectatorReport(
       }
       if (!m.animationError.empty())
         anim["error"] = m.animationError;
+      if (m.body.Active()) { // PlayAnimation/CrossFade, over the component
+        anim["scriptClip"] = m.body.Clip();
+        anim["scriptClipTime"] = m.body.Time();
+        anim["scriptClipFinished"] = m.body.Finished();
+      }
       state["animation"] = std::move(anim);
     }
+    if (!m.face.Expression().empty())
+      state["expression"] = m.face.Expression();
     if (m.springBones.enabled)
       state["springBones"] = true;
     if (m.hasPhysics) {
@@ -4709,7 +4997,11 @@ ilmeee::net::json MainWindow::BuildSpectatorReport(
     }
     if (m.audio.enabled) {
       state["audio"] = {{"clip", m.audio.clip},
-                        {"playing", media.IsAudioPlaying(r, i)}};
+                        {"playing", media.IsAudioPlaying(r, i)},
+                        {"volume", m.audio.volume},
+                        {"bus", ilmeee::kAudioBusIds[m.audio.bus]},
+                        {"pitch", m.audio.fx.pitch}, {"lowPass", m.audio.fx.lowPass},
+                        {"highPass", m.audio.fx.highPass}, {"reverb", m.audio.fx.reverb}};
     }
     if (m.video.enabled) {
       state["video"] = {{"clip", m.video.clip},
@@ -4820,6 +5112,7 @@ ilmeee::net::json MainWindow::BuildSpectatorReport(
           {"height", job.height},
           {"overlays", job.overlays},
           {"bloom", job.applyBloom},
+          {"postProcess", job.applyPostProcess},
           {"camera",
            {{"position", Array(job.lastPos)},
             {"forward", Array(job.lastFwd)},

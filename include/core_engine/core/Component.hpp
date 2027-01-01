@@ -318,6 +318,27 @@ public:
     return host_ && host_->cinematicPlaying &&
            host_->cinematicPlaying(host_->context);
   }
+  // --- API 13 ------------------------------------------------------------
+  // Scene-wide settings by name, e.g. Fade("fog.density", 0.2f, 3). All
+  // names are listed in docs/ScriptingAPI.md.
+  ilmeee::script::Settings SceneSettings() const { return {host_, 0}; }
+  // Mixer bus "Master", "Music", "Sfx", "Voice" or "Ambience":
+  //   GetAudioBus("Music").PitchTo(0.6f, 2); GetAudioBus("Music").SetLowPass(500, 2);
+  ilmeee::script::AudioBus GetAudioBus(const std::string &name) const {
+    return {host_, name};
+  }
+  // Scene-wide post-processing (desaturation, grading, vignette, grain,
+  // chromatic aberration, VHS):
+  //   GetPostProcess().SetVignette(0.6f, 2); GetPostProcess().SetVhs(0.8f, 1);
+  ilmeee::script::PostProcess GetPostProcess() const {
+    return ilmeee::script::PostProcess(host_);
+  }
+  // Scene-wide environment (background, sun, fog, bloom, NPR toon shading):
+  //   GetEnvironment().SetBackground({0.02f, 0.02f, 0.05f}, 3);
+  //   GetEnvironment().SetFogDensity(0.15f, 3);
+  ilmeee::script::Environment GetEnvironment() const {
+    return ilmeee::script::Environment(host_);
+  }
   // Removes `object` and its children at the end of this frame (safe inside
   // Update, also for this component's own gameObject).
   bool Destroy(ilmeee::script::GameObject object) const {
@@ -367,6 +388,11 @@ public:
     (void)argument;
     (void)sender;
   }
+  // API 12: an animation without loop reached its end on this object: the
+  // clip as given to PlayAnimation/CrossFade, or the path in the Animation
+  // component. Scripts on other objects can co_await
+  // WaitWhile([=] { return character.IsPlaying(); }) instead.
+  virtual void OnAnimationFinished(const std::string &clip) { (void)clip; }
 
 private:
   const ilmeee::script::HostApi *host_ = nullptr;

@@ -2,17 +2,23 @@
 #include "DialogComponent.hpp"
 #include "EditorCamera.hpp"
 #include "MediaComponents.hpp"
+#include "SceneEnvironment.hpp"
 #include "MovementScript.hpp"
 #include "NativeScriptTypes.hpp"
 #include "NprSettings.hpp"
 #include "BloomPass.hpp"
 #include "BloomSettings.hpp"
+#include "FogSettings.hpp"
+#include "ParticleSystem.hpp"
+#include "PostProcessPass.hpp"
+#include "PostProcessSettings.hpp"
 #include "PMXLoader.hpp"
 #include "Physics.hpp"
 #include "Scene.hpp"
 #include "SkeletalAnimation.hpp"
 #include "SpringBone.hpp"
 #include "AnimationController.hpp"
+#include "CharacterAnimation.hpp"
 #include "TextureManager.hpp"
 #include "WorldText.hpp"
 #include <glm/glm.hpp>
@@ -22,6 +28,7 @@
 #include <string>
 #include <unordered_map>
 #include <functional>
+#include <memory>
 #include <vector>
 #include <vulkan/vulkan.h>
 
@@ -197,6 +204,17 @@ private:
   uint32_t gizmoVertexCount = 0;
   bool gizmoVisible = true;
   uint64_t gizmoSelection = 0; // objectId whose camera frustum is drawn
+
+  // 3D billboard particle pipelines (alpha blend + additive glow), drawn
+  // inside the scene render pass after meshes so depth testing and fog match.
+  VkPipeline particleAlphaPipeline = VK_NULL_HANDLE;
+  VkPipeline particleAdditivePipeline = VK_NULL_HANDLE;
+  VkPipelineLayout particlePipelineLayout = VK_NULL_HANDLE;
+  VkBuffer particleVertexBuffer = VK_NULL_HANDLE;
+  VkDeviceMemory particleVertexMemory = VK_NULL_HANDLE;
+  VkDeviceSize particleVertexCapacity = 0;
+  mutable std::vector<ilmeee::ParticleVertex> particleAlphaScratch_;
+  mutable std::vector<ilmeee::ParticleVertex> particleAddScratch_;
   // Self-contained "hello triangle" — no descriptor sets, no vertex
   // buffer, no UBO; vertex positions baked in the shader via
   // gl_VertexIndex. Serves as a render-pipeline smoke test inside the
@@ -231,6 +249,11 @@ private:
     glm::vec4 nprShadow;  // shadow colour, rim width
     glm::vec4 nprRim;     // rim colour, rim strength
     glm::vec4 nprOutline; // outline colour, width (0 = no outline)
+    // Scene fog, see fog.glsl. Read by every mesh fragment shader.
+    glm::vec4 fogColor;  // rgb, w = 0 off / FogMode + 1
+    glm::vec4 fogParams; // density, start, 1 / (end - start), far plane
+    glm::vec4 fogHeight; // density (0 = off), base, falloff, 1 = orthographic
+    glm::vec4 fogView;   // dot(fogView, (P, 1)) = view-space depth of P
     // Every light after the first ("key") one, nearest to the camera first.
     // Read by scene_mesh.frag only; the other shaders declare a prefix.
     glm::vec4 extraLightCount; // x = count (0..kMaxExtraLights)
@@ -337,6 +360,17 @@ public:
     float animationTime = 0;
     ilmeee::ControllerRuntime locomotion;
     bool poseActive = false;
+    // Face: blend shapes of the model, their weights now, the saved face, and
+    // whether the vertex buffer holds a face other than the model's own.
+    std::vector<ilmeee::Morph> morphs;
+    ilmeee::FaceComponent faceSettings;
+    ilmeee::FaceLayer face;
+    ilmeee::MorphOffsets morphOffsets;
+    bool facePosed = false;
+    // Clip a script (or the Character panel) plays over `animation`, and the
+    // speed factor it set. Play-time only, never saved.
+    ilmeee::BodyLayer body;
+    float bodySpeed = 1.0f;
     // Hair/breast/skirt secondary motion, applied after the animated pose.
     ilmeee::SpringBoneComponent springBones;
     ilmeee::SpringBoneRuntime springRuntime;
@@ -391,6 +425,9 @@ public:
     ilmeee::VideoPlayerComponent video;
     // Dialog component (run by ilmeee::DialogSystem).
     ilmeee::DialogComponent dialog;
+    // Particle emitter component (simulated by UpdateParticles, drawn in RecordWorld).
+    ilmeee::ParticleEmitterComponent particle;
+    ilmeee::ParticleRuntime particleRuntime;
     // Sprite (2D image): an unlit, alpha-blended quad in the XY plane, sized
     // by its texture (kSpritePixelsPerUnit).
     bool isSprite = false;
@@ -452,6 +489,12 @@ private:
   // Texture manager
   TextureManager textureManager;
   std::string animationProjectRoot;
+  // By project-relative path; clips are shared by every object playing them.
+  std::unordered_map<std::string, std::shared_ptr<const ilmeee::AnimationClip>> bodyClips_;
+  std::unordered_map<std::string, ilmeee::ExpressionSet> expressionSets_;
+  std::shared_ptr<const ilmeee::AnimationClip> LoadBodyClip(const std::string &clip,
+                                                            std::string &error);
+  ilmeee::LocalPose ShownBodyPose(const Mesh3D &mesh) const;
   void UpdateWorldTexts();
 
   struct DynamicTexture {
@@ -496,7 +539,8 @@ private:
   void InitMeshPipeline();
   // drawMarkers: also draw the stand-in meshes of lights and cameras (editor
   // only — a game never shows them).
-  void DrawMeshes(VkCommandBuffer cmd, const glm::mat4 &viewProj,
+  void DrawMeshes(VkCommandBuffer cmd, const glm::mat4 &view,
+                  const glm::mat4 &proj,
                   bool drawMarkers, bool drawWireframe = false);
   bool UploadMeshBuffers(Mesh3D &mesh, const std::vector<MeshVertex> &verts,
                          const std::vector<uint32_t> &indices);
@@ -520,6 +564,11 @@ private:
   void InitGizmoPipeline();
   void DrawGizmos(VkCommandBuffer cmd, const glm::mat4 &viewProj);
 
+  // Particle billboard helpers
+  void InitParticlePipelines();
+  void DrawParticles(VkCommandBuffer cmd, const glm::mat4 &view,
+                     const glm::mat4 &proj);
+
   // Preview (player-camera) helpers
   void CreatePreviewResources();
   void DestroyPreviewResources();
@@ -534,16 +583,26 @@ private:
   // Begin `target`'s render pass at w x h, clear to the background colour,
   // run `record`, then submit and wait.
   // `bloom`: run the bloom post-process on `target` after the pass.
+  // `applyPostProcess`: run the color/screen post-process after bloom.
   // `after`: record more commands once the picture is finished.
   void SubmitOffscreenPass(
       const Offscreen &target, int w, int h,
       const std::function<void(VkCommandBuffer)> &record, bool bloom = false,
-      const std::function<void(VkCommandBuffer)> &after = {});
-  // Bloom (BloomPass.hpp), applied to Game views (and Scene view on request).
+      const std::function<void(VkCommandBuffer)> &after = {},
+      bool applyPostProcess = false);
+  // Bloom (BloomPass.hpp) & post-process (PostProcessPass.hpp), applied to
+  // Game views (and Scene view on request).
+  ilmeee::FogSettings fog; // scene-wide, see SetFog
   ilmeee::BloomSettings bloom;
+  ilmeee::PostProcessSettings postProcess;
+  ilmeee::AudioMixSettings audioMix;
   ilmeee::BloomPass bloomPass;
+  ilmeee::PostProcessPass postProcessPass;
   bool bloomInitTried = false;
+  bool postProcessInitTried = false;
   void EnsureBloomPass();
+  void EnsurePostProcessPass();
+  float CurrentPostProcessTime() const;
 
 public:
   // Load an OBJ file into the 3D mesh list. Returns true on success.
@@ -599,6 +658,14 @@ public:
   // "Audio Source" object: an editor-only marker carrying an Audio Source
   // component.
   bool LoadAudioSource(const std::string &name = "Audio Source");
+  // Particle emitter object (dust, smoke, mist, ash): a hidden small cube with
+  // ParticleEmitterComponent enabled so scenes/prefabs/collab need no new kind.
+  bool LoadParticleEmitter(const std::string &name = "Particles",
+                           std::string_view preset = "dust");
+  void UpdateParticles(float deltaSeconds);
+  void ResetParticles();
+  void BurstParticles(size_t i, int count);
+  void ClearParticles(size_t i);
 
   // In-scene player camera (separate from the editor free-cam). Appears as
   // a small marker mesh plus a dashed frustum gizmo, and can be previewed.
@@ -629,6 +696,51 @@ public:
   void ResetMesh3DAnimationPose(size_t i);
   void UpdateAnimations(float deltaSeconds);
   void ResetAnimations();
+  // Same as UpdateAnimations for one object (the Character panel's preview).
+  void UpdateMeshAnimation(size_t i, float deltaSeconds);
+  // Drops clip, transitions and speed of one object: back to its saved face
+  // and rest pose, as when Play starts. `keepFace` leaves the face layer.
+  void ResetMeshAnimation(size_t i, bool keepFace = false);
+
+  // ---- characters (see CharacterAnimation.hpp) ----------------------------
+  // Has bones or blend shapes.
+  bool IsCharacter(size_t i) const;
+  // Changes the saved face and shows it.
+  void SetMesh3DFace(size_t i, const ilmeee::FaceComponent &face);
+  // Shows changed weights now instead of at the next UpdateAnimations (Play
+  // is stopped or paused); the body keeps its pose.
+  void RefreshMesh3DFace(size_t i);
+  // Expression presets of the object, from its file (cached until
+  // ForgetCharacterAssets). Null with `error` when it has none or they cannot
+  // be read.
+  const ilmeee::ExpressionSet *GetExpressions(size_t i, std::string &error);
+  // `duration` in seconds. False with `error` for an unknown preset.
+  bool SetExpression(size_t i, const std::string &name, float duration,
+                     ilmeee::FaceEasing easing, std::string &error);
+  // Plays a clip over the object's Animation component, blending over `fade`
+  // seconds. `clip`: a name under assets/animations/ or a project-relative
+  // .ilmeeeanim / .vmd path.
+  bool PlayBodyClip(size_t i, const std::string &clip, bool loop, float fade,
+                    std::string &error);
+  // Ends it; the Animation component takes over again.
+  void StopBodyClip(size_t i, float fade);
+  // What the body is playing, whoever started it.
+  struct BodyStatus {
+    std::string clip; // as given to PlayBodyClip, or the component's asset
+    bool playing = false;
+    bool scripted = false; // started by PlayBodyClip
+    float time = 0, length = 0;
+  };
+  BodyStatus GetBodyStatus(size_t i) const;
+  // Clips (and presets) are read once; call after such a file changed.
+  void ForgetCharacterAssets();
+  // Clips without loop that reached their end, in order; the host hands them
+  // to the scripts (OnAnimationFinished) and clears the list.
+  struct FinishedAnimation {
+    uint64_t objectId = 0;
+    std::string clip;
+  };
+  std::vector<FinishedAnimation> finishedAnimations;
   void SetAnimationProjectRoot(const std::string &root) { animationProjectRoot = root; }
   // ---- hierarchy ----------------------------------------------------------
   int GetMesh3DParent(size_t i) const;
@@ -812,7 +924,8 @@ public:
   // offscreen target and read back top-row-first RGBA8 pixels.
   bool RenderSpectatorView(const glm::mat4 &view, const glm::mat4 &proj, int w,
                            int h, bool editorOverlays, bool applyBloom,
-                           std::vector<uint8_t> &outRgba);
+                           std::vector<uint8_t> &outRgba,
+                           bool applyPostProcess = false);
   int GetPreviewWidth() const { return previewWidth; }
   int GetPreviewHeight() const { return previewHeight; }
 
@@ -850,14 +963,40 @@ public:
     bloom = settings;
     bloom.Clamp();
   }
+  // Scene-wide fog (saved in the scene, applied to every 3D view). While it
+  // is on, views are cleared to the fog colour instead of the background.
+  const ilmeee::FogSettings &GetFog() const { return fog; }
+  void SetFog(const ilmeee::FogSettings &settings) {
+    fog = settings;
+    fog.Clamp();
+  }
   // False when the bloom shaders/pipelines could not be created (true
   // until the first attempt, which happens on the first bloomed frame).
   bool BloomAvailable() const { return !bloomInitTried || bloomPass.Ready(); }
+  // Scene-wide post-processing (desaturation, grading, vignette, grain,
+  // chromatic aberration, VHS). Game view, Game tab, player and VR; Scene view
+  // only when postProcess.sceneView is on.
+  const ilmeee::PostProcessSettings &GetPostProcess() const {
+    return postProcess;
+  }
+  void SetPostProcess(const ilmeee::PostProcessSettings &settings) {
+    postProcess = settings;
+    postProcess.Clamp();
+  }
+  bool PostProcessAvailable() const {
+    return !postProcessInitTried || postProcessPass.Ready();
+  }
   const ilmeee::NprSettings &GetNpr() const { return npr; }
   void SetNpr(const ilmeee::NprSettings &settings) {
     npr = settings;
     npr.Clamp();
   }
+  // Scene-wide sound mixer (saved in the scene, read by MediaSystem).
+  const ilmeee::AudioMixSettings &GetAudioMix() const { return audioMix; }
+  void SetAudioMix(const ilmeee::AudioMixSettings &mix) { audioMix = mix; }
+  // All scene-wide settings at once: loading, saving, script fades.
+  ilmeee::SceneEnvironment GetEnvironment() const;
+  void SetEnvironment(const ilmeee::SceneEnvironment &env);
   // Single-model previews: light mesh 0 the way `source` lights its mesh
   // `sourceMesh` (toon settings, bloom, sun and every Light object). Meshes
   // after the first are replaced by the copied lights.
@@ -867,14 +1006,14 @@ public:
   glm::vec4 GetBackgroundColor() const {
     return glm::vec4(bgColor.x, bgColor.y, bgColor.z, bgColor.w);
   }
+  // What the views are really cleared to: the fog colour while fog is on.
+  glm::vec4 GetClearColor() const {
+    return fog.enabled ? glm::vec4(fog.color, bgColor.w) : GetBackgroundColor();
+  }
 
-  // Unity-style directional sun light. Direction points *toward* the
-  // light source (i.e. the shader computes max(dot(N, sunDir), 0)).
-  struct SunLight {
-    glm::vec3 direction = glm::normalize(glm::vec3(0.55f, 0.80f, 0.30f));
-    glm::vec3 color = glm::vec3(1.0f, 0.96f, 0.88f);
-    float intensity = 0.90f;
-  } sunLight;
+  // Unity-style directional sun light.
+  using SunLight = ilmeee::SunSettings;
+  SunLight sunLight;
 
   // FPS-style 3D camera driven by the Scene viewport. The 2D pan/zoom
   // controls are kept for sprite scenes; when meshes3d is non-empty the
@@ -958,7 +1097,9 @@ public:
     ilmeee::AudioSourceComponent audio;
     ilmeee::VideoPlayerComponent video;
     ilmeee::DialogComponent dialog;
+    ilmeee::ParticleEmitterComponent particle;
     ilmeee::AnimationComponent animation;
+    ilmeee::FaceComponent face; // scene v1.24
     ilmeee::SpringBoneComponent springBones;
     bool isWorldText = false;
     ilmeee::WorldTextComponent worldText;
@@ -977,6 +1118,11 @@ public:
     float gridSize = 50.0f;
     glm::vec4 gridColor{0.7f, 0.7f, 0.7f, 1.0f};
     glm::vec4 backgroundColor{0.2f, 0.2f, 0.2f, 1.0f};
+    ilmeee::NprSettings npr;
+    ilmeee::BloomSettings bloom;
+    ilmeee::FogSettings fog;
+    ilmeee::PostProcessSettings postProcess;
+    ilmeee::AudioMixSettings audioMix;
     int editMode = 0;
     bool gridVisible = true;
     bool snapToGrid = false;

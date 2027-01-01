@@ -45,8 +45,14 @@ static constexpr int kAnimationBytes = 4 + 2 + 4 + 4 + 2 + kSpringBytes + kPhysi
 // tint, iterations. Downgrade tests strip NPR + bloom together.
 static constexpr int kBloomBytes = 4 + 4 * 4 + 12 + 4;
 static constexpr int kRenderOverrideBytes = 4; // v1.22, no overrides
+// v1.23 fog: flags, mode, color, six floats.
+static constexpr int kFogBytes = 4 + 4 + 12 + 6 * 4;
+static constexpr int kNamedBytes = 4; // v1.25 named settings, last: none
+// v1.24 faces (none) and everything after them.
+static constexpr int kFaceBytes = 4 + kNamedBytes;
 static constexpr int kNprBytes =
-    4 + 4 + 4 + 12 + 12 + 4 * 4 + 12 + 4 + kBloomBytes + kRenderOverrideBytes;
+    4 + 4 + 4 + 12 + 12 + 4 * 4 + 12 + 4 + kBloomBytes + kRenderOverrideBytes +
+    kFogBytes + kFaceBytes;
 
 static SceneEntity Entity(const char *name, int parent) {
   SceneEntity e;
@@ -698,7 +704,7 @@ int main() {
 
     auto bytes = ReadAll(file);
     bytes[6] = 20; // v1.20: no bloom block
-    bytes.resize(bytes.size() - kBloomBytes - kRenderOverrideBytes);
+    bytes.resize(bytes.size() - kBloomBytes - kRenderOverrideBytes - kFogBytes - kFaceBytes);
     WriteAll(file, bytes);
     IlmeeeScene legacy;
     legacy.bloom.enabled = true; // must be reset by the loader
@@ -721,6 +727,221 @@ int main() {
     CHECK(ApplyBloomPreset(preset, "neon_night") && preset.enabled &&
           preset.iterations == 7);
     CHECK(!ApplyBloomPreset(preset, "nope"));
+  }
+  // v1.23 fog: off by default, round trip, clamping, older files.
+  {
+    const fs::path file = dir / "fog.ilmeeescene";
+    CHECK(!IlmeeeScene().fog.enabled);
+    IlmeeeScene s = DefaultScene();
+    s.entities[0].visible = false; // a v1.22 override block before the fog
+    FogSettings &fog = s.fog;
+    fog.enabled = fog.heightFog = true;
+    fog.mode = FogMode::Linear;
+    fog.color = {0.1f, 0.2f, 0.3f};
+    fog.density = 0.07f;
+    fog.start = 3.0f;
+    fog.end = 21.0f;
+    fog.heightDensity = 0.4f;
+    fog.heightBase = -1.5f;
+    fog.heightFalloff = 2.0f;
+    CHECK(SaveScene(file.string(), s));
+    IlmeeeScene got;
+    CHECK(LoadScene(file.string(), got));
+    CHECK(got.fog == s.fog);
+    CHECK(!got.entities[0].visible);
+
+    // v1.22 file: no fog block, so the loader must reset to "off".
+    auto bytes = ReadAll(file);
+    bytes[6] = 22;
+    bytes.resize(bytes.size() - kFogBytes - kFaceBytes);
+    WriteAll(file, bytes);
+    IlmeeeScene legacy;
+    legacy.fog.enabled = true;
+    CHECK(LoadScene(file.string(), legacy));
+    CHECK(legacy.fog == FogSettings() && !legacy.entities[0].visible);
+
+    // A v1.23 file cut off inside the fog block is refused.
+    CHECK(SaveScene(file.string(), s));
+    bytes = ReadAll(file);
+    bytes.resize(bytes.size() - 4 - kFaceBytes);
+    WriteAll(file, bytes);
+    CHECK(!LoadScene(file.string(), legacy));
+
+    fog.mode = (FogMode)9;
+    fog.start = 50.0f;
+    fog.end = 10.0f;
+    fog.density = std::nanf("");
+    fog.heightFalloff = 0.0f;
+    fog.color = {2.0f, -1.0f, 0.5f};
+    CHECK(SaveScene(file.string(), s));
+    CHECK(LoadScene(file.string(), got));
+    CHECK(got.fog.mode == FogSettings().mode);
+    CHECK(got.fog.end > got.fog.start);
+    CHECK(got.fog.density == FogSettings().density);
+    CHECK(got.fog.heightFalloff > 0.0f);
+    CHECK(got.fog.color == glm::vec3(1.0f, 0.0f, 0.5f));
+
+    FogMode mode = FogMode::Linear;
+    CHECK(ParseFogMode("exponential_squared", mode) &&
+          mode == FogMode::ExponentialSquared);
+    CHECK(!ParseFogMode("nope", mode));
+  }
+  // v1.24 faces: sparse, round trip, clamped; older files have none.
+  {
+    const fs::path file = dir / "face.ilmeeescene";
+    IlmeeeScene s;
+    s.entities = {Entity("Plain", -1), Entity("Character", -1)};
+    CHECK(s.entities[0].face.Empty());
+    s.fog.enabled = true;
+    CHECK(SaveScene(file.string(), s));
+    const auto plain = ReadAll(file);
+    auto &face = s.entities[1].face;
+    face.expressions = "assets/expressions/wise.ilmeeeexpressions";
+    face.weights = {{"まばたき", 0.25f}, {"smile", 1.0f}};
+    CHECK(SaveScene(file.string(), s));
+    IlmeeeScene got;
+    CHECK(LoadScene(file.string(), got));
+    CHECK(got.entities[0].face.Empty() && got.entities[1].face == face);
+    CHECK(got.fog == s.fog);
+    // Only the face block differs from a scene without one.
+    const auto with = ReadAll(file);
+    CHECK(with.size() > plain.size());
+    CHECK(std::equal(plain.begin(), plain.end() - kFaceBytes, with.begin()));
+
+    auto bytes = with;
+    bytes.resize(bytes.size() - 3);
+    WriteAll(file, bytes);
+    CHECK(!LoadScene(file.string(), got)); // cut off inside the block
+
+    bytes = plain;
+    bytes[6] = 23;
+    bytes.resize(bytes.size() - kFaceBytes);
+    WriteAll(file, bytes);
+    IlmeeeScene legacy;
+    CHECK(LoadScene(file.string(), legacy));
+    CHECK(legacy.fog == s.fog && legacy.entities.size() == s.entities.size());
+    for (const auto &e : legacy.entities)
+      CHECK(e.face.Empty());
+  }
+  // v1.25: settings stored by name, only when they differ from the default.
+  {
+    IlmeeeScene s;
+    s.entities.push_back(Entity("plain", -1));
+    s.entities.push_back(Entity("music", -1));
+    CHECK(SaveScene(file.string(), s));
+    const auto plain = ReadAll(file);
+    s.entities[1].audio.bus = (int)AudioBus::Music;
+    s.entities[1].audio.fx.pitch = 0.6f;
+    CHECK(ApplyParticlePreset(s.entities[1].particle, "smoke"));
+    s.entities[1].particle.rate = 42.5f;
+    s.entities[1].dialog.choices = {101, 202, 0, 404};
+    s.audioMix.bus[(size_t)AudioBus::Ambience].fx.lowPass = 512.5f;
+    s.sun.color = {0.25f, 0.5f, 1.0f / 3.0f};
+    CHECK(!s.postProcess.Active());
+    s.postProcess.saturation = 0.25f;
+    s.postProcess.temperature = -0.4f;
+    s.postProcess.vignette = 0.65f;
+    s.postProcess.vignetteColor = {0.3f, 0.0f, 0.0f};
+    s.postProcess.grain = 0.2f;
+    s.postProcess.chromaticAberration = 0.35f;
+    s.postProcess.vhs = 0.8f;
+    s.postProcess.scanlines = 0.4f;
+    CHECK(s.postProcess.Active());
+    CHECK(SaveScene(file.string(), s));
+    const auto with = ReadAll(file);
+    CHECK(std::equal(plain.begin(), plain.end() - kNamedBytes, with.begin()));
+    IlmeeeScene got;
+    CHECK(LoadScene(file.string(), got));
+    CHECK(got.entities[1].audio.fx == s.entities[1].audio.fx);
+    CHECK(got.entities[1].audio.bus == (int)AudioBus::Music);
+    CHECK(got.entities[1].particle == s.entities[1].particle);
+    CHECK(got.entities[1].dialog.choices == s.entities[1].dialog.choices);
+    CHECK(got.entities[0].audio.fx == AudioFx{});
+    CHECK(got.entities[0].particle == ParticleEmitterComponent{});
+    CHECK(got.entities[0].dialog.choices == (std::array<uint64_t, 4>{0, 0, 0, 0}));
+    // Branching dialog parser: labels, choices, flag conditions, jumps, events.
+    {
+      const std::string dlg =
+          "# comment\n"
+          ": Pintu terbuka.\n"
+          "? Intip -> @intip\n"
+          "? [kunci] Kunci pintu -> @kunci\n"
+          "? [!kunci] Lari -> @end\n"
+          "@intip\n"
+          "! kaget merah\n"
+          "!set kunci\n"
+          "Hantu: Hai...\n"
+          "-> [kunci] @kunci\n"
+          "@kunci\n"
+          "!clear kunci\n"
+          ": Aman.\n";
+      const DialogScript parsed = ParseBranchingDialogScript(dlg, "NPC");
+      CHECK(parsed.labels.size() == 2 && parsed.labels.count("intip") == 1 &&
+            parsed.labels.count("kunci") == 1);
+      CHECK(parsed.nodes[0].kind == DialogNode::Kind::Line &&
+            parsed.nodes[0].line.speaker.empty() &&
+            parsed.nodes[0].choices.size() == 3);
+      CHECK(parsed.nodes[0].choices[0].target == "intip" &&
+            parsed.nodes[0].choices[0].condition.flag.empty());
+      CHECK(parsed.nodes[0].choices[1].condition.flag == "kunci" &&
+            !parsed.nodes[0].choices[1].condition.negate);
+      CHECK(parsed.nodes[0].choices[2].condition.flag == "kunci" &&
+            parsed.nodes[0].choices[2].condition.negate &&
+            parsed.nodes[0].choices[2].target == "end");
+      const size_t atIntip = parsed.labels.at("intip");
+      CHECK(parsed.nodes[atIntip].kind == DialogNode::Kind::Event &&
+            parsed.nodes[atIntip].target == "kaget" &&
+            parsed.nodes[atIntip].arg == "merah");
+      CHECK(parsed.nodes[atIntip + 1].kind == DialogNode::Kind::SetFlag &&
+            parsed.nodes[atIntip + 1].target == "kunci");
+      CHECK(ParseDialogScript(dlg, "NPC").size() == 3);
+    }
+    CHECK(got.audioMix == s.audioMix && got.sun == s.sun &&
+          got.postProcess == s.postProcess);
+    // Loading an older file resets what the previous scene had.
+    auto bytes = plain;
+    bytes[6] = 24;
+    bytes.resize(bytes.size() - kNamedBytes);
+    WriteAll(file, bytes);
+    CHECK(LoadScene(file.string(), got));
+    CHECK(got.sun == SunSettings{} && got.audioMix == AudioMixSettings{} &&
+          got.postProcess == PostProcessSettings{} && !got.postProcess.Active());
+    // Post-process presets & clamping.
+    PostProcessSettings pp;
+    CHECK(!pp.Active());
+    CHECK(ApplyPostProcessPreset(pp, "vhs") && pp.Active() && pp.vhs > 0.5f);
+    pp.enabled = false;
+    CHECK(pp.HasEffect() && !pp.Active());
+    pp.saturation = 99.0f;
+    pp.grain = std::numeric_limits<float>::quiet_NaN();
+    pp.Clamp();
+    CHECK(pp.saturation == 2.0f && pp.grain == 0.0f);
+    CHECK(ApplyPostProcessPreset(pp, "none") && !pp.Active());
+    // SceneEnvironment::Fields covers sun, bloom, npr, fog (including mode) and background.
+    SceneEnvironment env;
+    const auto visitEnv = [&](auto &&v) { SceneEnvironment::Fields(env, v); };
+    ParamValue pv;
+    CHECK(GetParam(visitEnv, "fog.mode", pv) && pv.stepped && pv.v[0] == 2.0f);
+    const float linMode = 0.0f;
+    CHECK(SetParam(visitEnv, "fog.mode", &linMode, 1) && env.fog.mode == FogMode::Linear);
+    const float sunInt = 2.5f;
+    CHECK(SetParam(visitEnv, "sun.intensity", &sunInt, 1) && env.sun.intensity == 2.5f);
+    const float bloomInt = 1.75f;
+    CHECK(SetParam(visitEnv, "bloom.intensity", &bloomInt, 1) && env.bloom.intensity == 1.75f);
+    const float nprWidth = 3.5f;
+    CHECK(SetParam(visitEnv, "npr.outlineWidth", &nprWidth, 1) && env.npr.outlineWidth == 3.5f);
+    const float bg[4] = {0.1f, 0.2f, 0.3f, 1.0f};
+    CHECK(SetParam(visitEnv, "background", bg, 4) && env.backgroundColor.b == 0.3f);
+    // Unknown names are skipped, values out of range are clamped.
+    AudioFx fx;
+    const auto visit = [&](auto &&v) { AudioFx::Fields(fx, v); };
+    CHECK(SetParamText(visit, "pitch", "99") && fx.pitch == 4.0f);
+    CHECK(!SetParamText(visit, "pitch", "nan") && fx.pitch == 4.0f);
+    CHECK(!SetParamText(visit, "flanger", "1"));
+    bytes = with;
+    bytes.resize(bytes.size() - 3);
+    WriteAll(file, bytes);
+    CHECK(!LoadScene(file.string(), got)); // cut off inside the block
   }
   // .ilmeeeprefab: subtree extraction, own magic, fresh ids + remapping.
   {

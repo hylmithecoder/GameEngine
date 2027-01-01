@@ -400,8 +400,10 @@ bool DeleteBoneKey(AnimationClip &clip, const std::string &bone, float time) {
 
 bool EvaluateSkeletonPose(const std::vector<SkeletonBone> &bones,
                           const AnimationClip &clip, float time,
-                          std::vector<glm::mat4> &world) {
+                          std::vector<glm::mat4> &world,
+                          const std::vector<BoneTransform> *extra) {
   world.clear();
+  if (extra && extra->size() != bones.size()) extra = nullptr;
   if (bones.size() > 4096) return false;
   std::unordered_map<std::string, const BoneTrack *> tracks;
   for (const auto &track : clip.tracks) tracks[track.bone] = &track;
@@ -425,6 +427,10 @@ bool EvaluateSkeletonPose(const std::vector<SkeletonBone> &bones,
     if (const auto found = tracks.find(bone.name); found != tracks.end())
       pose = SampleBone(*found->second, time);
     if (!Valid(pose)) return false;
+    if (extra) { // bone morphs, on top of the animation
+      pose.translation += (*extra)[i].translation;
+      pose.rotation = glm::normalize(pose.rotation) * (*extra)[i].rotation;
+    }
     world[i] = parent * glm::translate(glm::mat4(1), offset + pose.translation) *
         glm::mat4_cast(glm::normalize(pose.rotation)) *
         glm::scale(glm::mat4(1), pose.scale);

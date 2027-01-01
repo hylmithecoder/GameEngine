@@ -2,6 +2,7 @@
 #include "IlmeeeScene.hpp"
 #include "MovementScript.hpp"
 #include "NativeScripts.hpp"
+#include "ParamFader.hpp"
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -41,6 +42,7 @@ struct NativeScriptSceneContext {
   std::vector<uint64_t> pendingDestroy; // removed by ScriptSceneEndFrame
   std::unordered_map<std::string, std::shared_ptr<const IlmeeeScene>> prefabs;
   std::unordered_set<std::string> failedPrefabs; // warned once per Play
+  std::unordered_set<std::string> characterWarnings; // same, clips/expressions
   std::vector<uint64_t> playOrder;               // objectIds at Play start
   IlmeeeScene playSnapshot;                      // recordForRestore only
   size_t spawnedCount = 0;                       // Instantiate calls that worked
@@ -71,6 +73,9 @@ struct NativeScriptSceneContext {
   // Set by a scene change, cleared by ScriptSceneBeginPlay: Stop then
   // rebuilds the edited scene from the Play-start snapshot.
   bool sceneSwitched = false;
+
+  // --- API 13: fades of named settings; see ParamFader.hpp ---
+  ParamFader fader;
 };
 script::HostApi ScriptSceneHost(NativeScriptSceneContext &context);
 // Call when Play starts, before NativeScripts::Start: clears the runtime
@@ -80,6 +85,9 @@ void ScriptSceneBeginPlay(NativeScriptSceneContext &context);
 // the latest PhysicsSystem contacts to active scripts.
 void ScriptSceneDispatchPhysics(NativeScriptSceneContext &context,
                                 NativeScripts &scripts);
+// Hands SceneRenderer::finishedAnimations to the scripts of each object
+// (OnAnimationFinished). Call right after SceneRenderer::UpdateAnimations.
+void ScriptSceneDispatchAnimations(NativeScriptSceneContext &context);
 // Call once per frame after the scripts' Update so IsKeyPressed sees edges.
 // Also removes the objects scripts destroyed this frame.
 void ScriptSceneEndFrame(NativeScriptSceneContext &context);

@@ -166,6 +166,29 @@ void AppendBool(std::ostringstream &out, bool value) {
   out << (value ? '1' : '0') << ';';
 }
 
+// Settings known by name (SceneParams.hpp), only those off their defaults.
+void AppendNamed(std::ostringstream &out,
+                 const std::vector<ilmeee::ParamText> &settings) {
+  out << settings.size() << ';';
+  for (const auto &s : settings) {
+    AppendString(out, s.name);
+    AppendString(out, s.value);
+  }
+}
+void WriteNamed(std::ostream &out, int indent,
+                const std::vector<ilmeee::ParamText> &settings) {
+  for (const auto &s : settings)
+    WriteString(out, indent, YamlQuote(s.name), s.value);
+}
+// The scene-wide ones that have no lines of their own here.
+std::vector<ilmeee::ParamText>
+NamedSettings(const SceneRenderer::EditorSnapshot &snapshot) {
+  ilmeee::SceneEnvironment env;
+  env.audioMix = snapshot.audioMix;
+  env.postProcess = snapshot.postProcess;
+  return ilmeee::ChangedNamedSettings(env);
+}
+
 void AppendScriptValue(std::ostringstream &out, const ilmeee::ScriptValue &value) {
   AppendString(out, value.name);
   out << static_cast<uint32_t>(value.type) << ';' << value.object << ';';
@@ -243,6 +266,7 @@ void AppendEntitySignature(std::ostringstream &out,
   AppendBool(out, entity.audio.spatial);
   AppendFloat(out, entity.audio.minDistance);
   AppendFloat(out, entity.audio.maxDistance);
+  AppendNamed(out, ilmeee::ChangedNamedObjectSettings(entity));
   AppendBool(out, entity.video.enabled);
   AppendString(out, entity.video.clip);
   AppendBool(out, entity.video.loop);
@@ -265,6 +289,12 @@ void AppendEntitySignature(std::ostringstream &out,
   AppendString(out, entity.animation.controller);
   AppendFloat(out, entity.animation.speed);
   AppendBool(out, entity.animation.loop);
+  AppendString(out, entity.face.expressions);
+  out << entity.face.weights.size() << ';';
+  for (const auto &[name, weight] : entity.face.weights) {
+    AppendString(out, name);
+    AppendFloat(out, weight);
+  }
   AppendBool(out, entity.springBones.enabled);
   AppendVec3(out, entity.springBones.wind);
   for (const auto &chain : entity.springBones.chains) {
@@ -349,6 +379,29 @@ std::string SnapshotSignature(const EditorSessionHistory::Snapshot &snapshot) {
   AppendFloat(out, snapshot.renderer.gridSize);
   AppendVec4(out, snapshot.renderer.gridColor);
   AppendVec4(out, snapshot.renderer.backgroundColor);
+  const ilmeee::NprSettings &npr = snapshot.renderer.npr;
+  out << npr.PackFlags() << ';' << npr.bands << ';';
+  AppendFloat(out, npr.softness);
+  AppendVec3(out, npr.shadowColor);
+  AppendVec3(out, npr.rimColor);
+  AppendFloat(out, npr.rimWidth);
+  AppendFloat(out, npr.rimStrength);
+  AppendFloat(out, npr.specularSize);
+  AppendFloat(out, npr.specularStrength);
+  AppendVec3(out, npr.outlineColor);
+  AppendFloat(out, npr.outlineWidth);
+  const ilmeee::BloomSettings &bloom = snapshot.renderer.bloom;
+  out << bloom.PackFlags() << ';' << bloom.iterations << ';';
+  for (const float v : {bloom.threshold, bloom.softKnee, bloom.intensity,
+                        bloom.radius})
+    AppendFloat(out, v);
+  AppendVec3(out, bloom.tint);
+  const ilmeee::FogSettings &fog = snapshot.renderer.fog;
+  out << fog.PackFlags() << ';' << (uint32_t)fog.mode << ';';
+  AppendVec3(out, fog.color);
+  for (const float v : {fog.density, fog.start, fog.end, fog.heightDensity,
+                        fog.heightBase, fog.heightFalloff})
+    AppendFloat(out, v);
   out << snapshot.renderer.editMode << ';';
   AppendBool(out, snapshot.renderer.gridVisible);
   AppendBool(out, snapshot.renderer.snapToGrid);
@@ -368,6 +421,7 @@ std::string SnapshotSignature(const EditorSessionHistory::Snapshot &snapshot) {
   AppendVec3(out, snapshot.renderer.sunLight.direction);
   AppendVec3(out, snapshot.renderer.sunLight.color);
   AppendFloat(out, snapshot.renderer.sunLight.intensity);
+  AppendNamed(out, NamedSettings(snapshot.renderer));
   out << snapshot.renderer.entities.size() << ';';
   for (const auto &entity : snapshot.renderer.entities)
     AppendEntitySignature(out, entity);
@@ -516,6 +570,7 @@ void WriteEntity(std::ostream &out,
   WriteBool(out, 10, "audio_spatial", entity.audio.spatial);
   WriteFloat(out, 10, "audio_min_distance", entity.audio.minDistance);
   WriteFloat(out, 10, "audio_max_distance", entity.audio.maxDistance);
+  WriteNamed(out, 10, ilmeee::ChangedNamedObjectSettings(entity));
   WriteBool(out, 10, "video_enabled", entity.video.enabled);
   WriteString(out, 10, "video_clip", entity.video.clip);
   WriteBool(out, 10, "video_loop", entity.video.loop);
@@ -539,6 +594,8 @@ void WriteEntity(std::ostream &out,
   WriteString(out, 10, "animation_controller", entity.animation.controller);
   WriteFloat(out, 10, "animation_speed", entity.animation.speed);
   WriteBool(out, 10, "animation_loop", entity.animation.loop);
+  WriteString(out, 10, "face_expressions", entity.face.expressions);
+  WriteSize(out, 10, "face_blend_shapes", entity.face.weights.size());
   WriteBool(out, 10, "spring_bones", entity.springBones.enabled);
   WriteVec3(out, 10, "spring_wind", entity.springBones.wind);
   WriteSize(out, 10, "spring_chains", entity.springBones.chains.size());
@@ -624,6 +681,41 @@ void WriteSnapshot(std::ostream &out, std::size_t index,
   WriteFloat(out, 6, "grid_size", renderer.gridSize);
   WriteVec4(out, 6, "grid_color", renderer.gridColor);
   WriteVec4(out, 6, "background_color", renderer.backgroundColor);
+  out << "      npr:\n";
+  WriteBool(out, 8, "enabled", renderer.npr.enabled);
+  WriteInt(out, 8, "bands", renderer.npr.bands);
+  WriteFloat(out, 8, "softness", renderer.npr.softness);
+  WriteVec3(out, 8, "shadow_color", renderer.npr.shadowColor);
+  WriteBool(out, 8, "rim", renderer.npr.rim);
+  WriteVec3(out, 8, "rim_color", renderer.npr.rimColor);
+  WriteFloat(out, 8, "rim_width", renderer.npr.rimWidth);
+  WriteFloat(out, 8, "rim_strength", renderer.npr.rimStrength);
+  WriteBool(out, 8, "specular", renderer.npr.specular);
+  WriteFloat(out, 8, "specular_size", renderer.npr.specularSize);
+  WriteFloat(out, 8, "specular_strength", renderer.npr.specularStrength);
+  WriteBool(out, 8, "outline", renderer.npr.outline);
+  WriteVec3(out, 8, "outline_color", renderer.npr.outlineColor);
+  WriteFloat(out, 8, "outline_width", renderer.npr.outlineWidth);
+  out << "      bloom:\n";
+  WriteBool(out, 8, "enabled", renderer.bloom.enabled);
+  WriteBool(out, 8, "scene_view", renderer.bloom.sceneView);
+  WriteFloat(out, 8, "threshold", renderer.bloom.threshold);
+  WriteFloat(out, 8, "soft_knee", renderer.bloom.softKnee);
+  WriteFloat(out, 8, "intensity", renderer.bloom.intensity);
+  WriteFloat(out, 8, "radius", renderer.bloom.radius);
+  WriteVec3(out, 8, "tint", renderer.bloom.tint);
+  WriteInt(out, 8, "iterations", renderer.bloom.iterations);
+  out << "      fog:\n";
+  WriteBool(out, 8, "enabled", renderer.fog.enabled);
+  WriteString(out, 8, "mode", ilmeee::FogModeId(renderer.fog.mode));
+  WriteVec3(out, 8, "color", renderer.fog.color);
+  WriteFloat(out, 8, "density", renderer.fog.density);
+  WriteFloat(out, 8, "start", renderer.fog.start);
+  WriteFloat(out, 8, "end", renderer.fog.end);
+  WriteBool(out, 8, "height_fog", renderer.fog.heightFog);
+  WriteFloat(out, 8, "height_density", renderer.fog.heightDensity);
+  WriteFloat(out, 8, "height_base", renderer.fog.heightBase);
+  WriteFloat(out, 8, "height_falloff", renderer.fog.heightFalloff);
   WriteInt(out, 6, "edit_mode", renderer.editMode);
   WriteBool(out, 6, "grid_visible", renderer.gridVisible);
   WriteBool(out, 6, "snap_to_grid", renderer.snapToGrid);
@@ -647,6 +739,7 @@ void WriteSnapshot(std::ostream &out, std::size_t index,
   WriteVec3(out, 8, "direction", renderer.sunLight.direction);
   WriteVec3(out, 8, "color", renderer.sunLight.color);
   WriteFloat(out, 8, "intensity", renderer.sunLight.intensity);
+  WriteNamed(out, 6, NamedSettings(renderer));
 
   if (renderer.entities.empty()) {
     out << "      entities: []\n";
@@ -664,15 +757,26 @@ void EditorSessionHistory::Start(const std::string &projectPath,
   Clear();
   projectPath_ = projectPath;
 
-  const std::filesystem::path root = ilmeee::UserDataRoot();
-  const std::string slug = SafeProjectSlug(projectPath);
   std::error_code ec;
-  do {
-    sessionDirectory_ = root / (slug + "-" + SessionToken());
-  } while (std::filesystem::exists(sessionDirectory_, ec));
+  std::filesystem::path &folder = projectFolders_[projectPath];
+  if (folder.empty()) {
+    const std::filesystem::path root = ilmeee::UserDataRoot();
+    const std::string slug = SafeProjectSlug(projectPath);
+    do {
+      folder = root / (slug + "-" + SessionToken());
+    } while (std::filesystem::exists(folder, ec));
+  }
+  sessionDirectory_ = folder;
   std::filesystem::create_directories(sessionDirectory_, ec);
 
-  sessionFilePath_ = sessionDirectory_ / (CurrentDate() + ".yml");
+  char number[16];
+  std::snprintf(number, sizeof number, "-%04u", ++sessionNumber_);
+  sessionFilePath_ = sessionDirectory_ / (CurrentDate() + number + ".yml");
+  sessionFiles_.push_back(sessionFilePath_);
+  while (sessionFiles_.size() > kKeepSessionFiles) {
+    expired_.push_back(sessionFiles_.front());
+    sessionFiles_.pop_front();
+  }
   history_.push_back({std::make_shared<const Snapshot>(initial),
                       SnapshotSignature(initial)});
   cursor_ = 0;
@@ -740,12 +844,17 @@ void EditorSessionHistory::Clear() {
 void EditorSessionHistory::Persist() {
   if (!active_ || sessionFilePath_.empty())
     return;
-  PersistJob job{projectPath_, sessionDirectory_, sessionFilePath_, cursor_, {}};
+  PersistJob job{projectPath_, sessionDirectory_, sessionFilePath_, cursor_, {}, {}};
   job.history.reserve(history_.size());
   for (const auto &entry : history_)
     job.history.push_back(entry.snapshot);
   {
     std::lock_guard lock(writerMutex_);
+    if (pendingJob_) // replaced unseen: keep what it still had to remove
+      expired_.insert(expired_.end(), pendingJob_->expired.begin(),
+                      pendingJob_->expired.end());
+    job.expired = std::move(expired_);
+    expired_.clear();
     pendingJob_ = std::move(job);
     if (!writer_.joinable())
       writer_ = std::thread(&EditorSessionHistory::WriterLoop, this);
@@ -766,6 +875,8 @@ void EditorSessionHistory::WriterLoop() {
     }
 
     std::error_code ec;
+    for (const auto &old : job.expired)
+      std::filesystem::remove(old, ec);
     std::filesystem::create_directories(job.sessionDirectory, ec);
     // Write beside the target and rename, so a crash mid-write never leaves
     // a truncated session file.

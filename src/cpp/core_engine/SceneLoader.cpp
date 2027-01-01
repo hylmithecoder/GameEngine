@@ -86,7 +86,12 @@ void ApplySceneEntityState(SceneRenderer &renderer, size_t idx,
   mesh.audio = e.audio;
   mesh.video = e.video;
   mesh.dialog = e.dialog;
+  mesh.particle = e.particle;
+  mesh.particle.Clamp();
+  mesh.particleRuntime.Reset(mesh.objectId);
   mesh.animation = e.animation;
+  if (mesh.faceSettings != e.face)
+    renderer.SetMesh3DFace(idx, e.face);
   mesh.springBones = e.springBones;
   mesh.hasPhysics = e.rigidBody.enabled;
   mesh.useGravity = e.rigidBody.useGravity;
@@ -190,10 +195,7 @@ SceneLoadReport InstantiateScene(SceneRenderer &renderer,
                                  const IlmeeeScene &scene,
                                  const fs::path &projectRoot) {
   SceneLoadReport report;
-  renderer.SetBackgroundColor(scene.backgroundColor.r, scene.backgroundColor.g,
-                              scene.backgroundColor.b, scene.backgroundColor.a);
-  renderer.SetNpr(scene.npr);
-  renderer.SetBloom(scene.bloom);
+  renderer.SetEnvironment(scene);
 
   // entity index -> mesh index (an entity that fails to load shifts all
   // later meshes, so parents are linked through this at the end)
@@ -246,7 +248,9 @@ SceneEntity CaptureSceneEntity(const SceneRenderer &renderer, size_t i,
   e.audio = mesh.audio;
   e.video = mesh.video;
   e.dialog = mesh.dialog;
+  e.particle = mesh.particle;
   e.animation = mesh.animation;
+  e.face = mesh.faceSettings;
   e.springBones = mesh.springBones;
   e.rigidBody.enabled = mesh.hasPhysics;
   e.rigidBody.useGravity = mesh.useGravity;
@@ -323,9 +327,7 @@ SceneEntity CaptureSceneEntity(const SceneRenderer &renderer, size_t i,
 IlmeeeScene CaptureScene(const SceneRenderer &renderer,
                          const fs::path &projectRoot) {
   IlmeeeScene scene;
-  scene.backgroundColor = renderer.GetBackgroundColor();
-  scene.npr = renderer.GetNpr();
-  scene.bloom = renderer.GetBloom();
+  scene.Environment() = renderer.GetEnvironment();
   scene.entities.reserve(renderer.GetMesh3DCount());
   // Entities are written in mesh order, so the mesh index is the entity
   // index and the parent link carries over unchanged.

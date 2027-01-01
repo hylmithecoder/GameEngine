@@ -25,6 +25,14 @@ public:
   // Pixel size of a texture GetTextureDescriptor has loaded.
   bool GetTextureSize(const std::string &path, int &width, int &height) const;
   void ClearTextures();
+  // A scene was closed and nothing in the world holds a descriptor any more.
+  // Frees the textures that were not asked for during the last
+  // kKeepScenes scenes, so switching back and forth stays quick while a long
+  // session does not collect the textures of the whole project. The device
+  // must be idle.
+  void BeginScene();
+  static constexpr unsigned kKeepScenes = 3;
+  size_t TextureCount() const { return textureCache.size(); }
 
   // Directory for the generated KTX2 texture cache. Defaults to
   // ~/.ilmeeeengine/texcache. Cached files are mipmapped and reused
@@ -67,7 +75,10 @@ private:
     VkDescriptorSet descriptorSet = VK_NULL_HANDLE;
     int width = 0, height = 0;
     FileStamp stamp;
+    unsigned lastScene = 0; // sceneCounter when last asked for
   };
+  unsigned sceneCounter = 0;
+  void DestroyTexture(TextureResource &res);
 
   std::unordered_map<std::string, TextureResource> textureCache;
 

@@ -347,6 +347,15 @@ target_include_directories(TestSkeletalAnimation PRIVATE ${CMAKE_SOURCE_DIR}/inc
 target_link_libraries(TestSkeletalAnimation PRIVATE glm::glm PkgConfig::SDL3)
 target_compile_definitions(TestSkeletalAnimation PRIVATE ILMEEE_TEST_MOTION_DIR="${CMAKE_SOURCE_DIR}/assets/motions")
 
+# Blend shapes, expression presets and clip crossfades.
+add_executable(TestCharacterAnimation test/TestCharacterAnimation.cpp
+    src/cpp/core_engine/CharacterAnimation.cpp src/cpp/core_engine/SkeletalAnimation.cpp
+    src/cpp/core_engine/PMXLoader.cpp)
+target_include_directories(TestCharacterAnimation PRIVATE ${CMAKE_SOURCE_DIR}/include
+    ${GTK3_INCLUDE_DIRS} ${LIBNOTIFY_INCLUDE_DIRS})
+target_link_libraries(TestCharacterAnimation PRIVATE glm::glm PkgConfig::SDL3
+    ${GTK3_LIBRARIES} ${LIBNOTIFY_LIBRARIES})
+
 add_executable(TestAnimationTooling test/TestAnimationTooling.cpp
     src/cpp/core_engine/AnimationAuthoring.cpp src/cpp/core_engine/AnimationTooling.cpp
     src/cpp/core_engine/AnimationPreview.cpp src/cpp/core_engine/GifWriter.cpp
@@ -439,8 +448,41 @@ target_compile_definitions(MakeWorldTextPreview PRIVATE ILMEEE_ENGINE_ROOT="${CM
     ILMEEE_SCRIPT_COMPILER_ARG="${ILMEEE_CXX_ARG_TRIMMED}")
 target_link_libraries(MakeWorldTextPreview PRIVATE glm::glm pthread ${CMAKE_DL_LIBS})
 
+# Sample scene for the character API, see test/MakeCharacterPreview.cpp.
+add_executable(MakeCharacterPreview test/MakeCharacterPreview.cpp
+    src/cpp/core_engine/NativeScripts.cpp src/cpp/core_engine/ScriptWorkspace.cpp
+    src/cpp/core_engine/CharacterAnimation.cpp src/cpp/core_engine/SkeletalAnimation.cpp
+    src/cpp/core_engine/PMXLoader.cpp)
+target_include_directories(MakeCharacterPreview PRIVATE ${CMAKE_SOURCE_DIR}/include ${JSON_DIR}
+    ${GTK3_INCLUDE_DIRS} ${LIBNOTIFY_INCLUDE_DIRS})
+target_compile_definitions(MakeCharacterPreview PRIVATE ILMEEE_ENGINE_ROOT="${CMAKE_SOURCE_DIR}"
+    ILMEEE_SCRIPT_INCLUDE="${CMAKE_SOURCE_DIR}/include"
+    ILMEEE_SCRIPT_COMPILER="${CMAKE_CXX_COMPILER}"
+    ILMEEE_SCRIPT_COMPILER_ARG="${ILMEEE_CXX_ARG_TRIMMED}")
+target_link_libraries(MakeCharacterPreview PRIVATE glm::glm PkgConfig::SDL3 pthread ${CMAKE_DL_LIBS}
+    ${GTK3_LIBRARIES} ${LIBNOTIFY_LIBRARIES})
+
+# Sample game with one scene per horror feature, see test/MakeHorrorDemo.cpp.
+add_executable(MakeHorrorDemo test/MakeHorrorDemo.cpp
+    src/cpp/core_engine/NativeScripts.cpp src/cpp/core_engine/ScriptWorkspace.cpp)
+target_include_directories(MakeHorrorDemo PRIVATE ${CMAKE_SOURCE_DIR}/include ${JSON_DIR}
+    ${GTK3_INCLUDE_DIRS} ${LIBNOTIFY_INCLUDE_DIRS})
+target_compile_definitions(MakeHorrorDemo PRIVATE ILMEEE_ENGINE_ROOT="${CMAKE_SOURCE_DIR}"
+    ILMEEE_SCRIPT_INCLUDE="${CMAKE_SOURCE_DIR}/include"
+    ILMEEE_SCRIPT_COMPILER="${CMAKE_CXX_COMPILER}"
+    ILMEEE_SCRIPT_COMPILER_ARG="${ILMEEE_CXX_ARG_TRIMMED}")
+target_link_libraries(MakeHorrorDemo PRIVATE glm::glm PkgConfig::SDL3 pthread ${CMAKE_DL_LIBS}
+    ${GTK3_LIBRARIES} ${LIBNOTIFY_LIBRARIES})
+
+# Sample corridor scene for scene fog, see test/MakeFogPreview.cpp.
+add_executable(MakeFogPreview test/MakeFogPreview.cpp)
+target_include_directories(MakeFogPreview PRIVATE ${CMAKE_SOURCE_DIR}/include)
+target_compile_definitions(MakeFogPreview PRIVATE ILMEEE_ENGINE_ROOT="${CMAKE_SOURCE_DIR}")
+target_link_libraries(MakeFogPreview PRIVATE glm::glm)
+
 add_executable(TestMedia test/TestMedia.cpp
     src/cpp/core_engine/AudioEngine.cpp
+    src/cpp/core_engine/AudioFx.cpp
     src/cpp/core_engine/VideoDecoder.cpp
     src/cpp/core_engine/MediaHttp.cpp)
 target_include_directories(TestMedia PRIVATE ${STB_INCLUDE_DIRS}
@@ -499,15 +541,18 @@ add_executable(IlmeeePlayer
     src/cpp/core_engine/WorldTextRuntime.cpp
     src/cpp/core_engine/SkeletalAnimation.cpp
     src/cpp/core_engine/AnimationRuntime.cpp
+    src/cpp/core_engine/CharacterAnimation.cpp
     src/cpp/core_engine/SpringBone.cpp
     src/cpp/core_engine/CharacterGenerator.cpp src/cpp/core_engine/CharacterSculpt.cpp
     src/cpp/core_engine/CharacterFaceFit.cpp
     src/cpp/core_engine/CharacterPaint.cpp src/cpp/core_engine/CharacterFaceShape.cpp
     src/cpp/core_engine/AnimationController.cpp
     src/cpp/core_engine/NativeScripts.cpp src/cpp/core_engine/NativeScriptScene.cpp
+    src/cpp/core_engine/ParamFader.cpp
     src/cpp/core_engine/ScriptWorkspace.cpp
     src/cpp/player/PlayerMain.cpp
     src/cpp/core_engine/AudioEngine.cpp
+    src/cpp/core_engine/AudioFx.cpp
     src/cpp/core_engine/VideoDecoder.cpp
     src/cpp/core_engine/MediaHttp.cpp
     src/cpp/core_engine/MediaSystem.cpp
@@ -524,6 +569,8 @@ add_executable(IlmeeePlayer
     src/cpp/core_engine/SceneRuntime.cpp
     src/cpp/core_engine/SceneRenderer.cpp
     src/cpp/core_engine/BloomPass.cpp
+    src/cpp/core_engine/PostProcessPass.cpp
+    src/cpp/core_engine/ParticleSystem.cpp
     src/cpp/core_engine/TextureManager.cpp
     src/cpp/core_engine/PMXLoader.cpp
     src/cpp/vulkan/VulkanBase.cpp

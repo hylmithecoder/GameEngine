@@ -590,6 +590,56 @@ int main() {
     CHECK(classes == std::set<std::string>({"Bullet", "Spawner"}));
   }
 
+  // Expression presets, and clips only a script names, ship with the game.
+  {
+    const auto project = tmp / "Character Project";
+    fs::create_directories(project / "scenes");
+    std::string error;
+    CHECK(CreateScriptFiles(project / "assets/scripts", "Scared", error));
+    Write(project / "assets/scripts/Scared.cpp",
+          "#include \"Scared.hpp\"\nvoid Scared::Start() {\n"
+          "  auto c = gameObject.As<CharacterGameObject>();\n"
+          "  c.PlayAnimation(\"walk\");\n"
+          "  c.CrossFade(\"assets/motions/fall.vmd\", 0.5f, false);\n}\n"
+          "void Scared::Update(float) {}\n"
+          "void Scared::DescribeProperties(ScriptProperties &) {}\n");
+    Write(project / "assets/animations/walk.ilmeeeanim", "clip");
+    Write(project / "assets/animations/notes.txt", "no clip");
+    Write(project / "assets/motions/fall.vmd", "clip");
+    Write(project / "assets/motions/field.vmd", "clip");
+    Write(project / "assets/motions/unused.vmd", "clip");
+    Write(project / "assets/expressions/girl.ilmeeeexpressions", "{}");
+    Write(project / "assets/expressions/unused.ilmeeeexpressions", "{}");
+    ScriptValue clip;
+    clip.name = "Clip";
+    clip.type = ScriptValueType::String;
+    clip.string = "assets/motions/field.vmd";
+    IlmeeeScene scene;
+    scene.entities.push_back(SceneEntity{});
+    scene.entities[0].face.expressions = "assets/expressions/girl.ilmeeeexpressions";
+    scene.entities[0].face.weights = {{"smile", 0.5f}};
+    scene.entities[0].scripts.push_back({"assets/scripts/Scared.cpp", "Scared", true, {clip}});
+    CHECK(SaveScene((project / "scenes/main.ilmeeescene").string(), scene));
+    auto characterOptions = o;
+    characterOptions.projectRoot = project;
+    characterOptions.outputDir = tmp / "character-game";
+    characterOptions.includeUnusedAssets = false;
+    const auto built = BuildGame(characterOptions, logger);
+    if (!built.ok) std::fprintf(stderr, "%s\n", built.error.c_str());
+    CHECK(built.ok && built.missingReferences == 0);
+    const auto game = characterOptions.outputDir;
+    CHECK(fs::exists(game / "assets/animations/walk.ilmeeeanim"));
+    CHECK(!fs::exists(game / "assets/animations/notes.txt"));
+    CHECK(fs::exists(game / "assets/motions/fall.vmd"));
+    CHECK(fs::exists(game / "assets/motions/field.vmd"));
+    CHECK(!fs::exists(game / "assets/motions/unused.vmd"));
+    CHECK(fs::exists(game / "assets/expressions/girl.ilmeeeexpressions"));
+    CHECK(!fs::exists(game / "assets/expressions/unused.ilmeeeexpressions"));
+    IlmeeeScene shipped;
+    CHECK(LoadScene((game / "scenes/main.ilmeeescene").string(), shipped));
+    CHECK(shipped.entities[0].face == scene.entities[0].face);
+  }
+
   // Native bindings ship as modules; the player needs no project compiler.
   {
     const auto scripted = tmp / "Script Project";

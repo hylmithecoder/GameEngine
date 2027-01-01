@@ -5,6 +5,7 @@
 #include "VkTools.hpp"
 #include "VulkanProvider.hpp"
 #include <SDL3/SDL.h>
+#include <atomic>
 #include <SDL3/SDL_vulkan.h>
 #include <imgui.h>
 #include <imgui_impl_sdl3.h>
@@ -47,7 +48,11 @@ public:
 
   // Core Lifecycle
   bool Init(const std::string &title, int width, int height);
+  // Returns when the program should end. Throws when rendering cannot go on
+  // (after OnFatalError); the caller reports it and calls Cleanup().
   void Run();
+  // Ends Run() after the current frame. Safe to call from a signal handler.
+  static void RequestQuit() { quitRequested = true; }
   void Cleanup();
 
   // Call before Init(). VR: the OpenXR runtime creates the Vulkan instance and
@@ -64,6 +69,9 @@ protected:
   virtual void OnUpdate(float deltaTime) {}
   virtual void OnRender(VkCommandBuffer cmd) {}
   virtual void OnCleanup() {}
+  // Run() is about to give up because of `reason`: last chance to save work.
+  // Must not use the GPU.
+  virtual void OnFatalError(const std::string &reason) {}
   virtual void OnResize(int width, int height) {}
   // Every SDL event, after ImGui has seen it (e.g. multi-touch fingers).
   virtual void OnEvent(const SDL_Event &event) {}
@@ -100,7 +108,16 @@ protected:
   std::vector<VkImage> swapChainImages;
   std::vector<VkImageView> swapChainImageViews;
   VkFormat swapChainImageFormat;
-  VkExtent2D swapChainExtent;
+  VkExtent2D swapChainExtent{};
+  // There is no swapchain that fits the window (yet): nothing is drawn, and
+  // DrawFrame tries again. Happens while the surface has no size, and when the
+  // driver refuses to make one.
+  bool swapChainStale = false;
+  bool surfaceLost = false;
+  Uint64 swapChainRetryAt = 0;     // SDL_GetTicks
+  Uint64 swapChainFailingSince = 0; // 0: the last try was not a failure
+  static constexpr Uint64 kSwapChainRetryMs = 250;
+  static constexpr Uint64 kSwapChainGiveUpMs = 10000;
 
   // Rendering resources
   VkRenderPass renderPass = VK_NULL_HANDLE;
@@ -131,14 +148,15 @@ protected:
   bool framebufferResized = false;
   // Android: the app is in the background and its surface is gone.
   bool suspended = false;
-  int windowWidth, windowHeight;
+  int windowWidth = 0, windowHeight = 0;
 
 private:
   // Initialization steps
   bool CreateInstance();
   bool SelectPhysicalDevice();
   bool CreateLogicalDevice();
-  bool CreateSwapChain();
+  // `old` is retired by this call, whether or not it succeeds.
+  VkResult CreateSwapChain(VkSwapchainKHR old = VK_NULL_HANDLE);
   bool CreateImageViews();
   bool CreateRenderPass();
   bool CreateFramebuffers();
@@ -149,13 +167,18 @@ private:
 
   // Swapchain maintenance
   void RecreateSwapChain();
+  // False while there is nothing to draw into.
+  bool EnsureSwapChain();
+  void SwapChainFailed(VkResult result);
   // New VkSurfaceKHR + swapchain (Android destroys the window surface when
   // the app goes to the background).
   void RecreateSurface();
   void CleanupSwapChain();
+  void DestroySwapChainViews();
 
   // Frame execution
   void DrawFrame();
+  inline static std::atomic<bool> quitRequested{false};
 };
 
 } // namespace vkhandler

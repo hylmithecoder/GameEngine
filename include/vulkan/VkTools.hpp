@@ -22,6 +22,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string>
+#include <stdexcept>
 #include <vector>
 #if defined(_WIN32)
 #include <fcntl.h>
@@ -39,34 +40,29 @@
 // Default fence timeout in nanoseconds
 #define DEFAULT_FENCE_TIMEOUT 100000000000
 
-// Macro to check and display Vulkan return results
-#if defined(__ANDROID__)
+// Checks a Vulkan call. A failed call throws vkhandler::VulkanError (in Release
+// builds too): going on with a handle that was never created crashes later,
+// inside the driver, where nobody can tell what went wrong.
+// The name of the local is unusual on purpose: `f` may mention its own `res`.
 #define VK_CHECK_RESULT(f)                                                     \
-  {                                                                            \
-    VkResult res = (f);                                                        \
-    if (res < 0) {                                                             \
-      LOGE("Fatal : VkResult is \" %s \" in %s at line %d",                    \
-           vkhandler::tools::errorString(res).c_str(), __FILE__, __LINE__);    \
-      assert(res == VK_SUCCESS);                                               \
-    }                                                                          \
-  }
-#else
-#define VK_CHECK_RESULT(f)                                                     \
-  {                                                                            \
-    VkResult res = (f);                                                        \
-    if (res < 0) {                                                             \
-      std::cout << "Fatal : VkResult is \""                                    \
-                << vkhandler::tools::errorString(res) << "\" in " << __FILE__  \
-                << " at line " << __LINE__ << "\n";                            \
-      assert(res == VK_SUCCESS);                                               \
-    }                                                                          \
-  }
-#endif
+  do {                                                                         \
+    const VkResult vkCheckResult_ = (f);                                       \
+    if (vkCheckResult_ < 0)                                                    \
+      vkhandler::tools::throwVkError(vkCheckResult_, #f, __FILE__, __LINE__);  \
+  } while (0)
 
 const std::string getAssetPath();
 const std::string getShaderBasePath();
 
 namespace vkhandler {
+/** @brief A Vulkan call failed and the work that needed it was given up. */
+class VulkanError : public std::runtime_error {
+public:
+  VulkanError(VkResult r, const std::string &what)
+      : std::runtime_error(what), result(r) {}
+  VkResult result;
+};
+
 namespace tools {
 /** @brief Setting this path chnanges the place where the samples looks for
  * assets and shaders */
@@ -77,6 +73,10 @@ extern bool errorModeSilent;
 
 /** @brief Returns an error code as a string */
 std::string errorString(VkResult errorCode);
+
+/** @brief Logs the failed call and throws VulkanError */
+[[noreturn]] void throwVkError(VkResult result, const char *call,
+                               const char *file, int line);
 
 /** @brief Returns the device type as a string */
 std::string physicalDeviceTypeString(VkPhysicalDeviceType type);

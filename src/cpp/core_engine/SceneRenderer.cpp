@@ -6,6 +6,7 @@
 #include <VkTools.hpp>
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -52,6 +53,7 @@ SceneRenderer::~SceneRenderer() {
     if (dynamicSampler != VK_NULL_HANDLE)
       vkDestroySampler(device, dynamicSampler, nullptr);
     bloomPass.Destroy();
+    postProcessPass.Destroy();
     DestroyOffscreenTarget(spectator);
     DestroyOffscreenTarget(cinematicPreview);
     for (Offscreen &eye : xrEyes)
@@ -73,6 +75,16 @@ SceneRenderer::~SceneRenderer() {
       vkDestroyPipeline(device, gizmoPipeline, nullptr);
     if (gizmoPipelineLayout != VK_NULL_HANDLE)
       vkDestroyPipelineLayout(device, gizmoPipelineLayout, nullptr);
+    if (particleAlphaPipeline != VK_NULL_HANDLE)
+      vkDestroyPipeline(device, particleAlphaPipeline, nullptr);
+    if (particleAdditivePipeline != VK_NULL_HANDLE)
+      vkDestroyPipeline(device, particleAdditivePipeline, nullptr);
+    if (particlePipelineLayout != VK_NULL_HANDLE)
+      vkDestroyPipelineLayout(device, particlePipelineLayout, nullptr);
+    if (particleVertexBuffer != VK_NULL_HANDLE)
+      vkDestroyBuffer(device, particleVertexBuffer, nullptr);
+    if (particleVertexMemory != VK_NULL_HANDLE)
+      vkFreeMemory(device, particleVertexMemory, nullptr);
     if (testTrianglePipeline != VK_NULL_HANDLE)
       vkDestroyPipeline(device, testTrianglePipeline, nullptr);
     if (testTrianglePipelineLayout != VK_NULL_HANDLE)
@@ -230,10 +242,10 @@ void SceneRenderer::InitVulkanResources() {
     throw std::runtime_error("failed to allocate vertex buffer memory!");
   }
 
-  vkBindBufferMemory(device, quadBuffer.buffer, quadBuffer.memory, 0);
+  VK_CHECK_RESULT(vkBindBufferMemory(device, quadBuffer.buffer, quadBuffer.memory, 0));
 
   void *data;
-  vkMapMemory(device, quadBuffer.memory, 0, bufferSize, 0, &data);
+  VK_CHECK_RESULT(vkMapMemory(device, quadBuffer.memory, 0, bufferSize, 0, &data));
   memcpy(data, vertices.data(), (size_t)bufferSize);
   vkUnmapMemory(device, quadBuffer.memory);
 
@@ -283,10 +295,10 @@ bool SceneRenderer::CreateOffscreenTarget(Offscreen &target, int w, int h,
   imageInfo.arrayLayers = 1;
   imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
   imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
-  imageInfo.usage =
-      VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-  if (transferSrc)
-    imageInfo.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+  imageInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                    VK_IMAGE_USAGE_SAMPLED_BIT |
+                    VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+  (void)transferSrc;
   if (vkCreateImage(device, &imageInfo, nullptr, &target.image) != VK_SUCCESS)
     return false;
 
@@ -302,7 +314,7 @@ bool SceneRenderer::CreateOffscreenTarget(Offscreen &target, int w, int h,
     DestroyOffscreenTarget(target);
     return false;
   }
-  vkBindImageMemory(device, target.image, target.memory, 0);
+  VK_CHECK_RESULT(vkBindImageMemory(device, target.image, target.memory, 0));
 
   VkImageViewCreateInfo viewInfo{};
   viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
@@ -359,7 +371,7 @@ bool SceneRenderer::CreateOffscreenTarget(Offscreen &target, int w, int h,
     DestroyOffscreenTarget(target);
     return false;
   }
-  vkBindImageMemory(device, target.depthImage, target.depthMemory, 0);
+  VK_CHECK_RESULT(vkBindImageMemory(device, target.depthImage, target.depthMemory, 0));
 
   VkImageViewCreateInfo depthViewInfo{};
   depthViewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
@@ -461,8 +473,10 @@ bool SceneRenderer::CreateOffscreenTarget(Offscreen &target, int w, int h,
 void SceneRenderer::DestroyOffscreenTarget(Offscreen &target) {
   if (device == VK_NULL_HANDLE)
     return;
-  if (target.view != VK_NULL_HANDLE)
+  if (target.view != VK_NULL_HANDLE) {
     bloomPass.Release(target.view);
+    postProcessPass.Release(target.view);
+  }
   if (target.framebuffer != VK_NULL_HANDLE)
     vkDestroyFramebuffer(device, target.framebuffer, nullptr);
   if (target.renderPass != VK_NULL_HANDLE)
@@ -481,6 +495,12 @@ void SceneRenderer::DestroyOffscreenTarget(Offscreen &target) {
     vkDestroyImage(device, target.depthImage, nullptr);
   if (target.depthMemory != VK_NULL_HANDLE)
     vkFreeMemory(device, target.depthMemory, nullptr);
+
+  // Allocated from ImGui's pool, which holds 1000: without this every resize
+  // used up two of them.
+  if (target.descriptorSet != VK_NULL_HANDLE && ImGui::GetCurrentContext() &&
+      ImGui::GetIO().BackendRendererUserData)
+    ImGui_ImplVulkan_RemoveTexture(target.descriptorSet);
 
   target.framebuffer = VK_NULL_HANDLE;
   target.renderPass = VK_NULL_HANDLE;
@@ -532,7 +552,7 @@ void SceneRenderer::RenderSceneToTexture(const Scene &scene) {
   beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
   beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 
-  vkBeginCommandBuffer(cmd, &beginInfo);
+  VK_CHECK_RESULT(vkBeginCommandBuffer(cmd, &beginInfo));
   RecordDynamicTextureUploads(cmd);
 
   VkRenderPassBeginInfo renderPassInfo{};
@@ -543,7 +563,8 @@ void SceneRenderer::RenderSceneToTexture(const Scene &scene) {
   renderPassInfo.renderArea.extent = {(uint32_t)width, (uint32_t)height};
 
   VkClearValue clearValues[2];
-  clearValues[0].color = {{bgColor.x, bgColor.y, bgColor.z, bgColor.w}};
+  const glm::vec4 clear = GetClearColor();
+  clearValues[0].color = {{clear.x, clear.y, clear.z, clear.w}};
   clearValues[1].depthStencil = {1.0f, 0};
   renderPassInfo.clearValueCount = 2;
   renderPassInfo.pClearValues = clearValues;
@@ -612,7 +633,12 @@ void SceneRenderer::RenderSceneToTexture(const Scene &scene) {
     EnsureBloomPass();
     bloomPass.Record(cmd, offscreen.view, width, height, bloom);
   }
-  vkEndCommandBuffer(cmd);
+  if (postProcess.Active() && postProcess.sceneView) {
+    EnsurePostProcessPass();
+    postProcessPass.Record(cmd, offscreen.image, offscreen.view, width, height,
+                           postProcess, CurrentPostProcessTime());
+  }
+  VK_CHECK_RESULT(vkEndCommandBuffer(cmd));
 
   SubmitOffscreenCommands(cmd);
 }
@@ -639,8 +665,8 @@ void SceneRenderer::SubmitOffscreenCommands(VkCommandBuffer cmd) {
   submitInfo.commandBufferCount = 1;
   submitInfo.pCommandBuffers = &cmd;
   if (!asyncSubmit) {
-    vkQueueSubmit(graphicsQueue, 1, &submitInfo, VK_NULL_HANDLE);
-    vkQueueWaitIdle(graphicsQueue);
+    VK_CHECK_RESULT(vkQueueSubmit(graphicsQueue, 1, &submitInfo, VK_NULL_HANDLE));
+    VK_CHECK_RESULT(vkQueueWaitIdle(graphicsQueue));
     if (cmd != offscreenCmd)
       vkFreeCommandBuffers(device, commandPool, 1, &cmd);
     return;
@@ -648,11 +674,11 @@ void SceneRenderer::SubmitOffscreenCommands(VkCommandBuffer cmd) {
   if (offscreenFence == VK_NULL_HANDLE) {
     VkFenceCreateInfo fi{};
     fi.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-    vkCreateFence(device, &fi, nullptr, &offscreenFence);
+    VK_CHECK_RESULT(vkCreateFence(device, &fi, nullptr, &offscreenFence));
   } else {
     vkResetFences(device, 1, &offscreenFence);
   }
-  vkQueueSubmit(graphicsQueue, 1, &submitInfo, offscreenFence);
+  VK_CHECK_RESULT(vkQueueSubmit(graphicsQueue, 1, &submitInfo, offscreenFence));
   offscreenCmdPending = true;
 }
 
@@ -853,6 +879,7 @@ void SceneRenderer::InitPipelines() {
   InitGridResources();
   InitSunResources();
   InitGizmoPipeline();
+  InitParticlePipelines();
 }
 
 void SceneRenderer::InitTestTrianglePipeline() {
@@ -1277,9 +1304,9 @@ void SceneRenderer::InitMeshPipeline() {
     if (vkAllocateMemory(device, &ai, nullptr, &meshSceneUboMemory) !=
         VK_SUCCESS)
       throw std::runtime_error("failed to allocate mesh scene uniforms");
-    vkBindBufferMemory(device, meshSceneUbo, meshSceneUboMemory, 0);
-    vkMapMemory(device, meshSceneUboMemory, 0, sizeof(MeshSceneUniforms), 0,
-                &meshSceneUboMapped);
+    VK_CHECK_RESULT(vkBindBufferMemory(device, meshSceneUbo, meshSceneUboMemory, 0));
+    VK_CHECK_RESULT(vkMapMemory(device, meshSceneUboMemory, 0, sizeof(MeshSceneUniforms), 0,
+                &meshSceneUboMapped));
 
     VkDescriptorSetAllocateInfo dsa{};
     dsa.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
@@ -1402,7 +1429,7 @@ void SceneRenderer::InitWhiteTexture() {
   bi.size = imageSize;
   bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
   bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-  vkCreateBuffer(device, &bi, nullptr, &staging);
+  VK_CHECK_RESULT(vkCreateBuffer(device, &bi, nullptr, &staging));
   VkMemoryRequirements mr;
   vkGetBufferMemoryRequirements(device, staging, &mr);
   VkMemoryAllocateInfo ai{};
@@ -1411,10 +1438,10 @@ void SceneRenderer::InitWhiteTexture() {
   ai.memoryTypeIndex = findMemoryType(mr.memoryTypeBits,
                                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                                           VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-  vkAllocateMemory(device, &ai, nullptr, &stagingMem);
-  vkBindBufferMemory(device, staging, stagingMem, 0);
+  VK_CHECK_RESULT(vkAllocateMemory(device, &ai, nullptr, &stagingMem));
+  VK_CHECK_RESULT(vkBindBufferMemory(device, staging, stagingMem, 0));
   void *map = nullptr;
-  vkMapMemory(device, stagingMem, 0, imageSize, 0, &map);
+  VK_CHECK_RESULT(vkMapMemory(device, stagingMem, 0, imageSize, 0, &map));
   std::memcpy(map, &pixel, (size_t)imageSize);
   vkUnmapMemory(device, stagingMem);
 
@@ -1431,13 +1458,13 @@ void SceneRenderer::InitWhiteTexture() {
   ici.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
   ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
   ici.samples = VK_SAMPLE_COUNT_1_BIT;
-  vkCreateImage(device, &ici, nullptr, &whiteImage);
+  VK_CHECK_RESULT(vkCreateImage(device, &ici, nullptr, &whiteImage));
   vkGetImageMemoryRequirements(device, whiteImage, &mr);
   ai.allocationSize = mr.size;
   ai.memoryTypeIndex =
       findMemoryType(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-  vkAllocateMemory(device, &ai, nullptr, &whiteMemory);
-  vkBindImageMemory(device, whiteImage, whiteMemory, 0);
+  VK_CHECK_RESULT(vkAllocateMemory(device, &ai, nullptr, &whiteMemory));
+  VK_CHECK_RESULT(vkBindImageMemory(device, whiteImage, whiteMemory, 0));
 
   // Upload (same UNDEFINED->TRANSFER_DST->SHADER_READ dance as TextureManager)
   VkCommandBufferAllocateInfo cba{};
@@ -1446,11 +1473,11 @@ void SceneRenderer::InitWhiteTexture() {
   cba.commandPool = commandPool;
   cba.commandBufferCount = 1;
   VkCommandBuffer cmd = VK_NULL_HANDLE;
-  vkAllocateCommandBuffers(device, &cba, &cmd);
+  VK_CHECK_RESULT(vkAllocateCommandBuffers(device, &cba, &cmd));
   VkCommandBufferBeginInfo cbi{};
   cbi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
   cbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-  vkBeginCommandBuffer(cmd, &cbi);
+  VK_CHECK_RESULT(vkBeginCommandBuffer(cmd, &cbi));
   VkImageMemoryBarrier toDst{};
   toDst.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
   toDst.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -1479,13 +1506,13 @@ void SceneRenderer::InitWhiteTexture() {
   vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
                        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0,
                        nullptr, 1, &toShader);
-  vkEndCommandBuffer(cmd);
+  VK_CHECK_RESULT(vkEndCommandBuffer(cmd));
   VkSubmitInfo submit{};
   submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
   submit.commandBufferCount = 1;
   submit.pCommandBuffers = &cmd;
-  vkQueueSubmit(graphicsQueue, 1, &submit, VK_NULL_HANDLE);
-  vkQueueWaitIdle(graphicsQueue);
+  VK_CHECK_RESULT(vkQueueSubmit(graphicsQueue, 1, &submit, VK_NULL_HANDLE));
+  VK_CHECK_RESULT(vkQueueWaitIdle(graphicsQueue));
   vkFreeCommandBuffers(device, commandPool, 1, &cmd);
 
   VkImageViewCreateInfo vci{};
@@ -1496,7 +1523,7 @@ void SceneRenderer::InitWhiteTexture() {
   vci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
   vci.subresourceRange.levelCount = 1;
   vci.subresourceRange.layerCount = 1;
-  vkCreateImageView(device, &vci, nullptr, &whiteView);
+  VK_CHECK_RESULT(vkCreateImageView(device, &vci, nullptr, &whiteView));
 
   whiteDescriptor = ImGui_ImplVulkan_AddTexture(
       EnsureDynamicSampler(), whiteView,
@@ -1523,10 +1550,12 @@ static glm::vec3 ForwardFromEulerDeg(const glm::vec3 &rotDeg) {
                                   std::sin(yaw) * std::cos(pitch)));
 }
 
-void SceneRenderer::DrawMeshes(VkCommandBuffer cmd, const glm::mat4 &viewProj,
-                               bool drawMarkers, bool drawWireframe) {
+void SceneRenderer::DrawMeshes(VkCommandBuffer cmd, const glm::mat4 &view,
+                               const glm::mat4 &proj, bool drawMarkers,
+                               bool drawWireframe) {
   if (meshPipeline == VK_NULL_HANDLE)
     return;
+  const glm::mat4 viewProj = proj * view;
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, meshPipeline);
 
   // 1. Scan for the first active Light GameObject in the scene
@@ -1621,6 +1650,19 @@ void SceneRenderer::DrawMeshes(VkCommandBuffer cmd, const glm::mat4 &viewProj,
   su.nprShadow = glm::vec4(npr.shadowColor, npr.rim ? npr.rimWidth : 0.0f);
   su.nprRim = glm::vec4(npr.rimColor, npr.rimStrength);
   su.nprOutline = glm::vec4(npr.outlineColor, outlineOn ? npr.outlineWidth : 0);
+  su.fogColor = glm::vec4(fog.color, fog.enabled ? (float)fog.mode + 1.0f : 0.0f);
+  // View depth of the far plane (z_ndc = 1), for any projection passed in.
+  float farPlane = orthoView ? (proj[3][2] - 1.0f) / proj[2][2]
+                             : proj[3][2] / (proj[2][2] + 1.0f);
+  if (!std::isfinite(farPlane) || farPlane <= 0.0f)
+    farPlane = 1.0e9f; // infinite projection: nothing is cut off
+  su.fogParams = glm::vec4(fog.density, fog.start, 1.0f / (fog.end - fog.start),
+                           farPlane);
+  su.fogHeight = glm::vec4(fog.heightFog ? fog.heightDensity : 0.0f,
+                           fog.heightBase, fog.heightFalloff,
+                           orthoView ? 1.0f : 0.0f);
+  // The camera looks down -Z: depth is minus the view matrix's z row.
+  su.fogView = -glm::vec4(view[0][2], view[1][2], view[2][2], view[3][2]);
   const ilmeee::Frustum frustum = ilmeee::Frustum::FromViewProj(viewProj);
 
   // Extra lights (street lamps, torches, ...): every other in-frustum light
@@ -1730,7 +1772,7 @@ void SceneRenderer::DrawMeshes(VkCommandBuffer cmd, const glm::mat4 &viewProj,
 
     // Skinned/animated meshes can deform outside bind-pose bounds; keep them.
     const bool hasBounds = m.aabbMin != m.aabbMax;
-    const bool dynamicDeform = !m.skinVertices.empty() || m.poseActive;
+    const bool dynamicDeform = !m.skeleton.empty() || m.poseActive;
     if (hasBounds && !dynamicDeform &&
         !frustum.IntersectsOBB(worldModel, m.aabbMin, m.aabbMax)) {
       ++culledCount;
@@ -1919,7 +1961,7 @@ bool SceneRenderer::UploadMeshBuffers(Mesh3D &mesh,
                                VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
     if (vkAllocateMemory(device, &ai, nullptr, &outMem) != VK_SUCCESS)
       return false;
-    vkBindBufferMemory(device, outBuf, outMem, 0);
+    VK_CHECK_RESULT(vkBindBufferMemory(device, outBuf, outMem, 0));
     return true;
   };
 
@@ -1928,7 +1970,8 @@ bool SceneRenderer::UploadMeshBuffers(Mesh3D &mesh,
                mesh.vertexMemory))
     return false;
   void *vmap = nullptr;
-  vkMapMemory(device, mesh.vertexMemory, 0, vSize, 0, &vmap);
+  if (vkMapMemory(device, mesh.vertexMemory, 0, vSize, 0, &vmap) != VK_SUCCESS)
+    return false;
   std::memcpy(vmap, verts.data(), (size_t)vSize);
   vkUnmapMemory(device, mesh.vertexMemory);
 
@@ -1937,7 +1980,8 @@ bool SceneRenderer::UploadMeshBuffers(Mesh3D &mesh,
                mesh.indexMemory))
     return false;
   void *imap = nullptr;
-  vkMapMemory(device, mesh.indexMemory, 0, iSize, 0, &imap);
+  if (vkMapMemory(device, mesh.indexMemory, 0, iSize, 0, &imap) != VK_SUCCESS)
+    return false;
   std::memcpy(imap, indices.data(), (size_t)iSize);
   vkUnmapMemory(device, mesh.indexMemory);
 
@@ -2269,6 +2313,8 @@ bool SceneRenderer::LoadPMXMesh(const std::string &path) {
   mesh.aabbMin = mn;
   mesh.aabbMax = mx;
   mesh.vertexCount = (uint32_t)outVerts.size();
+  mesh.morphs = ilmeee::MorphsFromPmx(pmxModel);
+  mesh.face.Reset(mesh.morphs, mesh.faceSettings);
   mesh.bones = std::move(pmxModel.bones);
   mesh.skinVertices = std::move(pmxModel.vertices);
   for (size_t i = 0; i < mesh.bones.size(); ++i) {
@@ -2372,6 +2418,7 @@ bool SceneRenderer::LoadPMXMesh(const std::string &path) {
   cout << "[PMX] Loaded " << path << " — verts: " << outVerts.size()
        << ", tris: " << (outIndices.size() / 3)
        << ", bones: " << mesh.bones.size()
+       << ", blend shapes: " << mesh.morphs.size()
        << ", surfaces: " << mesh.submeshes.size() << " (" << loadedTextures
        << " textured)" << endl;
 
@@ -2676,8 +2723,12 @@ bool SceneRenderer::LoadGltfMesh(const std::string &path) {
   // Skinned models are posed on the CPU by SetMesh3DAnimationPose, as PMX is
   // (UploadMeshBuffers always makes host-visible buffers). `bones` stays
   // empty: it is PMX data; use `skeleton` to ask whether a mesh is skinned.
-  if (model.hasSkin && !model.skeleton.empty()) {
-    mesh.skeleton = std::move(model.skeleton);
+  // A model with blend shapes but no bones takes the same path, unskinned.
+  mesh.morphs = ilmeee::MorphsFromGltf(model.morphTargets);
+  mesh.face.Reset(mesh.morphs, mesh.faceSettings);
+  const bool skinned = model.hasSkin && !model.skeleton.empty();
+  if (skinned || !mesh.morphs.empty()) {
+    if (skinned) mesh.skeleton = std::move(model.skeleton);
     mesh.posedBones.reserve(mesh.skeleton.size());
     for (const auto &bone : mesh.skeleton)
       mesh.posedBones.push_back(bone.bindPosition);
@@ -2770,6 +2821,11 @@ bool SceneRenderer::ReloadMeshFileInPlace(size_t index) {
   mesh.skinVertices.swap(fresh.skinVertices);
   mesh.skinnedVertices.swap(fresh.skinnedVertices);
   mesh.posedBones.swap(fresh.posedBones);
+  mesh.morphs.swap(fresh.morphs);
+  mesh.morphOffsets = {};
+  mesh.facePosed = false;
+  mesh.face = fresh.face; // all zero, like the fresh vertex buffer
+  mesh.body.Reset();      // its poses belong to the old skeleton
   DestroyMesh(fresh); // the old buffers
 
   mesh.springRuntime.Reset();
@@ -2781,6 +2837,7 @@ bool SceneRenderer::ReloadMeshFileInPlace(size_t index) {
     mesh.loadedAnimationPath.clear();
     mesh.locomotion = {};
   }
+  SetMesh3DFace(index, ilmeee::FaceComponent(mesh.faceSettings));
   return true;
 }
 
@@ -3640,7 +3697,8 @@ void SceneRenderer::DrawGrid3D(VkCommandBuffer cmd, const glm::mat4 &view,
                                     : ilmeee::ViewPlane::Side;
   }
   // Light lines on a dark background, dark ones on a light sky.
-  const float luma = 0.3f * bgColor.x + 0.6f * bgColor.y + 0.1f * bgColor.z;
+  const glm::vec4 sky = GetClearColor();
+  const float luma = 0.3f * sky.x + 0.6f * sky.y + 0.1f * sky.z;
   pc.params = glm::vec4((float)plane, luma < 0.4f ? 1.0f : 0.0f, 0.0f, 0.0f);
   vkCmdPushConstants(cmd, grid3d.layout,
                      VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -3699,14 +3757,14 @@ void SceneRenderer::InitSunResources() {
                                VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
     if (vkAllocateMemory(device, &ai, nullptr, &outMem) != VK_SUCCESS)
       throw std::runtime_error("failed to allocate sun memory");
-    vkBindBufferMemory(device, outBuf, outMem, 0);
+    VK_CHECK_RESULT(vkBindBufferMemory(device, outBuf, outMem, 0));
   };
 
   VkDeviceSize vSize = sizeof(MeshVertex) * verts.size();
   makeBuf(vSize, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, sun.vertexBuffer,
           sun.vertexMemory);
   void *vmap = nullptr;
-  vkMapMemory(device, sun.vertexMemory, 0, vSize, 0, &vmap);
+  VK_CHECK_RESULT(vkMapMemory(device, sun.vertexMemory, 0, vSize, 0, &vmap));
   std::memcpy(vmap, verts.data(), (size_t)vSize);
   vkUnmapMemory(device, sun.vertexMemory);
 
@@ -3714,7 +3772,7 @@ void SceneRenderer::InitSunResources() {
   makeBuf(iSize, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, sun.indexBuffer,
           sun.indexMemory);
   void *imap = nullptr;
-  vkMapMemory(device, sun.indexMemory, 0, iSize, 0, &imap);
+  VK_CHECK_RESULT(vkMapMemory(device, sun.indexMemory, 0, iSize, 0, &imap));
   std::memcpy(imap, idx.data(), (size_t)iSize);
   vkUnmapMemory(device, sun.indexMemory);
   sun.indexCount = (uint32_t)idx.size();
@@ -4051,6 +4109,9 @@ void SceneRenderer::ClearMeshes3D() {
   for (auto &m : meshes3d)
     DestroyMesh(m);
   meshes3d.clear();
+  // Nothing in the world uses a texture now: let go of the ones that the last
+  // few scenes did not use either.
+  textureManager.BeginScene();
 }
 
 SceneRenderer::EditorSnapshot SceneRenderer::CaptureEditorSnapshot() const {
@@ -4063,6 +4124,11 @@ SceneRenderer::EditorSnapshot SceneRenderer::CaptureEditorSnapshot() const {
                                  gridColor.w);
   snapshot.backgroundColor =
       glm::vec4(bgColor.x, bgColor.y, bgColor.z, bgColor.w);
+  snapshot.npr = npr;
+  snapshot.bloom = bloom;
+  snapshot.fog = fog;
+  snapshot.postProcess = postProcess;
+  snapshot.audioMix = audioMix;
   snapshot.editMode = static_cast<int>(currentMode);
   snapshot.gridVisible = gridVisible;
   snapshot.snapToGrid = snapToGrid;
@@ -4116,7 +4182,9 @@ SceneRenderer::EditorSnapshot SceneRenderer::CaptureEditorSnapshot() const {
     entity.audio = mesh.audio;
     entity.video = mesh.video;
     entity.dialog = mesh.dialog;
+    entity.particle = mesh.particle;
     entity.animation = mesh.animation;
+    entity.face = mesh.faceSettings;
     entity.springBones = mesh.springBones;
     entity.isWorldText = mesh.isWorldText;
     entity.worldText = mesh.worldText;
@@ -4142,6 +4210,12 @@ bool SceneRenderer::RestoreEditorSnapshot(const EditorSnapshot &snapshot) {
                      snapshot.gridColor.b, snapshot.gridColor.a);
   bgColor = ImVec4(snapshot.backgroundColor.r, snapshot.backgroundColor.g,
                    snapshot.backgroundColor.b, snapshot.backgroundColor.a);
+  SetNpr(snapshot.npr);
+  SetBloom(snapshot.bloom);
+  fog = snapshot.fog;
+  postProcess = snapshot.postProcess;
+  postProcess.Clamp();
+  audioMix = snapshot.audioMix;
   if (snapshot.editMode >= static_cast<int>(EditMode::SELECT) &&
       snapshot.editMode <= static_cast<int>(EditMode::SCALE)) {
     currentMode = static_cast<EditMode>(snapshot.editMode);
@@ -4182,6 +4256,11 @@ bool SceneRenderer::RestoreEditorSnapshot(const EditorSnapshot &snapshot) {
       geometry.submeshes = std::move(m.submeshes);
       geometry.cpuPositions = std::move(m.cpuPositions);
       geometry.cpuIndices = std::move(m.cpuIndices);
+      geometry.morphs = std::move(m.morphs);
+      // The buffer may show a face; SetMesh3DFace below corrects it.
+      geometry.face = std::move(m.face);
+      geometry.morphOffsets = std::move(m.morphOffsets);
+      geometry.facePosed = m.facePosed;
       reusable[geometry.path].push_back(std::move(geometry));
     }
     DestroyMesh(m); // no-op for the buffers handed over above
@@ -4261,7 +4340,12 @@ bool SceneRenderer::RestoreEditorSnapshot(const EditorSnapshot &snapshot) {
     mesh.audio = entity.audio;
     mesh.video = entity.video;
     mesh.dialog = entity.dialog;
+    mesh.particle = entity.particle;
+    mesh.particle.Clamp();
+    mesh.particleRuntime.Reset(mesh.objectId);
     mesh.animation = entity.animation;
+    if (mesh.facePosed || !mesh.face.Weights().empty() || !entity.face.Empty())
+      SetMesh3DFace(index, entity.face);
     mesh.springBones = entity.springBones;
     mesh.springRuntime.Reset();
     mesh.locomotion = {};
@@ -4438,6 +4522,29 @@ void SceneRenderer::SetMesh3DLightRange(size_t i, float range) {
 void SceneRenderer::SetMesh3DLightSpotAngle(size_t i, float angle) {
   if (i < meshes3d.size())
     meshes3d[i].lightSpotAngle = angle;
+}
+
+ilmeee::SceneEnvironment SceneRenderer::GetEnvironment() const {
+  ilmeee::SceneEnvironment env;
+  env.backgroundColor = GetBackgroundColor();
+  env.npr = npr;
+  env.bloom = bloom;
+  env.fog = fog;
+  env.sun = sunLight;
+  env.audioMix = audioMix;
+  env.postProcess = postProcess;
+  return env;
+}
+void SceneRenderer::SetEnvironment(const ilmeee::SceneEnvironment &env) {
+  SetBackgroundColor(env.backgroundColor.r, env.backgroundColor.g,
+                     env.backgroundColor.b, env.backgroundColor.a);
+  SetNpr(env.npr);
+  SetBloom(env.bloom);
+  SetFog(env.fog);
+  sunLight = env.sun;
+  sunLight.Clamp();
+  audioMix = env.audioMix;
+  SetPostProcess(env.postProcess);
 }
 
 void SceneRenderer::MirrorLighting(const SceneRenderer &source,
@@ -4964,12 +5071,12 @@ void SceneRenderer::DrawGizmos(VkCommandBuffer cmd, const glm::mat4 &viewProj) {
     if (vkAllocateMemory(device, &ai, nullptr, &gizmoVertexMemory) !=
         VK_SUCCESS)
       return;
-    vkBindBufferMemory(device, gizmoVertexBuffer, gizmoVertexMemory, 0);
+    VK_CHECK_RESULT(vkBindBufferMemory(device, gizmoVertexBuffer, gizmoVertexMemory, 0));
     gizmoCapacity = cap;
   }
 
   void *dst = nullptr;
-  vkMapMemory(device, gizmoVertexMemory, 0, bytes, 0, &dst);
+  VK_CHECK_RESULT(vkMapMemory(device, gizmoVertexMemory, 0, bytes, 0, &dst));
   std::memcpy(dst, verts.data(), (size_t)bytes);
   vkUnmapMemory(device, gizmoVertexMemory);
   gizmoVertexCount = (uint32_t)verts.size();
@@ -4982,19 +5089,314 @@ void SceneRenderer::DrawGizmos(VkCommandBuffer cmd, const glm::mat4 &viewProj) {
   vkCmdDraw(cmd, gizmoVertexCount, 1, 0, 0);
 }
 
+// ---------------------------------------------------------------------------
+// 3D Particle billboard pipelines
+// ---------------------------------------------------------------------------
+
+void SceneRenderer::InitParticlePipelines() {
+  if (device == VK_NULL_HANDLE || meshSceneSetLayout == VK_NULL_HANDLE ||
+      offscreen.renderPass == VK_NULL_HANDLE)
+    return;
+  VkShaderModule vert = VK_NULL_HANDLE, frag = VK_NULL_HANDLE;
+  try {
+    vert = LoadShader("assets/shaders/vulkan/scene_particle.vert.spv");
+    frag = LoadShader("assets/shaders/vulkan/scene_particle.frag.spv");
+  } catch (const std::exception &e) {
+    if (vert != VK_NULL_HANDLE)
+      vkDestroyShaderModule(device, vert, nullptr);
+    Debug::Log(std::string("Particles disabled: ") + e.what(),
+               Debug::LogLevel::WARNING);
+    return;
+  }
+
+  VkPushConstantRange push{};
+  push.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+  push.offset = 0;
+  push.size = sizeof(float);
+
+  VkPipelineLayoutCreateInfo layoutInfo{};
+  layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+  layoutInfo.setLayoutCount = 1;
+  layoutInfo.pSetLayouts = &meshSceneSetLayout;
+  layoutInfo.pushConstantRangeCount = 1;
+  layoutInfo.pPushConstantRanges = &push;
+  if (vkCreatePipelineLayout(device, &layoutInfo, nullptr,
+                             &particlePipelineLayout) != VK_SUCCESS) {
+    vkDestroyShaderModule(device, vert, nullptr);
+    vkDestroyShaderModule(device, frag, nullptr);
+    return;
+  }
+
+  VkPipelineShaderStageCreateInfo stages[2]{};
+  stages[0].sType = stages[1].sType =
+      VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+  stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+  stages[0].module = vert;
+  stages[0].pName = "main";
+  stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+  stages[1].module = frag;
+  stages[1].pName = "main";
+
+  VkVertexInputBindingDescription binding{};
+  binding.binding = 0;
+  binding.stride = sizeof(ilmeee::ParticleVertex);
+  binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+
+  VkVertexInputAttributeDescription attrs[4]{};
+  attrs[0] = {0, 0, VK_FORMAT_R32G32B32_SFLOAT,
+              (uint32_t)offsetof(ilmeee::ParticleVertex, pos)};
+  attrs[1] = {1, 0, VK_FORMAT_R32G32_SFLOAT,
+              (uint32_t)offsetof(ilmeee::ParticleVertex, uv)};
+  attrs[2] = {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT,
+              (uint32_t)offsetof(ilmeee::ParticleVertex, color)};
+  attrs[3] = {3, 0, VK_FORMAT_R32G32_SFLOAT,
+              (uint32_t)offsetof(ilmeee::ParticleVertex, params)};
+
+  VkPipelineVertexInputStateCreateInfo vi{};
+  vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+  vi.vertexBindingDescriptionCount = 1;
+  vi.pVertexBindingDescriptions = &binding;
+  vi.vertexAttributeDescriptionCount = 4;
+  vi.pVertexAttributeDescriptions = attrs;
+
+  VkPipelineInputAssemblyStateCreateInfo ia{};
+  ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+  ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+
+  VkPipelineViewportStateCreateInfo vp{};
+  vp.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+  vp.viewportCount = 1;
+  vp.scissorCount = 1;
+
+  VkPipelineRasterizationStateCreateInfo rs{};
+  rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+  rs.polygonMode = VK_POLYGON_MODE_FILL;
+  rs.cullMode = VK_CULL_MODE_NONE;
+  rs.lineWidth = 1.0f;
+
+  VkPipelineMultisampleStateCreateInfo ms{};
+  ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+  ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+
+  VkPipelineDepthStencilStateCreateInfo ds{};
+  ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+  ds.depthTestEnable = VK_TRUE;
+  ds.depthWriteEnable = VK_FALSE;
+  ds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+
+  const VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT,
+                                VK_DYNAMIC_STATE_SCISSOR};
+  VkPipelineDynamicStateCreateInfo dynState{};
+  dynState.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+  dynState.dynamicStateCount = 2;
+  dynState.pDynamicStates = dyn;
+
+  const auto make = [&](bool additive) -> VkPipeline {
+    VkPipelineColorBlendAttachmentState blend{};
+    blend.blendEnable = VK_TRUE;
+    blend.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                           VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    blend.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+    blend.dstColorBlendFactor =
+        additive ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    blend.colorBlendOp = VK_BLEND_OP_ADD;
+    blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+    blend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    blend.alphaBlendOp = VK_BLEND_OP_ADD;
+
+    VkPipelineColorBlendStateCreateInfo cb{};
+    cb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+    cb.attachmentCount = 1;
+    cb.pAttachments = &blend;
+
+    VkGraphicsPipelineCreateInfo gi{};
+    gi.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+    gi.stageCount = 2;
+    gi.pStages = stages;
+    gi.pVertexInputState = &vi;
+    gi.pInputAssemblyState = &ia;
+    gi.pViewportState = &vp;
+    gi.pRasterizationState = &rs;
+    gi.pMultisampleState = &ms;
+    gi.pDepthStencilState = &ds;
+    gi.pColorBlendState = &cb;
+    gi.pDynamicState = &dynState;
+    gi.layout = particlePipelineLayout;
+    gi.renderPass = offscreen.renderPass;
+    VkPipeline pipe = VK_NULL_HANDLE;
+    if (vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &gi, nullptr,
+                                  &pipe) != VK_SUCCESS)
+      return VK_NULL_HANDLE;
+    return pipe;
+  };
+
+  particleAlphaPipeline = make(false);
+  particleAdditivePipeline = make(true);
+  vkDestroyShaderModule(device, vert, nullptr);
+  vkDestroyShaderModule(device, frag, nullptr);
+}
+
+void SceneRenderer::DrawParticles(VkCommandBuffer cmd, const glm::mat4 &view,
+                                  const glm::mat4 &proj) {
+  (void)proj;
+  if (particleAlphaPipeline == VK_NULL_HANDLE ||
+      particleAdditivePipeline == VK_NULL_HANDLE ||
+      meshSceneSet == VK_NULL_HANDLE)
+    return;
+
+  particleAlphaScratch_.clear();
+  particleAddScratch_.clear();
+
+  const glm::vec3 camRight(view[0][0], view[1][0], view[2][0]);
+  const glm::vec3 camUp(view[0][1], view[1][1], view[2][1]);
+  const glm::vec3 camForward(-view[0][2], -view[1][2], -view[2][2]);
+  const glm::vec3 camPos(glm::inverse(view)[3]);
+
+  for (size_t i = 0; i < meshes3d.size(); ++i) {
+    Mesh3D &m = meshes3d[i];
+    if (!m.particle.enabled)
+      continue;
+    if (!m.particleRuntime.prewarmed)
+      ilmeee::StepParticleEmitter(m.particle, m.particleRuntime,
+                                  GetMesh3DWorldPosition(i), 0.0f, m.objectId);
+    ilmeee::BuildParticleBillboards(m.particle, m.particleRuntime, camPos,
+                                    camRight, camUp, camForward,
+                                    particleAlphaScratch_, particleAddScratch_);
+  }
+
+  const size_t alphaCount = particleAlphaScratch_.size();
+  const size_t addCount = particleAddScratch_.size();
+  const size_t total = alphaCount + addCount;
+  if (total == 0)
+    return;
+
+  const VkDeviceSize bytes =
+      (VkDeviceSize)total * sizeof(ilmeee::ParticleVertex);
+  if (bytes > particleVertexCapacity) {
+    if (particleVertexBuffer != VK_NULL_HANDLE)
+      vkDestroyBuffer(device, particleVertexBuffer, nullptr);
+    if (particleVertexMemory != VK_NULL_HANDLE)
+      vkFreeMemory(device, particleVertexMemory, nullptr);
+    const VkDeviceSize allocBytes = std::max(bytes, (VkDeviceSize)(64 * 1024));
+    VkBufferCreateInfo bi{};
+    bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bi.size = allocBytes;
+    bi.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+    bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    VK_CHECK_RESULT(vkCreateBuffer(device, &bi, nullptr, &particleVertexBuffer));
+    VkMemoryRequirements mr;
+    vkGetBufferMemoryRequirements(device, particleVertexBuffer, &mr);
+    VkMemoryAllocateInfo ai{};
+    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    ai.allocationSize = mr.size;
+    ai.memoryTypeIndex = findMemoryType(
+        mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                               VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    VK_CHECK_RESULT(
+        vkAllocateMemory(device, &ai, nullptr, &particleVertexMemory));
+    VK_CHECK_RESULT(
+        vkBindBufferMemory(device, particleVertexBuffer, particleVertexMemory, 0));
+    particleVertexCapacity = allocBytes;
+  }
+
+  void *dst = nullptr;
+  VK_CHECK_RESULT(vkMapMemory(device, particleVertexMemory, 0, bytes, 0, &dst));
+  auto *out = static_cast<ilmeee::ParticleVertex *>(dst);
+  if (alphaCount > 0)
+    std::memcpy(out, particleAlphaScratch_.data(),
+                alphaCount * sizeof(ilmeee::ParticleVertex));
+  if (addCount > 0)
+    std::memcpy(out + alphaCount, particleAddScratch_.data(),
+                addCount * sizeof(ilmeee::ParticleVertex));
+  vkUnmapMemory(device, particleVertexMemory);
+
+  const VkDeviceSize offsets[] = {0};
+  vkCmdBindVertexBuffers(cmd, 0, 1, &particleVertexBuffer, offsets);
+  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                          particlePipelineLayout, 0, 1, &meshSceneSet, 0,
+                          nullptr);
+
+  if (alphaCount > 0) {
+    const float additiveFlag = 0.0f;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                      particleAlphaPipeline);
+    vkCmdPushConstants(cmd, particlePipelineLayout,
+                       VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(float),
+                       &additiveFlag);
+    vkCmdDraw(cmd, (uint32_t)alphaCount, 1, 0, 0);
+  }
+  if (addCount > 0) {
+    const float additiveFlag = 1.0f;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                      particleAdditivePipeline);
+    vkCmdPushConstants(cmd, particlePipelineLayout,
+                       VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(float),
+                       &additiveFlag);
+    vkCmdDraw(cmd, (uint32_t)addCount, 1, (uint32_t)alphaCount, 0);
+  }
+}
+
+void SceneRenderer::UpdateParticles(float deltaSeconds) {
+  for (size_t i = 0; i < meshes3d.size(); ++i) {
+    Mesh3D &m = meshes3d[i];
+    if (!m.particle.enabled && m.particleRuntime.particles.empty())
+      continue;
+    ilmeee::StepParticleEmitter(m.particle, m.particleRuntime,
+                                GetMesh3DWorldPosition(i), deltaSeconds,
+                                m.objectId);
+  }
+}
+
+void SceneRenderer::ResetParticles() {
+  for (auto &m : meshes3d)
+    m.particleRuntime.Reset(m.objectId);
+}
+
+void SceneRenderer::BurstParticles(size_t i, int count) {
+  if (i >= meshes3d.size())
+    return;
+  Mesh3D &m = meshes3d[i];
+  ilmeee::BurstParticleEmitter(m.particle, m.particleRuntime,
+                               GetMesh3DWorldPosition(i), count, m.objectId);
+}
+
+void SceneRenderer::ClearParticles(size_t i) {
+  if (i >= meshes3d.size())
+    return;
+  meshes3d[i].particleRuntime.particles.clear();
+  meshes3d[i].particleRuntime.spawnAccum = 0.0f;
+}
+
+bool SceneRenderer::LoadParticleEmitter(const std::string &name,
+                                        std::string_view preset) {
+  if (!LoadCube(name, 0.25f))
+    return false;
+  Mesh3D &m = meshes3d.back();
+  m.visible = false;
+  if (!ilmeee::ApplyParticlePreset(m.particle, preset)) {
+    m.particle = {};
+    m.particle.enabled = true;
+  }
+  m.particleRuntime.Reset(m.objectId);
+  return true;
+}
+
 // Shared 3D world recording for both the editor view and the player-camera
 // preview. Sprites and the 2D overlay are editor-only and handled elsewhere.
 void SceneRenderer::RecordWorld(VkCommandBuffer cmd, const glm::mat4 &view3d,
                                 const glm::mat4 &proj3d, WorldView viewKind) {
   const bool editor = viewKind == WorldView::Editor;
   glm::mat4 vp3d = proj3d * view3d;
-  // The sun disc is a sky decoration: no sky in an orthographic view.
-  if (editor && sunVisible && proj3d[3][3] != 1.0f && sun.pipeline != VK_NULL_HANDLE)
+  // The sun disc is a sky decoration: no sky in an orthographic view, and fog
+  // hides everything that far away.
+  if (editor && sunVisible && !fog.enabled && proj3d[3][3] != 1.0f && sun.pipeline != VK_NULL_HANDLE)
     DrawSun(cmd, vp3d);
   if (editor && grid3dVisible && grid3d.pipeline != VK_NULL_HANDLE)
     DrawGrid3D(cmd, view3d, proj3d);
   if (!meshes3d.empty() && meshPipeline != VK_NULL_HANDLE)
-    DrawMeshes(cmd, vp3d, /*drawMarkers=*/editor, editor && wireframe);
+    DrawMeshes(cmd, view3d, proj3d, /*drawMarkers=*/editor, editor && wireframe);
+  if (!meshes3d.empty() && particleAlphaPipeline != VK_NULL_HANDLE)
+    DrawParticles(cmd, view3d, proj3d);
   if (editor && gizmoVisible && gizmoPipeline != VK_NULL_HANDLE)
     DrawGizmos(cmd, vp3d);
 }
@@ -5014,10 +5416,32 @@ void SceneRenderer::EnsureBloomPass() {
     Debug::Log("Bloom disabled: " + error, Debug::LogLevel::WARNING);
 }
 
+void SceneRenderer::EnsurePostProcessPass() {
+  if (postProcessInitTried || device == VK_NULL_HANDLE)
+    return;
+  postProcessInitTried = true;
+  std::string error;
+  if (!postProcessPass.Init(
+          device, offscreen.format,
+          [this](const std::string &path) { return LoadShader(path); },
+          [this](uint32_t bits, VkMemoryPropertyFlags flags) {
+            return findMemoryType(bits, flags);
+          },
+          &error))
+    Debug::Log("Post-process disabled: " + error, Debug::LogLevel::WARNING);
+}
+
+float SceneRenderer::CurrentPostProcessTime() const {
+  using Clock = std::chrono::steady_clock;
+  static const Clock::time_point start = Clock::now();
+  const double sec = std::chrono::duration<double>(Clock::now() - start).count();
+  return static_cast<float>(std::fmod(sec, 3600.0));
+}
+
 void SceneRenderer::SubmitOffscreenPass(
     const Offscreen &target, int w, int h,
     const std::function<void(VkCommandBuffer)> &record, bool applyBloom,
-    const std::function<void(VkCommandBuffer)> &after) {
+    const std::function<void(VkCommandBuffer)> &after, bool applyPostProcess) {
   VkCommandBuffer cmd = AcquireOffscreenCmd();
   if (cmd == VK_NULL_HANDLE)
     return;
@@ -5026,7 +5450,7 @@ void SceneRenderer::SubmitOffscreenPass(
   VkCommandBufferBeginInfo beginInfo{};
   beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
   beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-  vkBeginCommandBuffer(cmd, &beginInfo);
+  VK_CHECK_RESULT(vkBeginCommandBuffer(cmd, &beginInfo));
   RecordDynamicTextureUploads(cmd);
 
   VkRenderPassBeginInfo rp{};
@@ -5036,7 +5460,8 @@ void SceneRenderer::SubmitOffscreenPass(
   rp.renderArea.offset = {0, 0};
   rp.renderArea.extent = {(uint32_t)w, (uint32_t)h};
   VkClearValue clears[2];
-  clears[0].color = {{bgColor.x, bgColor.y, bgColor.z, bgColor.w}};
+  const glm::vec4 clear = GetClearColor();
+  clears[0].color = {{clear.x, clear.y, clear.z, clear.w}};
   clears[1].depthStencil = {1.0f, 0};
   rp.clearValueCount = 2;
   rp.pClearValues = clears;
@@ -5064,9 +5489,14 @@ void SceneRenderer::SubmitOffscreenPass(
     bloomPass.Record(cmd, target.view, w, h, bloom);
 #endif
   }
+  if (applyPostProcess && postProcess.Active()) {
+    EnsurePostProcessPass();
+    postProcessPass.Record(cmd, target.image, target.view, w, h, postProcess,
+                           CurrentPostProcessTime());
+  }
   if (after)
     after(cmd);
-  vkEndCommandBuffer(cmd);
+  VK_CHECK_RESULT(vkEndCommandBuffer(cmd));
   SubmitOffscreenCommands(cmd);
 }
 
@@ -5080,7 +5510,7 @@ bool SceneRenderer::RenderGameView() {
   SubmitOffscreenPass(
       offscreen, width, height,
       [&](VkCommandBuffer cmd) { RecordWorld(cmd, view, proj, WorldView::Game); },
-      /*bloom=*/true);
+      /*bloom=*/true, {}, /*applyPostProcess=*/true);
   return true;
 }
 
@@ -5152,7 +5582,8 @@ bool SceneRenderer::RenderXrEye(uint32_t eye, const glm::mat4 &view,
                              VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
                                  VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                              0, 0, nullptr, 0, nullptr, 2, out);
-      });
+      },
+      /*applyPostProcess=*/true);
   return true;
 }
 
@@ -5199,7 +5630,7 @@ bool SceneRenderer::ReadbackOffscreenImage(VkImage image, int w, int h,
     vkDestroyBuffer(device, buffer, nullptr);
     return false;
   }
-  vkBindBufferMemory(device, buffer, memory, 0);
+  VK_CHECK_RESULT(vkBindBufferMemory(device, buffer, memory, 0));
 
   VkCommandBufferAllocateInfo alloc{};
   alloc.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
@@ -5207,11 +5638,11 @@ bool SceneRenderer::ReadbackOffscreenImage(VkImage image, int w, int h,
   alloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
   alloc.commandBufferCount = 1;
   VkCommandBuffer cmd;
-  vkAllocateCommandBuffers(device, &alloc, &cmd);
+  VK_CHECK_RESULT(vkAllocateCommandBuffers(device, &alloc, &cmd));
   VkCommandBufferBeginInfo begin{};
   begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
   begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-  vkBeginCommandBuffer(cmd, &begin);
+  VK_CHECK_RESULT(vkBeginCommandBuffer(cmd, &begin));
 
   // The render pass leaves the image SHADER_READ_ONLY; borrow it as a copy
   // source and hand it back in the same layout.
@@ -5244,17 +5675,17 @@ bool SceneRenderer::ReadbackOffscreenImage(VkImage image, int w, int h,
                        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0,
                        nullptr, 1, &back);
 
-  vkEndCommandBuffer(cmd);
+  VK_CHECK_RESULT(vkEndCommandBuffer(cmd));
   VkSubmitInfo submit{};
   submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
   submit.commandBufferCount = 1;
   submit.pCommandBuffers = &cmd;
-  vkQueueSubmit(graphicsQueue, 1, &submit, VK_NULL_HANDLE);
-  vkQueueWaitIdle(graphicsQueue);
+  VK_CHECK_RESULT(vkQueueSubmit(graphicsQueue, 1, &submit, VK_NULL_HANDLE));
+  VK_CHECK_RESULT(vkQueueWaitIdle(graphicsQueue));
   vkFreeCommandBuffers(device, commandPool, 1, &cmd);
 
   void *mapped = nullptr;
-  vkMapMemory(device, memory, 0, size, 0, &mapped);
+  VK_CHECK_RESULT(vkMapMemory(device, memory, 0, size, 0, &mapped));
   const uint8_t *src = static_cast<const uint8_t *>(mapped);
   if (!flipY) {
     rgba.assign(src, src + size);
@@ -5284,7 +5715,8 @@ bool SceneRenderer::ReadbackViewport(std::vector<uint8_t> &rgba,
 bool SceneRenderer::RenderSpectatorView(const glm::mat4 &view,
                                         const glm::mat4 &proj, int w, int h,
                                         bool editorOverlays, bool applyBloom,
-                                        std::vector<uint8_t> &outRgba) {
+                                        std::vector<uint8_t> &outRgba,
+                                        bool applyPostProcess) {
   if (device == VK_NULL_HANDLE || w <= 0 || h <= 0)
     return false;
   WaitOffscreenWork();
@@ -5303,7 +5735,7 @@ bool SceneRenderer::RenderSpectatorView(const glm::mat4 &view,
   SubmitOffscreenPass(
       spectator, w, h,
       [&](VkCommandBuffer cmd) { RecordWorld(cmd, view, proj, mode); },
-      applyBloom);
+      applyBloom, {}, applyPostProcess);
   return ReadbackOffscreenImage(spectator.image, w, h, outRgba,
                                 /*flipY=*/true);
 }
@@ -5338,7 +5770,7 @@ void SceneRenderer::RenderPlayerCameraPreview() {
   SubmitOffscreenPass(
       preview, previewWidth, previewHeight,
       [&](VkCommandBuffer cmd) { RecordWorld(cmd, view, proj, WorldView::Game); },
-      /*bloom=*/true);
+      /*bloom=*/true, {}, /*applyPostProcess=*/true);
 }
 
 VkDescriptorSet SceneRenderer::GetPlayerCameraPreviewDescriptor() const {
@@ -5358,7 +5790,7 @@ VkDescriptorSet SceneRenderer::RenderCinematicPreview() {
   SubmitOffscreenPass(
       cinematicPreview, kWidth, kHeight,
       [&](VkCommandBuffer cmd) { RecordWorld(cmd, view, proj, WorldView::Game); },
-      /*bloom=*/true);
+      /*bloom=*/true, {}, /*applyPostProcess=*/true);
   return cinematicPreview.descriptorSet;
 }
 

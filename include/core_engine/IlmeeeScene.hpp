@@ -74,6 +74,13 @@
 //   -- v1.22 after bloom, sparse per-entity render overrides: uint32 count,
 //      per override: uint32 entityIndex, uint32 flags (1 hidden),
 //      vec3 tint. Entities not listed are visible with tint (1,1,1). --
+//   -- v1.23 after the overrides, fog: uint32 flags (1 enabled, 2 heightFog),
+//      uint32 mode (0 linear, 1 exponential, 2 exponential squared),
+//      vec3 color, float32 density, start, end, heightDensity, heightBase,
+//      heightFalloff --
+//   -- v1.24 after fog, sparse per-entity faces: uint32 count, per face:
+//      uint32 entityIndex, string expressions, uint32 weightCount,
+//      per weight: string blendShape, float32 weight --
 //
 // Why a custom binary container instead of JSON: scenes will get big
 // (lots of meshes, transforms, hierarchy, per-instance overrides), and
@@ -92,6 +99,8 @@
 #include "MovementScript.hpp"
 #include "NprSettings.hpp"
 #include "BloomSettings.hpp"
+#include "FogSettings.hpp"
+#include "SceneEnvironment.hpp"
 #include "NativeScriptTypes.hpp"
 #include "Physics.hpp"
 #include "SkeletalAnimation.hpp"
@@ -110,7 +119,7 @@ namespace ilmeee {
 // Newest minor version this code reads and writes. A newer file is refused:
 // its extra per-entity fields would be misread as the next entity (garbage
 // counts → huge allocations), e.g. an old Android player with a new scene.
-constexpr uint16_t kSceneFormatMinor = 22; // v1.22: visible + tint
+constexpr uint16_t kSceneFormatMinor = 25; // v1.25: named settings
 
 enum class PrimitiveKind : uint8_t {
   ExternalObj = 0,
@@ -187,8 +196,11 @@ struct SceneEntity {
   VideoPlayerComponent video;
   // v1.11 Dialog component (any entity may carry it).
   DialogComponent dialog;
+  // v1.25 named-block Particle Emitter component (any entity may carry it).
+  ParticleEmitterComponent particle;
   // v1.12: editable animation clip asset, shared by editor and players.
   AnimationComponent animation;
+  FaceComponent face; // v1.24: expression presets, starting blend shapes
   SpringBoneComponent springBones; // v1.17, PMX/skinned meshes only
   RigidBodyComponent rigidBody;    // v1.18
   ColliderComponent collider;      // v1.18
@@ -211,12 +223,10 @@ struct SceneEntity {
   bool uiVisible = true; // v1.11
 };
 
-struct IlmeeeScene {
+struct IlmeeeScene : SceneEnvironment {
   std::vector<SceneEntity> entities;
-  // v1.4. Default matches SceneRenderer's, so older files look unchanged.
-  glm::vec4 backgroundColor{0.2f, 0.2f, 0.2f, 1.0f};
-  NprSettings npr; // v1.15; default off, so older files look unchanged
-  BloomSettings bloom; // v1.21; default off
+  SceneEnvironment &Environment() { return *this; }
+  const SceneEnvironment &Environment() const { return *this; }
 };
 
 namespace detail {
@@ -533,6 +543,51 @@ inline bool WriteSceneContainer(std::ostream &f, const IlmeeeScene &scene,
     detail::WriteU32(f, scene.entities[i].visible ? 0u : 1u);
     detail::WriteVec3(f, scene.entities[i].tint);
   }
+
+  // Version 1.23: fog
+  const FogSettings &fog = scene.fog;
+  detail::WriteU32(f, fog.PackFlags());
+  detail::WriteU32(f, (uint32_t)fog.mode);
+  detail::WriteVec3(f, fog.color);
+  detail::WriteF32(f, fog.density);
+  detail::WriteF32(f, fog.start);
+  detail::WriteF32(f, fog.end);
+  detail::WriteF32(f, fog.heightDensity);
+  detail::WriteF32(f, fog.heightBase);
+  detail::WriteF32(f, fog.heightFalloff);
+
+  // Version 1.24: sparse character faces
+  uint32_t faces = 0;
+  for (const auto &e : scene.entities)
+    faces += e.face.Empty() ? 0u : 1u;
+  detail::WriteU32(f, faces);
+  for (uint32_t i = 0; i < (uint32_t)scene.entities.size(); ++i) {
+    const FaceComponent &face = scene.entities[i].face;
+    if (face.Empty())
+      continue;
+    detail::WriteU32(f, i);
+    detail::WriteString(f, face.expressions);
+    detail::WriteU32(f, (uint32_t)face.weights.size());
+    for (const auto &[name, weight] : face.weights) {
+      detail::WriteString(f, name);
+      detail::WriteF32(f, weight);
+    }
+  }
+
+  // Version 1.25: named settings that differ from their defaults
+  std::vector<std::pair<int32_t, ParamText>> named;
+  for (auto &p : ChangedNamedSettings(scene))
+    named.emplace_back(-1, std::move(p));
+  for (size_t i = 0; i < scene.entities.size(); ++i)
+    for (auto &p : ChangedNamedObjectSettings(scene.entities[i]))
+      named.emplace_back((int32_t)i, std::move(p));
+  detail::WriteU32(f, (uint32_t)named.size());
+  for (const auto &[owner, p] : named) {
+    detail::WriteBytes(f, &owner, 4);
+    detail::WriteString(f, p.name);
+    detail::WriteU32(f, (uint32_t)p.value.size());
+    detail::WriteBytes(f, p.value.data(), p.value.size());
+  }
   return f.good();
 }
 
@@ -825,14 +880,12 @@ inline bool ReadSceneContainer(std::istream &f, IlmeeeScene &out,
     out.entities.push_back(std::move(e));
   }
 
-  out.backgroundColor = IlmeeeScene().backgroundColor;
+  out.Environment() = SceneEnvironment{};
   if (minor >= 4) {
     for (int c = 0; c < 4; ++c)
       if (!detail::ReadF32(f, out.backgroundColor[c]))
         return false;
   }
-  out.npr = NprSettings();
-  out.bloom = BloomSettings();
   if (minor >= 15) {
     NprSettings &npr = out.npr;
     uint32_t flags = 0, bands = 0;
@@ -882,6 +935,70 @@ inline bool ReadSceneContainer(std::istream &f, IlmeeeScene &out,
         e.tint[c] = std::isfinite(tint[c]) ? std::clamp(tint[c], 0.0f, 8.0f)
                                            : 1.0f;
     }
+  }
+  if (minor >= 23) {
+    FogSettings &fog = out.fog;
+    uint32_t flags = 0, mode = 0;
+    if (!detail::ReadU32(f, flags) || !detail::ReadU32(f, mode) ||
+        !detail::ReadVec3(f, fog.color) || !detail::ReadF32(f, fog.density) ||
+        !detail::ReadF32(f, fog.start) || !detail::ReadF32(f, fog.end) ||
+        !detail::ReadF32(f, fog.heightDensity) ||
+        !detail::ReadF32(f, fog.heightBase) ||
+        !detail::ReadF32(f, fog.heightFalloff))
+      return false;
+    fog.UnpackFlags(flags);
+    fog.mode = (FogMode)mode;
+    fog.Clamp();
+  }
+  if (minor >= 24) {
+    uint32_t count = 0;
+    if (!detail::ReadU32(f, count) || count > out.entities.size())
+      return false;
+    for (uint32_t k = 0; k < count; ++k) {
+      uint32_t index = 0, weights = 0;
+      FaceComponent face;
+      if (!detail::ReadU32(f, index) || !detail::ReadString(f, face.expressions) ||
+          !detail::ReadU32(f, weights) || weights > 65536)
+        return false;
+      for (uint32_t w = 0; w < weights; ++w) {
+        std::string name;
+        float weight = 0.0f;
+        if (!detail::ReadString(f, name) || !detail::ReadF32(f, weight))
+          return false;
+        if (!name.empty() && std::isfinite(weight))
+          face.weights.push_back({std::move(name), std::clamp(weight, 0.0f, 1.0f)});
+      }
+      if (index < out.entities.size())
+        out.entities[index].face = std::move(face);
+    }
+  }
+  if (minor >= 25) {
+    uint32_t count = 0;
+    if (!detail::ReadU32(f, count) || count > 10000000)
+      return false;
+    for (uint32_t k = 0; k < count; ++k) {
+      int32_t owner = -1;
+      std::string name, value;
+      uint32_t size = 0;
+      if (!detail::ReadBytes(f, &owner, 4) || !detail::ReadString(f, name) ||
+          !detail::ReadU32(f, size) || size > (16u << 20))
+        return false;
+      value.resize(size);
+      if (size && !detail::ReadBytes(f, value.data(), size))
+        return false;
+      // Unknown names come from a newer engine: skipped, not an error.
+      if (owner == -1)
+        SetParamText([&](auto &&v) { SceneEnvironment::NamedFields(out, v); },
+                     name, value);
+      else if (owner >= 0 && (size_t)owner < out.entities.size())
+        SetParamText([&](auto &&v) {
+          VisitNamedObjectFields(out.entities[(size_t)owner], v);
+        }, name, value);
+    }
+    out.sun.Clamp();
+    out.postProcess.Clamp();
+    for (auto &e : out.entities)
+      e.particle.Clamp();
   }
 
   // A link that points outside the file, at itself, or into a loop would

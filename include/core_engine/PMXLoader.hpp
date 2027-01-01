@@ -6,9 +6,8 @@
 //   - https://gist.github.com/felixjones/f8a06bd48f9da9a4539f
 //
 // This loader reads geometry (vertices, indices), materials, texture
-// paths, and the full bone hierarchy. Morphs, physics bodies, and
-// joints are skipped for now — they will be implemented when animation
-// (VMD) support lands.
+// paths, the full bone hierarchy and the morphs (facial expressions).
+// Display frames, physics bodies and joints are skipped.
 
 #include "Debugger.hpp"
 #include <cstdint>
@@ -111,6 +110,51 @@ struct PMXBone {
 };
 
 // ---------------------------------------------------------------------------
+// Morph (facial expression / blend shape)
+// ---------------------------------------------------------------------------
+
+enum class MorphType : uint8_t {
+  Group = 0,
+  Vertex = 1,
+  Bone = 2,
+  UV = 3, // 4..7 move the additional UVs, which the engine does not use
+  Material = 8,
+  Flip = 9,     // PMX 2.1+
+  Impulse = 10, // PMX 2.1+
+};
+
+// Offsets are in the file's own (left-handed) space, like the vertices. Only
+// the list that belongs to `type` is filled; Material, Flip and Impulse morphs
+// are read past and stay empty.
+struct PMXMorph {
+  std::string nameJP;
+  std::string nameEN;
+  uint8_t panel = 0; // 0 hidden, 1 eyebrow, 2 eye, 3 mouth, 4 other
+  MorphType type = MorphType::Vertex;
+  struct Vertex {
+    uint32_t vertex = 0;
+    glm::vec3 offset{0.0f};
+  };
+  struct Uv {
+    uint32_t vertex = 0;
+    glm::vec2 offset{0.0f};
+  };
+  struct Bone {
+    int32_t bone = -1;
+    glm::vec3 translation{0.0f};
+    glm::vec4 rotation{0.0f, 0.0f, 0.0f, 1.0f}; // quaternion x, y, z, w
+  };
+  struct Group {
+    int32_t morph = -1;
+    float weight = 0.0f;
+  };
+  std::vector<Vertex> vertices;
+  std::vector<Uv> uvs;
+  std::vector<Bone> bones;
+  std::vector<Group> groups;
+};
+
+// ---------------------------------------------------------------------------
 // Top-level model container
 // ---------------------------------------------------------------------------
 
@@ -126,6 +170,7 @@ struct PMXModel {
   std::vector<std::string> texturePaths; // relative to .pmx directory
   std::vector<PMXMaterial> materials;
   std::vector<PMXBone> bones;
+  std::vector<PMXMorph> morphs; // empty when the morph section is damaged
 };
 
 // Load a PMX file from disk. Returns true on success, fills `out`.

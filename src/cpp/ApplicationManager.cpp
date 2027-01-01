@@ -310,8 +310,14 @@ void ApplicationManager::CleanupEngine() {
 }
 
 void ApplicationManager::CleanupWindow() {
-  // Window cleanup is handled by VulkanBase
+  if (!window)
+    return;
+  MainWindow *closing = window;
   window = nullptr;
+  // Not left to the destructor: by the time ~VulkanBase runs, the MainWindow
+  // part (OnCleanup) is already gone.
+  closing->Cleanup();
+  delete closing;
 }
 
 void ApplicationManager::CleanupSDL() {

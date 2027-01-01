@@ -50,6 +50,7 @@ add_library(main SHARED
     ${ENGINE_ROOT}/src/cpp/core_engine/WorldTextRuntime.cpp
     ${ENGINE_ROOT}/src/cpp/core_engine/SkeletalAnimation.cpp
     ${ENGINE_ROOT}/src/cpp/core_engine/AnimationRuntime.cpp
+    ${ENGINE_ROOT}/src/cpp/core_engine/CharacterAnimation.cpp
     ${ENGINE_ROOT}/src/cpp/core_engine/SpringBone.cpp
     ${ENGINE_ROOT}/src/cpp/core_engine/AnimationController.cpp
     ${ENGINE_ROOT}/src/cpp/player/PlayerMain.cpp
@@ -63,13 +64,17 @@ add_library(main SHARED
     ${ENGINE_ROOT}/src/cpp/core_engine/UserMovementScripts.cpp
     ${ENGINE_ROOT}/src/cpp/core_engine/NativeScripts.cpp
     ${ENGINE_ROOT}/src/cpp/core_engine/NativeScriptScene.cpp
+    ${ENGINE_ROOT}/src/cpp/core_engine/ParamFader.cpp
     ${ENGINE_ROOT}/src/cpp/core_engine/SceneLoader.cpp
     ${ENGINE_ROOT}/src/cpp/core_engine/Cinematic.cpp
     ${ENGINE_ROOT}/src/cpp/core_engine/SceneFlow.cpp
     ${ENGINE_ROOT}/src/cpp/core_engine/SceneRuntime.cpp
     ${ENGINE_ROOT}/src/cpp/core_engine/SceneRenderer.cpp
     ${ENGINE_ROOT}/src/cpp/core_engine/BloomPass.cpp
+    ${ENGINE_ROOT}/src/cpp/core_engine/PostProcessPass.cpp
+    ${ENGINE_ROOT}/src/cpp/core_engine/ParticleSystem.cpp
     ${ENGINE_ROOT}/src/cpp/core_engine/AudioEngine.cpp
+    ${ENGINE_ROOT}/src/cpp/core_engine/AudioFx.cpp
     ${ENGINE_ROOT}/src/cpp/core_engine/VideoDecoder.cpp
     ${ENGINE_ROOT}/src/cpp/core_engine/MediaSystem.cpp
     ${ENGINE_ROOT}/src/cpp/core_engine/AndroidMedia.cpp
@@ -106,6 +111,7 @@ target_include_directories(main PRIVATE
 set_source_files_properties(
     ${ENGINE_ROOT}/src/cpp/core_engine/SkeletalAnimation.cpp
     ${ENGINE_ROOT}/src/cpp/core_engine/AnimationRuntime.cpp
+    ${ENGINE_ROOT}/src/cpp/core_engine/CharacterAnimation.cpp
     ${ENGINE_ROOT}/src/cpp/core_engine/SpringBone.cpp
     ${ENGINE_ROOT}/src/cpp/core_engine/AnimationController.cpp
     ${ENGINE_ROOT}/src/cpp/core_engine/PhysicsWorld.cpp
@@ -115,6 +121,7 @@ set_source_files_properties(
     ${ENGINE_ROOT}/src/cpp/core_engine/VideoDecoder.cpp
     ${ENGINE_ROOT}/src/cpp/core_engine/AndroidMedia.cpp
     ${ENGINE_ROOT}/src/cpp/core_engine/AudioEngine.cpp
+    ${ENGINE_ROOT}/src/cpp/core_engine/AudioFx.cpp
     PROPERTIES COMPILE_OPTIONS "-O2")
 # No libktx on Android: textures go through stb (TextureManager fallback).
 # No FFmpeg either: .wav/.ogg decode in-engine, everything else (mp3, aac,

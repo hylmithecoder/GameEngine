@@ -230,6 +230,86 @@ struct Reader {
   }
 };
 
+// The section right after the bones. Anything out of range ends it: a model
+// with damaged morphs still loads, without them.
+bool ReadMorphs(Reader &r, const PMXModel &model, std::vector<PMXMorph> &out) {
+  const int32_t count = r.readI32();
+  if (!r.ok() || count < 0 || count > 65536)
+    return false;
+  for (int32_t i = 0; i < count; ++i) {
+    PMXMorph m;
+    m.nameJP = r.readText();
+    m.nameEN = r.readText();
+    m.panel = r.readU8();
+    const uint8_t type = r.readU8();
+    const int32_t entries = r.readI32();
+    if (!r.ok() || type > 10 || entries < 0 || entries > 10000000)
+      return false;
+    m.type = (MorphType)type;
+    // Not reserved from `entries`: a broken count must not allocate gigabytes.
+    for (int32_t k = 0; k < entries; ++k) {
+      switch (type) {
+      case 0:
+      case 9: {
+        PMXMorph::Group g;
+        g.morph = r.readMorphIndex();
+        g.weight = r.readF32();
+        if (type == 0 && g.morph >= 0 && g.morph < count)
+          m.groups.push_back(g);
+        break;
+      }
+      case 1: {
+        PMXMorph::Vertex v;
+        v.vertex = r.readVertexIndex();
+        v.offset = r.readVec3();
+        if (v.vertex < model.vertices.size())
+          m.vertices.push_back(v);
+        break;
+      }
+      case 2: {
+        PMXMorph::Bone b;
+        b.bone = r.readBoneIndex();
+        b.translation = r.readVec3();
+        b.rotation = r.readVec4();
+        if (b.bone >= 0 && (size_t)b.bone < model.bones.size())
+          m.bones.push_back(b);
+        break;
+      }
+      case 3:
+      case 4:
+      case 5:
+      case 6:
+      case 7: {
+        PMXMorph::Uv u;
+        u.vertex = r.readVertexIndex();
+        const glm::vec4 offset = r.readVec4();
+        u.offset = glm::vec2(offset);
+        if (type == 3 && u.vertex < model.vertices.size())
+          m.uvs.push_back(u);
+        break;
+      }
+      case 8: { // material: colours, edge and texture factors (28 floats)
+        r.readMatIndex();
+        r.readU8();
+        uint8_t skip[112];
+        r.readBytes(skip, sizeof skip);
+        break;
+      }
+      case 10: { // impulse on a rigid body
+        r.readRigidIndex();
+        uint8_t skip[25];
+        r.readBytes(skip, sizeof skip);
+        break;
+      }
+      }
+      if (!r.ok())
+        return false;
+    }
+    out.push_back(std::move(m));
+  }
+  return true;
+}
+
 } // namespace
 
 bool LoadPMX(const std::string &path, PMXModel &out) {
@@ -494,9 +574,16 @@ bool LoadPMX(const std::string &path, PMXModel &out) {
   }
   std::cout << "[PMX] Bones: " << boneCount << std::endl;
   r.ReadAllDetail();
-  // We stop here — morphs, display frames, rigid bodies, and joints
-  // are not parsed yet. The geometry + material + bone data is
-  // sufficient for rendering in the bind pose.
+
+  // ---- Morphs ----
+  out.morphs.clear();
+  if (!ReadMorphs(r, out, out.morphs)) {
+    std::cerr << "[PMX] Damaged morph section; loaded without facial morphs: "
+              << path << std::endl;
+    out.morphs.clear();
+  }
+  std::cout << "[PMX] Morphs: " << out.morphs.size() << std::endl;
+  // Display frames, rigid bodies and joints are not parsed.
 
   return true;
 }

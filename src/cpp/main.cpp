@@ -57,17 +57,15 @@ void SignalHandler(int signal) {
   Log("Received signal: " + string(signal_name) + " (" + to_string(signal) +
       ")");
 
-  // Set shutdown flag
-  g_shutdown_requested.store(true);
-
-  if (g_app) {
-    g_app->Shutdown();
-  }
-
-  // Give some time for cleanup
-  this_thread::sleep_for(chrono::milliseconds(100));
-
-  exit(signal);
+  // The signal interrupts the program anywhere, often inside the graphics
+  // driver, so nothing can be torn down from here: the main loop is asked to
+  // end and main() closes everything in order. A second signal does not wait.
+  if (g_shutdown_requested.exchange(true))
+    _Exit(128 + signal);
+  vkhandler::VulkanBase::RequestQuit();
+#ifdef _WIN32
+  std::signal(signal, SignalHandler); // the CRT resets it on every delivery
+#endif
 }
 
 // Setup signal handlers for Linux. Crashes (SIGSEGV, SIGABRT, ...) belong to

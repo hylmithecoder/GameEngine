@@ -5,12 +5,14 @@
 #include "GameUI.hpp"
 #include <condition_variable>
 #include <cstddef>
+#include <deque>
 #include <filesystem>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 // Temporary, per-engine-process editor history. The live snapshots stay in
@@ -49,6 +51,7 @@ public:
   std::size_t Size() const { return history_.size(); }
 
   void Clear();
+  static constexpr std::size_t kKeepSessionFiles = 20;
 
   // Everything the writer thread needs; snapshots are shared, not copied.
   struct PersistJob {
@@ -57,6 +60,7 @@ public:
     std::filesystem::path sessionFilePath;
     std::size_t cursor = 0;
     std::vector<std::shared_ptr<const Snapshot>> history;
+    std::vector<std::filesystem::path> expired; // older files of ours to remove
   };
 
 private:
@@ -70,6 +74,11 @@ private:
   std::string projectPath_;
   std::filesystem::path sessionDirectory_;
   std::filesystem::path sessionFilePath_;
+  // One folder per project for as long as the editor runs; every scene that is
+  // opened adds a numbered file, and only the newest kKeepSessionFiles stay.
+  std::unordered_map<std::string, std::filesystem::path> projectFolders_;
+  std::deque<std::filesystem::path> sessionFiles_;
+  unsigned sessionNumber_ = 0;
   std::vector<Entry> history_;
   std::size_t cursor_ = 0;
   bool active_ = false;
@@ -77,6 +86,7 @@ private:
   std::mutex writerMutex_;
   std::condition_variable writerWake_;
   std::optional<PersistJob> pendingJob_; // newest wins; older ones are skipped
+  std::vector<std::filesystem::path> expired_; // not handed to the writer yet
   bool writerStop_ = false;
   std::thread writer_;
 };

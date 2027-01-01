@@ -89,6 +89,65 @@ int main(int argc, char **argv) {
     CHECK(!ring.Finished());
   }
 
+  // 2c. Effects: off = bit for bit the input, filters cut the right side,
+  // reverb rings on, sweeps never jump.
+  {
+    const auto tone = [](float hz, size_t n) {
+      std::vector<float> s(n * 2);
+      for (size_t i = 0; i < n; ++i)
+        s[i * 2] = s[i * 2 + 1] = 0.5f * std::sin(6.2831853f * hz * (float)i / kAudioRate);
+      return s;
+    };
+    const auto loudness = [](const std::vector<float> &s, size_t from) {
+      double sum = 0;
+      for (size_t i = from; i < s.size(); ++i) sum += s[i] * s[i];
+      return std::sqrt(sum / (double)(s.size() - from));
+    };
+    const auto run = [](const AudioFx &a, const AudioFx &b, std::vector<float> s) {
+      AudioFxState state;
+      for (size_t at = 0; at < s.size(); at += 1024)
+        state.Process(at < s.size() / 2 ? a : b, s.data() + at, std::min<size_t>(512, (s.size() - at) / 2));
+      return s;
+    };
+    const auto low = tone(200, 9600), high = tone(5000, 9600);
+    CHECK(!AudioFxState{}.Active({}));
+    CHECK(run({}, {}, low) == low);
+    const AudioFx water{.lowPass = 500};
+    const AudioFx phone{.highPass = 1000};
+    CHECK(loudness(run(water, water, high), 4000) < 0.02 * loudness(high, 4000));
+    CHECK(loudness(run(water, water, low), 4000) > 0.9 * loudness(low, 4000));
+    CHECK(loudness(run(phone, phone, low), 4000) < 0.06 * loudness(low, 4000));
+    CHECK(loudness(run(phone, phone, high), 4000) > 0.95 * loudness(high, 4000));
+    const auto sweep = run({}, water, low);
+    float jump = 0, own = 0;
+    for (size_t i = 2; i < low.size(); ++i) {
+      jump = std::max(jump, std::fabs(sweep[i] - sweep[i - 2]));
+      own = std::max(own, std::fabs(low[i] - low[i - 2]));
+    }
+    CHECK(jump < own * 1.5f); // no click where the filter comes in
+    AudioFxState echo;
+    std::vector<float> click(1024, 0.0f);
+    click[0] = click[1] = 1.0f;
+    echo.Process({.reverb = 1.0f}, click.data(), 512);
+    CHECK(echo.TailFrames() > kAudioRate / 2 && echo.TailFrames() <= 8u * kAudioRate);
+    double later = 0;
+    for (int i = 0; i < 20; ++i) {
+      std::fill(click.begin(), click.end(), 0.0f);
+      echo.Process({.reverb = 1.0f}, click.data(), 512);
+      later += loudness(click, 0);
+    }
+    CHECK(later > 1e-4 && std::isfinite(later));
+
+    AudioMixSettings mix;
+    mix.bus[0].volume = 0.5f;
+    mix.bus[1] = {0.5f, {.pitch = 0.5f, .lowPass = 800, .reverb = 0.5f}};
+    const auto out = MixAudio({.pitch = 0.5f, .lowPass = 2000, .reverb = 0.5f}, mix, 1);
+    CHECK(out.volume == 0.25f && out.fx.pitch == 0.25f && out.fx.lowPass == 800);
+    CHECK(std::fabs(out.fx.reverb - 0.75f) < 1e-5f);
+    CHECK(MixAudio({}, {}, 2).fx == AudioFx{});
+    CHECK(FindAudioBus("Music") == 1 && FindAudioBus("x") == -1);
+  }
+
   // 2b. 3D processing: a source right beside the listener is heard in the
   // right ear only; ITD delays the far ear; ramps start from the target.
   {
@@ -172,6 +231,23 @@ int main(int argc, char **argv) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
       }
       CHECK(!engine.IsVoiceActive(v));
+      // Pitch: twice as fast = over in half the time; 0 = holds its place.
+      const auto seconds = [&](float pitch, double limit) {
+        const VoiceId p = engine.PlayClip(clip, false);
+        engine.SetVoiceFx(p, {.pitch = pitch});
+        const auto from = std::chrono::steady_clock::now();
+        double t = 0;
+        while (engine.IsVoiceActive(p) && t < limit) {
+          engine.Update();
+          std::this_thread::sleep_for(std::chrono::milliseconds(5));
+          t = std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count();
+        }
+        engine.StopVoice(p);
+        return t;
+      };
+      const double fast = seconds(2.0f, 3), slow = seconds(0.5f, 3);
+      CHECK(fast > 0.15 && fast < 0.45 && slow > 0.8 && slow < 1.5);
+      CHECK(seconds(0.0f, 0.8) >= 0.8);
     } else {
       std::fprintf(stderr, "  (no audio device; run with "
                            "SDL_AUDIODRIVER=dummy for voice checks)\n");

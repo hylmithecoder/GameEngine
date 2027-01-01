@@ -47,6 +47,7 @@ void MainWindow::RenderAnimationInspector(size_t index) {
   auto &animation = mesh.animation;
   if (Button(LC_PENCIL " Edit Clip")) OpenAnimationEditor(index);
   if (Button(LC_FOOTPRINTS " Locomotion Controller")) OpenAnimationController(index);
+  if (Button(LC_SMILE " Face & Expressions")) showCharacter = true;
   BeginDisabled(SceneStructureLocked());
   if (Button(LC_FOLDER_OPEN " Choose Controller...")) {
     const auto path = Browse("Animation Controller", "ilmeeecontroller");

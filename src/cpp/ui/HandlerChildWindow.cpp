@@ -29,21 +29,24 @@
 static const char *kSpawnNames[] = {"Cube",   "Sphere",       "Plane",
                                     "Light",  "Camera",       "Audio Source",
                                     "Video Screen", "Text (3D)", "Sprite",
-                                    "Canvas"};
+                                    "Particle Emitter", "Canvas"};
 // Icons of the create menu, same order as kSpawnNames.
 static const char *kSpawnIcons[] = {LC_BOX,      LC_CIRCLE, LC_SQUARE,
                                     LC_LIGHTBULB, LC_CAMERA, LC_VOLUME_2,
                                     LC_VIDEO,    LC_TYPE,   LC_IMAGE,
-                                    LC_APP_WINDOW};
+                                    LC_SPARKLES, LC_APP_WINDOW};
 static std::string SpawnLabel(int kind) {
   return std::string(kSpawnIcons[kind]) + " " + kSpawnNames[kind];
 }
 // Scene objects SpawnSceneObject can create; the entry after them is Canvas.
-static constexpr int kSpawnObjectCount = 9;
+static constexpr int kSpawnObjectCount = 10;
 static constexpr int kSpawnSprite = 8;
+static constexpr int kSpawnParticle = 9;
 // Create-menu order: 2D projects list the Sprite first.
 static int SpawnKindAt(int row, bool is2D) {
-  return !is2D ? row : row == 0 ? kSpawnSprite : row - 1;
+  if (!is2D) return row;
+  if (row == 0) return kSpawnSprite;
+  return row <= kSpawnSprite ? row - 1 : row;
 }
 
 namespace {
@@ -339,6 +342,8 @@ int MainWindow::SpawnSceneObject(int kind, int parent,
     ok = sceneRenderer->LoadScreen(name);
   else if (kind == kSpawnSprite)
     ok = sceneRenderer->LoadSprite(name);
+  else if (kind == kSpawnParticle)
+    ok = sceneRenderer->LoadParticleEmitter(name, "dust");
   else
     ok = sceneRenderer->LoadWorldText(name);
   if (!ok)
@@ -1865,6 +1870,22 @@ void MainWindow::RenderInspectorWindow() {
         TextDisabled("fading to silent at Max, panned left/right.");
       }
       TextDisabled("Local, external, or http(s):// stream URL (not converted on Android).");
+      int bus = a.bus - 1;
+      if (Combo("Bus##audio", &bus, ilmeee::kAudioBusLabels + 1,
+                ilmeee::kAudioBusCount - 1)) {
+        a.bus = bus + 1;
+        record = true;
+      }
+      SameLine();
+      if (SmallButton("Mixer..."))
+        showAudioMixer = true;
+      if (TreeNodeEx("Effects##audio", a.fx == ilmeee::AudioFx{}
+                                           ? 0
+                                           : ImGuiTreeNodeFlags_DefaultOpen)) {
+        AudioFxEditor(a.fx, record);
+        TreePop();
+      }
+      media.SetPreviewFx(a.fx);
       if (record)
         RecordEditorHistory();
     }
@@ -1926,6 +1947,84 @@ void MainWindow::RenderInspectorWindow() {
 
   if (meshSelected && sceneRenderer->meshes3d[meshIdx].dialog.enabled)
     RenderDialogInspector(static_cast<size_t>(meshIdx));
+
+  // Particle Emitter component (if attached)
+  if (meshSelected && sceneRenderer->meshes3d[meshIdx].particle.enabled) {
+    auto &mesh = sceneRenderer->meshes3d[meshIdx];
+    auto &p = mesh.particle;
+    bool keep = true;
+    if (CollapsingHeader(LC_SPARKLES " Particle Emitter", &keep,
+                         ImGuiTreeNodeFlags_DefaultOpen)) {
+      bool record = false;
+      const auto track = [&](bool edited) {
+        (void)edited;
+        record |= IsItemDeactivatedAfterEdit();
+      };
+      for (size_t k = 0; k < std::size(ilmeee::kParticlePresets); ++k) {
+        if (k)
+          SameLine();
+        const auto &preset = ilmeee::kParticlePresets[k];
+        PushID(preset.id);
+        if (SmallButton(preset.label)) {
+          p = preset.settings;
+          mesh.particleRuntime.Reset(mesh.objectId);
+          record = true;
+        }
+        PopID();
+        if (IsItemHovered())
+          SetTooltip("%s", preset.tooltip);
+      }
+      SameLine();
+      if (SmallButton("Restart##pt"))
+        mesh.particleRuntime.Reset(mesh.objectId);
+
+      record |= Checkbox("Playing##pt", &p.playing);
+      SameLine();
+      record |= Checkbox("Prewarm##pt", &p.prewarm);
+      SameLine();
+      record |= Checkbox("Additive##pt", &p.additive);
+
+      track(SliderFloat("Rate##pt", &p.rate, 0.0f, 200.0f, "%.1f /s",
+                        ImGuiSliderFlags_AlwaysClamp));
+      track(SliderInt("Max Particles##pt", &p.maxParticles, 1, 2048));
+      track(SliderFloat("Lifetime##pt", &p.lifetime, 0.1f, 20.0f, "%.2f s",
+                        ImGuiSliderFlags_AlwaysClamp));
+      track(SliderFloat("Variance##pt", &p.lifetimeVariance, 0.0f, 0.9f, "%.2f",
+                        ImGuiSliderFlags_AlwaysClamp));
+      track(DragFloat3("Spawn Box##pt", &p.boxSize.x, 0.05f, 0.0f, 100.0f,
+                       "%.2f"));
+      track(DragFloat3("Velocity##pt", &p.velocity.x, 0.02f, -50.0f, 50.0f,
+                       "%.2f"));
+      track(SliderFloat("Spread##pt", &p.velocitySpread, 0.0f, 5.0f, "%.2f",
+                        ImGuiSliderFlags_AlwaysClamp));
+      track(SliderFloat("Gravity##pt", &p.gravity, -10.0f, 10.0f, "%.2f"));
+      track(SliderFloat("Turbulence##pt", &p.turbulence, 0.0f, 5.0f, "%.2f",
+                        ImGuiSliderFlags_AlwaysClamp));
+      track(SliderFloat("Size Start##pt", &p.sizeStart, 0.005f, 6.0f, "%.3f",
+                        ImGuiSliderFlags_Logarithmic |
+                            ImGuiSliderFlags_AlwaysClamp));
+      track(SliderFloat("Size End##pt", &p.sizeEnd, 0.005f, 8.0f, "%.3f",
+                        ImGuiSliderFlags_Logarithmic |
+                            ImGuiSliderFlags_AlwaysClamp));
+      track(ColorEdit4("Color Start##pt", &p.colorStart.x,
+                       ImGuiColorEditFlags_AlphaBar |
+                           ImGuiColorEditFlags_AlphaPreviewHalf));
+      track(ColorEdit4("Color End##pt", &p.colorEnd.x,
+                       ImGuiColorEditFlags_AlphaBar |
+                           ImGuiColorEditFlags_AlphaPreviewHalf));
+      track(SliderFloat("Softness##pt", &p.softness, 0.05f, 1.0f, "%.2f",
+                        ImGuiSliderFlags_AlwaysClamp));
+      track(SliderFloat("Spin##pt", &p.spin, -5.0f, 5.0f, "%.2f"));
+      p.Clamp();
+      if (record)
+        RecordEditorHistory();
+    }
+    if (!keep) {
+      p.enabled = false;
+      mesh.particleRuntime.Reset(mesh.objectId);
+      RecordEditorHistory();
+    }
+  }
 
   if (meshSelected) RenderNativeScriptInspector(static_cast<size_t>(meshIdx));
 
@@ -1990,6 +2089,20 @@ void MainWindow::RenderInspectorWindow() {
     if (Selectable(LC_MESSAGE_SQUARE_TEXT " Dialog")) {
       if (meshSelected) {
         sceneRenderer->meshes3d[meshIdx].dialog.enabled = true;
+        RecordEditorHistory();
+      }
+    }
+    EndDisabled();
+    BeginDisabled(meshSelected &&
+                  sceneRenderer->meshes3d[meshIdx].particle.enabled);
+    if (Selectable(LC_SPARKLES " Particle Emitter")) {
+      if (meshSelected) {
+        auto &m = sceneRenderer->meshes3d[meshIdx];
+        if (m.particle == ilmeee::ParticleEmitterComponent{})
+          ilmeee::ApplyParticlePreset(m.particle, "dust");
+        else
+          m.particle.enabled = true;
+        m.particleRuntime.Reset(m.objectId);
         RecordEditorHistory();
       }
     }
@@ -3834,8 +3947,10 @@ void MainWindow::RenderMenuBar() {
       MenuItem(ICON_UI_EXPLORER " Explorer", nullptr, &showExplorer);
       MenuItem(ICON_UI_CONSOLE " Console", "Ctrl+2", &showConsole);
       MenuItem(ICON_UI_ANIMATION " Animation", nullptr, &showAnimation);
+      MenuItem(LC_SMILE " Character", nullptr, &showCharacter);
       MenuItem(LC_VIDEO " Cinematic", nullptr, &showCinematic);
       MenuItem(ICON_UI_LIGHTING " Lighting", nullptr, &showLighting);
+      MenuItem(LC_VOLUME_2 " Audio Mixer", nullptr, &showAudioMixer);
       MenuItem(ICON_UI_DEVICE " Device Monitor", nullptr, &showDeviceMonitor);
       MenuItem(LC_EYE " VR Preview", nullptr, &showXrPanel);
       MenuItem(LC_USERS " Realtime Collab", nullptr, &showCollab);

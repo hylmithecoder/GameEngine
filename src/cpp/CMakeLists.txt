@@ -28,6 +28,9 @@ set(MAIN_PROJECT_SOURCE
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/CollabChatPanel.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/AcpPanel.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/LightingPanel.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/EffectsPanel.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/McpEffects.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/CharacterPanel.cpp
     # ${CMAKE_CURRENT_SOURCE_DIR}/RocketInterfaces.cpp
     # ${CMAKE_CURRENT_SOURCE_DIR}/SimpleRenderer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ApplicationManager.cpp
@@ -53,11 +56,14 @@ set(MAIN_PROJECT_SOURCE
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/SceneSerializer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/SceneRenderer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/BloomPass.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/PostProcessPass.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/ParticleSystem.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/SkeletalAnimation.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/AnimationAuthoring.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/AnimationTooling.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/AnimationPreview.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/AnimationRuntime.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/CharacterAnimation.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/SpringBone.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/CharacterGenerator.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/CharacterSculpt.cpp
@@ -65,6 +71,7 @@ set(MAIN_PROJECT_SOURCE
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/CharacterPaint.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/AnimationController.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/AudioEngine.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/AudioFx.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/VoiceCodec.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/VoiceChat.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/VideoDecoder.cpp
@@ -85,6 +92,7 @@ set(MAIN_PROJECT_SOURCE
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/ScriptWorkspace.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/NativeScripts.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/NativeScriptScene.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/ParamFader.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/GameBuilder.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/ModelDependencies.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/EditorSessionHistory.cpp

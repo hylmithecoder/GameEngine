@@ -9,6 +9,7 @@
 // Clip paths are relative to the project (game) root when the file lives
 // inside it, absolute otherwise (a built game only ships project files).
 
+#include "AudioFx.hpp"
 #include <string>
 
 namespace ilmeee {
@@ -24,6 +25,13 @@ struct AudioSourceComponent {
   bool spatial = true;
   float minDistance = 1.0f;
   float maxDistance = 20.0f;
+  // Scene v1.25, saved by name (SceneParams.hpp).
+  int bus = (int)AudioBus::Sfx; // AudioBus, Music..Ambience
+  AudioFx fx;
+  template <class S, class V> static void Fields(S &s, V &&v) {
+    v("bus", s.bus, 1.0f, (float)(kAudioBusCount - 1));
+    AudioFx::Fields(s.fx, v);
+  }
 };
 
 struct VideoPlayerComponent {

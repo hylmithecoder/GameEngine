@@ -672,6 +672,102 @@ public:
   CHECK(world.log ==
         (std::vector<std::string>{"trig_exit:400", "col_exit:300"}));
   runtime.Stop();
+  // API 12: a character's face and body, and the end of a clip.
+  {
+    Write(project / "assets/scripts/Actor.hpp", R"cpp(
+#pragma once
+#include <core_engine/core/Component.hpp>
+class Actor : public Component {
+public:
+  ObjectRef<CharacterGameObject> model;
+  void DescribeProperties(ScriptProperties &p) override { p.Field("Model", model); }
+  void Start() override {
+    if (!model.IsValid()) { Log("no character"); return; }
+    const CharacterGameObject c = model.Get();
+    for (const auto &name : c.ListBlendShapes()) Log("shape " + name);
+    for (const auto &name : c.ListExpressions()) Log("expression " + name);
+    Log(std::string("plain=") + (gameObject.As<CharacterGameObject>().IsValid() ? "yes" : "no"));
+    if (c.SetBlendShape("blink", 0.5f) && c.GetBlendShape("blink") == 0.5f) Log("set");
+    if (!c.SetBlendShape("nope", 1) && c.GetBlendShape("nope") == 0) Log("unknown");
+    c.BlendShapeTo("blink", 1, 0.75f, CharacterGameObject::Easing::EaseIn);
+    c.SetExpression("takut", 0.4f);
+    c.ClearExpression(1);
+    c.PlayAnimation("walk");
+    c.CrossFade("fall", 0.3f, false);
+    c.Stop();
+    Log("playing " + c.GetAnimation() + " " + std::to_string(c.IsPlaying()));
+  }
+  void OnAnimationFinished(const std::string &clip) override { Log("finished " + clip); }
+};
+)cpp");
+    Write(project / "assets/scripts/Actor.cpp", "#include \"Actor.hpp\"\n");
+    const auto actor = ilmeee::CompileNativeScript(options, "assets/scripts/Actor.cpp");
+    if (!actor.ok) std::fprintf(stderr, "%s\n", actor.diagnostics.c_str());
+    CHECK(actor.ok);
+    CHECK(runtime.Load(actor, error));
+    ilmeee::NativeScriptBinding binding{"assets/scripts/Actor.cpp", "Actor", true, {}};
+    binding.values = runtime.Properties(binding);
+    CHECK(binding.values.size() == 1);
+    for (auto &value : binding.values) value.object = 300;
+    static float blink;
+    static std::vector<std::string> calls;
+    blink = 0;
+    calls.clear();
+    auto characterHost = host;
+    characterHost.kinds = [](void *, uint64_t id) -> uint32_t {
+      return id == 300 ? static_cast<uint32_t>(ilmeee::script::ObjectKind::Character) : 0;
+    };
+    characterHost.characterName = [](void *, uint64_t id, bool expressions, int index) -> const char * {
+      static const char *shapes[] = {"blink", "smile"};
+      if (id != 300 || index < 0) return nullptr;
+      if (expressions) return index == 0 ? "takut" : nullptr;
+      return index < 2 ? shapes[index] : nullptr;
+    };
+    characterHost.getBlendShape = [](void *, uint64_t, const char *name, float *weight) {
+      if (std::string(name) != "blink") return false;
+      *weight = blink;
+      return true;
+    };
+    characterHost.setBlendShape = [](void *, uint64_t, const char *name, float weight,
+                                     float duration, int easing) {
+      if (std::string(name) != "blink") return false;
+      blink = weight;
+      if (duration > 0) calls.push_back("blend " + std::to_string(easing));
+      return true;
+    };
+    characterHost.setExpression = [](void *, uint64_t, const char *name, float, int easing) {
+      calls.push_back(std::string("face ") + (name ? name : "-") + " " + std::to_string(easing));
+      return true;
+    };
+    characterHost.playAnimation = [](void *, uint64_t, const char *clip, bool loop, float fade) {
+      calls.push_back(std::string("clip ") + (clip ? clip : "-") + (loop ? " loop" : "") +
+                      (fade > 0 ? " fade" : ""));
+      return true;
+    };
+    characterHost.getString = [](void *, uint64_t, ilmeee::script::Prop prop) -> const char * {
+      return prop == ilmeee::script::Prop::CharacterAnimation ? "fall" : nullptr;
+    };
+    characterHost.getBool = [](void *, uint64_t, ilmeee::script::Prop prop, bool *out) {
+      *out = true;
+      return prop == ilmeee::script::Prop::CharacterPlaying;
+    };
+    characterHost.messageText = [](void *, int part) -> const char * {
+      return part == 0 ? "fall" : "";
+    };
+    world.log.clear();
+    std::vector<ilmeee::NativeScriptBinding> bindings{binding};
+    runtime.Start(characterHost, {{42, &bindings}});
+    CHECK(world.log == (std::vector<std::string>{"shape blink", "shape smile", "expression takut",
+                                                 "plain=no", "set", "unknown", "playing fall 1"}));
+    CHECK(calls == (std::vector<std::string>{"blend 1", "face takut 3", "face - 3",
+                                             "clip walk loop", "clip fall fade", "clip - fade"}));
+    world.log.clear();
+    CHECK(runtime.DispatchAnimationFinished(42) == 1);
+    CHECK(runtime.DispatchAnimationFinished(300) == 0); // another object's clip
+    CHECK(runtime.DispatchAnimationFinished(0) == 0);
+    CHECK(world.log == std::vector<std::string>{"finished fall"});
+    runtime.Stop();
+  }
   // API 7: ScriptableObject data assets and AssetRef<T> fields.
   {
     Write(project / "assets/scripts/EnemyStats.hpp", R"cpp(

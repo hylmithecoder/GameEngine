@@ -9,10 +9,23 @@ menjalankannya saat Play. Header SDK:
 | `core_engine/core/Component.hpp` | `Component`, `ScriptProperties` (include ini saja) |
 | `core_engine/script/GameObject.hpp` | `Vec3`, `Transform`, `GameObject`, `GameObjectRef`, `ObjectRef<T>`, `AssetRef<T>`, `PrefabRef` |
 | `core_engine/script/ScriptableObject.hpp` | `ScriptableObject`, `ILMEEE_SCRIPTABLE_OBJECT` (ikut ter-include lewat `Component.hpp`) |
-| `core_engine/script/SceneObjects.hpp` | `AudioGameObject`, `VideoPlayerGameObject`, `LightGameObject`, `CameraGameObject`, `UiGameObject`, `UiTextGameObject`, `UiImageGameObject`, `UiButtonGameObject`, `TextGameObject`, `DialogGameObject`, `PhysicsGameObject`, `ColliderGameObject` |
+| `core_engine/script/SceneObjects.hpp` | `AudioGameObject`, `VideoPlayerGameObject`, `LightGameObject`, `CameraGameObject`, `UiGameObject`, `UiTextGameObject`, `UiImageGameObject`, `UiButtonGameObject`, `TextGameObject`, `DialogGameObject`, `PhysicsGameObject`, `ColliderGameObject`, `CharacterGameObject` |
 
-Versi API: `ilmeee::script::kApiVersion = 11`. Script yang di-compile untuk
+Versi API: `ilmeee::script::kApiVersion = 13`. Script yang di-compile untuk
 versi lain ditolak, cukup tekan **Recompile**.
+
+API 13 (01-01-2027): efek untuk game horor yang bisa di-fade saat game
+berjalan. Lihat [Suara realtime](#suara-realtime-api-13),
+[Post-process](#post-process-api-13),
+[Environment runtime](#environment-runtime-api-13),
+[ParticleGameObject](#particlegameobject-api-13), dan
+[Dialog bercabang](#dialog-bercabang-api-13). Semua efek mati secara
+default, jadi scene lama tidak berubah. Player Android perlu di-rebuild.
+
+API 12 (01-01-2027): animasi dan ekspresi karakter langsung dari script
+(`CharacterGameObject`) dan event `OnAnimationFinished`. Lihat
+[CharacterGameObject](#charactergameobject-api-12). Player Android perlu
+di-rebuild.
 
 API 11 (25-12-2026): pindah scene (`LoadScene`, `ReloadScene`, `CurrentScene`)
 dan cinematic (`PlayCinematic`, `StopCinematic`, `IsCinematicPlaying`). Lihat
@@ -113,6 +126,7 @@ void spherecontroller::Update(float deltaTime) {
 | `OnCollisionEnter(GameObject other)` | Saat mulai bersentuhan antar collider solid (non-trigger) |
 | `OnCollisionStay(GameObject other)` | Selama collider solid masih bersentuhan |
 | `OnCollisionExit(GameObject other)` | Saat collider solid berpisah |
+| `OnAnimationFinished(const std::string &clip)` | Klip animasi **tanpa loop** pada object ini selesai. Lihat [CharacterGameObject](#charactergameobject-api-12) |
 | `DescribeProperties(ScriptProperties&)` | Daftar field yang tampil di Inspector |
 | `Log(msg)` | Console > Output, awalan `[Script]` |
 | `LogWarning(msg)` | Sama, dengan `[WARNING]` |
@@ -718,6 +732,245 @@ Untuk object Audio Source atau object apa pun yang punya komponen Audio Source.
 | `Get/SetMinDistance`, `Get/SetMaxDistance` | Jarak redaman 3D |
 | `IsEnabled()` / `SetEnabled(bool)` | Komponen nonaktif tidak bisa di-Play |
 
+Ditambah efek dan fade di bawah ini.
+
+### Suara realtime (API 13)
+
+`AudioGameObject` (satu sumber suara) dan bus mixer (`GetAudioBus("Music")`)
+punya fungsi yang sama:
+
+```cpp
+auto musik = gameObject.Find("Musik").As<AudioGameObject>();
+musik.PitchTo(0.5f, 3);       // melambat dalam 3 detik
+musik.SetLowPass(450, 3);     // terdengar seperti di bawah air
+musik.SetReverb(0.35f, 3);
+// ... nanti
+musik.ClearEffects(1.5f);     // kembali normal
+
+GetAudioBus("Music").VolumeTo(0, 2);   // semua musik
+GetAudioBus("Master").SetLowPass(600, 1); // semua yang terdengar
+```
+
+| Fungsi | Keterangan |
+|---|---|
+| `SetPitch(x)`, `PitchTo(x, detik, easing)`, `GetPitch()` | Kecepatan dan nada sekaligus, 0..4. 1 = normal, 0.5 = setengah kecepatan, 0 = berhenti di tempat |
+| `VolumeTo(x, detik, easing)` | 0..2 |
+| `SetLowPass(hz, detik)`, `GetLowPass()` | Memotong nada di atas `hz`. 500 = bawah air / balik tembok, 20000 = mati |
+| `SetHighPass(hz, detik)`, `GetHighPass()` | Memotong nada di bawah `hz`. 1000 = telepon, 20 = mati |
+| `SetReverb(x, detik)`, `GetReverb()` | Gema 0..1 |
+| `SetReverbSize(x, detik)` | 0 = kamar kecil, 1 = katedral |
+| `ClearEffects(detik)` | Pitch, filter, dan gema kembali netral |
+| `SetBus("Voice")` (hanya sumber) | `Music`, `Sfx` (default), `Voice`, `Ambience` |
+| `SetVolume(x)`, `GetVolume()` | |
+
+- `detik` boleh dikosongkan (langsung). `easing`: `Easing::Linear`,
+  `EaseIn`, `EaseOut`, `EaseInOut` dari `AudioGameObject::Easing`.
+- Panggilan baru pada efek yang sama mengambil alih dari nilai saat itu.
+- Fade suara memakai waktu nyata: tetap berjalan saat `PauseGame()`.
+- Urutannya: efek sumber → bus-nya → Master. Volume dan pitch dikalikan,
+  filter yang paling kuat yang berlaku, gema ditambahkan. Suara video dan
+  cinematic hanya lewat Master, dan pitch tidak berlaku untuk suara video.
+- Perubahan terdengar sekitar 70 ms kemudian.
+- Di editor: bagian **Effects** pada komponen Audio Source dan
+  **Windows > Audio Mixer** untuk bus; keduanya tersimpan di scene (v1.25).
+  Perubahan dari script dikembalikan saat Stop.
+
+### Post-process (API 13)
+
+`GetPostProcess()` mengubah efek layar scene (desaturasi, color grading,
+vignette, film grain, aberasi kromatik, dan VHS/CRT) langsung atau lewat fade:
+
+```cpp
+auto post = GetPostProcess();
+post.SetSaturation(0.25f, 2.0f, PostProcess::Easing::EaseInOut);
+post.SetTemperature(-0.4f, 2.0f);
+post.SetVignette(0.65f, 2.0f);
+post.SetGrain(0.25f, 2.0f);
+post.SetChromaticAberration(0.4f, 1.0f);
+post.SetVhs(0.8f, 1.5f);
+// ... nanti
+post.ClearEffects(1.5f); // kembali netral
+```
+
+| Fungsi | Keterangan |
+|---|---|
+| `SetEnabled(bool)`, `IsEnabled()` | Matikan semua efek tanpa menghilangkan nilai slider |
+| `SetSaturation(x, detik, easing)`, `SaturationTo(...)`, `GetSaturation()` | 0..2: 0 = hitam-putih, 1 = normal |
+| `SetContrast(x, detik, easing)`, `GetContrast()` | 0..2: 1 = normal |
+| `SetBrightness(x, detik, easing)`, `GetBrightness()` | -1..1: 0 = normal |
+| `SetTemperature(x, detik, easing)`, `GetTemperature()` | -1..1: negatif dingin/biru, positif hangat/oranye |
+| `SetTint(Vec3, detik, easing)`, `GetTint()` | Pengali warna RGB 0..2, `{1,1,1}` = normal |
+| `SetVignette(x, detik, easing)`, `VignetteTo(...)`, `GetVignette()` | 0..1 bingkai gelap/berwarna di tepi layar |
+| `SetVignetteSmoothness(x, detik, easing)`, `GetVignetteSmoothness()` | 0.05..1 kelembutan tepi vignette |
+| `SetVignetteColor(Vec3, detik, easing)`, `GetVignetteColor()` | Warna vignette RGB 0..1 (`{0,0,0}` hitam, `{0.4,0,0}` merah luka) |
+| `SetGrain(x, detik, easing)`, `GrainTo(...)`, `GetGrain()` | 0..1 film grain beranimasi |
+| `SetGrainSize(x, detik, easing)`, `GetGrainSize()` | 0.5..4 ukuran butir grain |
+| `SetChromaticAberration(x, detik, easing)`, `ChromaticAberrationTo(...)`, `GetChromaticAberration()` | 0..1 pemisahan RGB radial ke tepi |
+| `SetVhs(x, detik, easing)`, `VhsTo(...)`, `GetVhs()` | 0..1 goyangan pita, garis tracking, chroma bleed, dan salju VHS |
+| `SetScanlines(x, detik, easing)`, `GetScanlines()` | 0..1 garis horizontal CRT |
+| `ClearEffects(detik, easing)` | Mengembalikan semua efek ke netral |
+
+- Semua efek aktif di Game view, tab Game, player desktop, Android, dan VR;
+  centang **Scene View** di panel **Lighting > Post Processing** untuk melihatnya
+  saat mengedit.
+- Saat semua efek netral (default), pass GPU dilewati sepenuhnya (0 biaya).
+- Fade mengikuti waktu game (berhenti saat `PauseGame()`). Perubahan dari script
+  dikembalikan saat Stop di editor.
+
+### Environment runtime (API 13)
+
+`GetEnvironment()` mengubah langit/background, matahari (`sun`), kabut (`fog`),
+`bloom`, dan toon shading (`npr`) langsung atau lewat fade saat game berjalan.
+`LightGameObject` juga punya `ColorTo`, `IntensityTo`, `RangeTo`, `SpotAngleTo`,
+dan semua `GameObject` punya `TintTo`:
+
+```cpp
+auto env = GetEnvironment();
+env.SetBackground({0.02f, 0.02f, 0.05f}, 3.0f);
+env.SetSunDirection({-0.6f, 0.2f, 0.3f}, 4.0f); // melengkung mulus di bola satuan
+env.SetSunColor({0.95f, 0.35f, 0.15f}, 3.0f);
+env.SetSunIntensity(0.25f, 3.0f);
+
+env.SetFogEnabled(true);
+env.SetFogColor({0.06f, 0.07f, 0.09f}, 2.0f);
+env.SetFogDensity(0.16f, 3.0f);
+
+env.SetBloomEnabled(true);
+env.SetBloomIntensity(1.6f, 2.0f);
+env.SetBloomTint({1.0f, 0.3f, 0.25f}, 2.0f);
+
+env.SetNprEnabled(true);
+env.SetNprShadowColor({0.25f, 0.20f, 0.35f}, 2.0f);
+env.SetNprRimStrength(1.2f, 2.0f);
+env.SetNprOutlineWidth(3.0f, 2.0f);
+```
+
+| Bagian | Fungsi |
+|---|---|
+| Background | `GetBackground()`, `SetBackground(Vec3, detik, easing)`, `BackgroundTo(...)` |
+| Sun | `Get/SetSunDirection` (interpolasi busur satuan), `Get/SetSunColor`, `Get/SetSunIntensity` (+ `...To`) |
+| Fog | `Is/SetFogEnabled`, `Get/SetFogMode`, `Get/SetFogColor`, `Get/SetFogDensity`, `GetFogStart/End`, `SetFogRange(start, end, detik)`, `Is/SetHeightFogEnabled`, `Get/SetHeightFogDensity`, `Get/SetHeightFogBase`, `Get/SetHeightFogFalloff` |
+| Bloom | `Is/SetBloomEnabled`, `Get/SetBloomThreshold`, `Get/SetBloomSoftKnee`, `Get/SetBloomIntensity`, `BloomIntensityTo`, `Get/SetBloomRadius`, `Get/SetBloomTint`, `Get/SetBloomIterations` |
+| NPR (Toon) | `Is/SetNprEnabled`, `Get/SetNprBands`, `Get/SetNprSoftness`, `Get/SetNprShadowColor`, `Is/SetNprRimEnabled`, `Get/SetNprRimColor`, `Get/SetNprRimWidth`, `Get/SetNprRimStrength`, `Is/SetNprSpecularEnabled`, `Get/SetNprSpecularSize`, `Get/SetNprSpecularStrength`, `Is/SetNprOutlineEnabled`, `Get/SetNprOutlineColor`, `Get/SetNprOutlineWidth` |
+| Light & Object | `LightGameObject::ColorTo`, `IntensityTo`, `RangeTo`, `SpotAngleTo`; `GameObject::TintTo` |
+
+- Nilai boolean dan integer (`enabled`, `mode`, `bands`, `iterations`) langsung
+  berpindah; nilai float dan warna di-fade halus mengikuti waktu game.
+- Semua perubahan dari script dikembalikan saat Stop di editor.
+
+### ParticleGameObject (API 13)
+
+Object apa pun bisa membawa komponen **Particle Emitter** (debu, asap, kabut
+tipis, abu). Di script, ambil dengan `gameObject.As<ParticleGameObject>()` atau
+`ObjectRef<ParticleGameObject>`:
+
+```cpp
+auto kabut = gameObject.Find("KabutLantai").As<ParticleGameObject>();
+kabut.Play();
+kabut.RateTo(40.0f, 3.0f);        // kabut menebal dalam 3 detik
+kabut.SetTurbulence(0.6f, 2.0f);
+kabut.Emit(30);                   // semburan sesaat
+// ...
+kabut.Stop();                     // berhenti spawn, partikel lama memudar alami
+```
+
+| Fungsi | Keterangan |
+|---|---|
+| `IsEnabled()`, `SetEnabled(bool)` | Aktif/nonaktifkan komponen emitter |
+| `Play()`, `Stop()`, `IsPlaying()` | Mulai/hentikan spawn partikel baru (partikel hidup tetap lanjut sampai habis) |
+| `Emit(int count)` | Semburkan `count` partikel langsung (dibatasi `maxParticles`) |
+| `Clear()` | Hapus semua partikel hidup seketika |
+| `Get/SetRate(x, detik, easing)`, `RateTo(...)` | Laju spawn partikel per detik (0..500) |
+| `Get/SetLifetime(x, detik, easing)` | Umur partikel dalam detik (0.1..30) |
+| `Get/SetBoxSize(Vec3, detik, easing)` | Ukuran volume spawn |
+| `Get/SetVelocity(Vec3, detik, easing)` | Arah & kecepatan dasar |
+| `Get/SetGravity(x, detik, easing)` | Gravitasi / daya angkat vertikal |
+| `Get/SetTurbulence(x, detik, easing)` | Goyang acak halus (debu & asap) |
+| `GetSizeStart/End()`, `SetSize(start, end, detik, easing)` | Ukuran billboard awal dan akhir |
+| `Get/SetColorStart(Vec3, detik, easing)`, `Get/SetColorEnd(...)` | Warna awal & akhir (alpha ikut terjaga; pakai `particle.colorStart` untuk fade RGBA) |
+| `Get/SetSoftness(x, detik, easing)` | 0.05 butir tegas (debu) .. 1.0 kepulan lembut (asap/kabut) |
+| `Is/SetAdditive(bool)` | `false` = alpha blend (asap/kabut), `true` = additive glow (debu/bara) |
+
+- Partikel otomatis menyatu dengan scene fog dan depth buffer.
+- Preset siap pakai di Inspector & MCP: `dust`, `smoke`, `mist`, `ash`.
+
+### Dialog bercabang (API 13)
+
+Komponen **Dialog** tetap mendukung skrip linear lama (`Nama: teks`,
+`: narasi`, `# komentar`), ditambah perintah percabangan:
+
+```text
+: Pintu ruang bawah tanah sedikit terbuka.
+? Intip ke dalam -> @intip
+? [punya_kunci] Kunci pintunya rapat-rapat -> @kunci
+? Lari menjauh -> @end
+
+@intip
+! horor_kaget
+!set lihat_hantu
+: Sepasang mata menatap balik dari kegelapan...
+-> @end
+
+@kunci
+! putar_suara kunci
+: Ceklek. Suara langkah itu berhenti tepat di balik pintu.
+```
+
+- `@label`: tujuan lompat (`@end` langsung menutup dialog).
+- `? Teks -> @label` atau `? [flag] Teks -> @label` / `? [!flag] Teks -> @label`:
+  menampilkan hingga 4 tombol pilihan di layar (klik/tap atau tombol angka
+  `1`–`4`). Bila tombol pilihan belum di-link di Inspector, engine otomatis
+  membuatkannya di atas kotak dialog.
+- `-> @label`, `-> @end`, `-> [flag] @label`: lompat langsung / bersyarat.
+- `!set flag`, `!clear flag`: mengatur flag selama sesi Play (dipakai bersama
+  antar dialog dan bisa diakses script).
+- `! nama_event argumen`: mengirim `OnMessage(nama_event, argumen, dialogObj)`
+  ke script di scene. Pilihan yang diklik juga mengirim `OnMessage("DialogChoice", targetAtauTeks, dialogObj)` dan akhir dialog mengirim `OnMessage("DialogEnded", "", dialogObj)`.
+
+Fungsi tambahan pada `DialogGameObject`:
+
+| Fungsi | Keterangan |
+|---|---|
+| `HasChoices()`, `GetChoiceCount()` | Apakah dialog sedang menunggu pilihan & jumlah pilihan aktif (0..4) |
+| `GetChoiceText(int index)` | Teks pilihan aktif ke-`index` |
+| `Choose(int index)` | Memilih cabang ke-`index` dari script |
+| `JumpTo(label)`, `GetCurrentLabel()` | Lompat ke `@label` (atau `"end"`) / membaca label saat ini |
+| `SetFlag(flag)`, `ClearFlag(flag)`, `HasFlag(flag)` | Mengatur/membaca flag dialog (juga bisa lewat `SceneSettings().Set/Get("dialog.flag.<nama>")`) |
+
+### Fade berdasarkan nama (API 13)
+
+Semua pengaturan di atas juga punya nama, untuk kasus yang belum punya fungsi
+sendiri:
+
+```cpp
+SceneSettings().Fade("audio.music.pitch", 0.6f, 2); // tingkat scene
+SceneSettings().Fade("post.vignette", 0.7f, 2);     // post-process
+SceneSettings().Fade("sun.intensity", 0.2f, 3);     // environment
+object.GetSettings().Fade("audio.reverb", 0.5f, 1); // satu object
+float d = SceneSettings().Get("audio.master.volume");
+```
+
+Nama object: `tint`, `light.color`, `light.intensity`, `light.range`,
+`light.spotAngle` (khusus Light), `particle.*` (`enabled`, `playing`,
+`prewarm`, `additive`, `rate`, `maxParticles`, `lifetime`, `lifetimeVariance`,
+`boxSize`, `velocity`, `velocitySpread`, `gravity`, `turbulence`, `sizeStart`,
+`sizeEnd`, `colorStart`, `colorEnd`, `softness`, `spin`), `audio.volume`, `audio.bus`, `audio.pitch`,
+`audio.lowPass`, `audio.highPass`, `audio.reverb`, `audio.reverbSize`. Nama
+scene: `background`, `sun.*` (`direction`, `color`, `intensity`), `fog.*`
+(`enabled`, `mode`, `color`, `density`, `start`, `end`, `heightFog`,
+`heightDensity`, `heightBase`, `heightFalloff`), `bloom.*` (`enabled`,
+`sceneView`, `threshold`, `softKnee`, `intensity`, `radius`, `tint`,
+`iterations`), `npr.*` (`enabled`, `bands`, `softness`, `shadowColor`, `rim`,
+`rimColor`, `rimWidth`, `rimStrength`, `specular`, `specularSize`,
+`specularStrength`, `outline`, `outlineColor`, `outlineWidth`),
+`audio.<master|music|sfx|voice|ambience>.` diikuti `volume` atau nama efek
+yang sama, serta `post.*` (`enabled`, `sceneView`, `saturation`, `contrast`,
+`brightness`, `temperature`, `tint`, `vignette`, `vignetteSmoothness`,
+`vignetteColor`, `grain`, `grainSize`, `chromaticAberration`, `vhs`,
+`scanlines`). Nama yang salah mengembalikan `false` dan dicatat sekali di
+Console. Tool MCP `list_settings` menampilkan semua nama, nilai, dan
+rentangnya.
+
 ### VideoPlayerGameObject
 
 | Fungsi | Keterangan |
@@ -880,6 +1133,103 @@ Object yang punya komponen **Collider** (Box, Sphere, Capsule, Mesh, atau Trigge
 | `Get/SetBounciness(float)` | Pantulan (0..1) |
 | `FitToMesh()` | Sesuaikan ukuran collider dengan batas mesh lokal |
 
+### CharacterGameObject (API 12)
+
+Untuk model yang punya tulang dan/atau blend shape: PMX, glTF/GLB, VRM. Wajah
+dan tubuh adalah dua layer terpisah, jadi karakter bisa berjalan sambil
+ekspresinya berubah.
+
+```cpp
+class Ketakutan : public Component {
+public:
+    ObjectRef<CharacterGameObject> wise;
+    void DescribeProperties(ScriptProperties &p) override { p.Field("Wise", wise); }
+    void Start() override { StartCoroutine(Adegan()); }
+    Coroutine Adegan() {
+        if (!wise.IsValid()) co_return;
+        auto c = wise.Get();
+        c.PlayAnimation("walk");            // assets/animations/walk.*
+        co_await WaitForSeconds(2);
+        c.SetExpression("takut", 0.4f);     // tubuh tetap berjalan
+        co_await WaitForSeconds(1);
+        c.CrossFade("fall", 0.3f, false);   // sekali saja, tanpa loop
+        co_await WaitWhile([c] { return c.IsPlaying(); });
+        c.Stop();                           // kembali ke komponen Animation
+    }
+};
+```
+
+**Wajah: blend shape (morph)**
+
+| Fungsi | Keterangan |
+|---|---|
+| `ListBlendShapes()` | Semua nama blend shape model (`std::vector<std::string>`) |
+| `GetBlendShape(nama)` | Bobot yang tampil sekarang; 0 kalau tidak ada |
+| `SetBlendShape(nama, bobot)` | Langsung. Bobot 0..1 |
+| `BlendShapeTo(nama, bobot, durasi, easing)` | Halus, mulai dari bobot sekarang. Default `Easing::EaseInOut` |
+
+Nama morph PMX memakai nama aslinya (Jepang), mis. `"びっくり"` (mata
+terbelalak) atau `"まばたき"` (kedip). Nama Inggris dari file juga diterima
+selama tidak ganda. Panel **Character** menampilkan arti nama MMD yang umum.
+Easing: `CharacterGameObject::Easing::Linear`, `EaseIn`, `EaseOut`, `EaseInOut`.
+
+**Wajah: preset ekspresi**
+
+| Fungsi | Keterangan |
+|---|---|
+| `SetExpression(nama, durasi = 0.25, easing)` | Berpindah ke preset yang menggabungkan beberapa morph. Morph preset sebelumnya yang tidak dipakai preset baru ikut kembali |
+| `ClearExpression(durasi = 0.25, easing)` | Semua blend shape kembali ke wajah awal yang tersimpan di scene |
+| `GetExpression()` | Preset terakhir, `""` kalau tidak ada |
+| `ListExpressions()` | Nama semua preset object ini |
+
+Preset disimpan di file `.ilmeeeexpressions` (JSON, default di
+`assets/expressions/`) dan bisa dipakai bersama oleh beberapa object. Morph
+yang hanya diatur lewat `SetBlendShape`/`BlendShapeTo` (kedip, gerak bibir)
+tidak diubah oleh `SetExpression`.
+
+**Tubuh: klip animasi**
+
+| Fungsi | Keterangan |
+|---|---|
+| `PlayAnimation(klip, loop = true)` | Langsung mulai |
+| `CrossFade(klip, durasi = 0.25, loop = true)` | Berpindah halus dari pose sekarang |
+| `Stop(durasi = 0.25)` | Kembali halus ke komponen Animation object itu (klip, controller Idle/Walk/Run, atau pose diam) |
+| `IsPlaying()` | `false` setelah klip tanpa loop selesai |
+| `GetAnimation()` | Nama klip seperti yang diberikan, atau klip komponen Animation |
+| `GetAnimationTime()`, `GetAnimationLength()` | Detik |
+| `Get/SetAnimationSpeed(float)` | 1 = normal, 0 = beku, maksimal 10 |
+
+- `klip` = nama di `assets/animations/` (`"walk"`) atau path `.ilmeeeanim` /
+  `.vmd` relatif project. Klip harus punya bone dengan nama yang sama.
+- Klip tanpa loop menahan frame terakhir, lalu `OnAnimationFinished(klip)`
+  dipanggil di script **pada object karakter itu**. Script di object lain
+  memakai `co_await WaitWhile(...)` seperti contoh di atas.
+- Memanggil `PlayAnimation`/`CrossFade` untuk klip yang sedang berjalan tidak
+  mengulangnya dari awal, jadi aman dipanggil di `Update`.
+- Cinematic yang menggerakkan karakter yang sama mengambil alih tubuhnya.
+- Fungsi yang mengembalikan `false` (nama tidak ada, klip tidak cocok) menulis
+  alasannya sekali ke Console. Semua perubahan hilang saat Play di-Stop.
+- Morph VMD dan morph material PMX (mis. rona pipi) belum didukung.
+- Build game: kalau ada script yang memanggil `PlayAnimation`/`CrossFade`, semua
+  klip di `assets/animations/` ikut, ditambah path klip yang tertulis di kode.
+
+**Editor: Windows > Character**, lalu pilih karakter di scene.
+
+- **Expressions**: *Create Presets for This Model* membuat file preset; untuk
+  model dengan nama morph MMD standar langsung berisi netral, senang, sedih,
+  marah, takut, dan kaget. Klik preset untuk mencoba perpindahannya dengan
+  durasi dan easing, *Save Face As* menyimpan wajah yang tampil sebagai preset,
+  dan ikon di samping tiap preset untuk menimpa atau menghapusnya.
+- **Body Animation**: pilih klip dari `assets/animations/`, lalu coba *Play*,
+  *CrossFade*, dan *Stop* langsung di viewport.
+- **Blend Shapes**: slider tiap morph (ada filter; klik nama untuk menyalinnya),
+  *Reset Face*, dan *Use as Starting Face* untuk menyimpan wajah awal ke scene.
+
+Semuanya hanya preview sampai disimpan; *End Preview*, memilih object lain, atau
+Play mengembalikan karakter ke keadaan semula.
+
+Contoh lengkap (karakter berjalan lalu takut): `test/MakeCharacterPreview.cpp`.
+
 ## Komponen Dialog (bawaan engine)
 
 Tambahkan lewat **Add Component > Dialog** pada karakter (object apa pun).
@@ -1022,7 +1372,7 @@ Nama class script tidak boleh berupa keyword C++ atau nama SDK:
 `Component`, `Vec3`, `Transform`, `GameObject`, `GameObjectRef`,
 `ObjectRef`, `AudioGameObject`, `VideoPlayerGameObject`, `LightGameObject`,
 `CameraGameObject`, `UiGameObject`, `DialogGameObject`, `PhysicsGameObject`,
-`ColliderGameObject`, `ScriptProperties`.
+`ColliderGameObject`, `CharacterGameObject`, `ScriptProperties`.
 
 Alias pendek (`Vec3`, `AudioGameObject`, ...) hanya ada saat compile script
 (`-DILMEEE_SCRIPT_BUILD`). Di kode engine, pakai `ilmeee::script::...`.
@@ -1109,6 +1459,24 @@ Bloom (glow lampu/neon, scene v1.21): `set_scene_environment {"bloomPreset":
 "iterations": 7, "tint": [1, 0.9, 0.8], "sceneView": true}}`; nilainya
 dibaca lewat `get_scene_environment`. Tampil di tab Game dan game hasil
 build; `sceneView` juga menampilkannya di Scene view. Lalu `save_scene`.
+
+Fog (kabut, scene v1.23, default mati): `set_scene_fog {"enabled": true,
+"mode": "exponential_squared", "color": [0.62, 0.64, 0.62], "density": 0.05}`.
+`mode`: `linear` (memakai `start` dan `end`), `exponential`, atau
+`exponential_squared` (memakai `density`). Kabut lantai: `{"heightFog": true,
+"heightDensity": 0.3, "heightBase": 0, "heightFalloff": 1}`. Hanya field yang
+dikirim yang berubah; baca nilainya dengan `get_scene_fog`. Semua mesh (PMX,
+sprite, teks dunia) ikut kena, dan langit memakai warna fog. Di editor:
+**Lighting > Lighting Settings > Fog**. Lalu `save_scene`.
+
+Suara (default netral): `get_audio_mixer` dan `set_audio_mixer {"buses":
+{"music": {"pitch": 0.6, "lowPass": 500}}, "duration": 3}`; per sumber lewat
+`add_component` tipe `audio_source` (`bus`, `pitch`, `lowPass`, `highPass`,
+`reverb`, `reverbSize`). `list_settings` (opsional `index`, `prefix`)
+menampilkan semua nilai yang bisa di-fade dan `fade_setting {"name":
+"audio.music.pitch", "value": 0.5, "duration": 2}` mengubah satu di antaranya.
+Saat Play perubahan di-fade dan dikembalikan saat Stop; saat berhenti perubahan
+langsung masuk ke scene dan bisa di-Undo.
 
 Scene dan cinematic: `list_scenes`, `create_scene {"name": "level2"}`
 (opsional `copyCurrent`, `startScene`), `load_scene {"path": "level2"}`, lalu
@@ -1197,6 +1565,24 @@ AI agent bisa "melihat" kondisi world 3D secara langsung (baik saat mode Stopped
 | `preview_animation` | Opsional `index` / `model`, `path` (`.ilmeeeanim`, `.vmd`, `.ilmeeecontroller`), `controllerState` (`"idle"`, `"walk"`, `"run"`), `moveSpeed`, `start`, `duration`, `fps` (`4..30`), `size` (`64..512`), `yaw`, `pitch`, `physics`, `sheetFrames`, `sheetColumns`, `gifPath`, `visionFormat` (`"sheet"`, `"gif"`, `"both"`) | Render offline CPU model PMX + SpringBone 60 Hz menjadi contact-sheet PNG ber-timestamp dan `.gif` animasi (`gifPath`, default di `.ilmeee/previews/`), lengkap dengan `matchedTracks`, `totalTracks`, `unmatchedBones`, dan attachment image MCP |
 
 Secara default `visionFormat` bernilai `"sheet"` agar attachment gambar `image/png` kompatibel di semua client LLM vision, sementara file `.gif` animasinya tetap selalu ditulis ke disk (`gifPath`) atau dapat ikut dikirim lewat `visionFormat: "gif"` / `"both"`.
+
+### Wajah dan tubuh karakter lewat MCP
+
+Layer yang sama dengan `CharacterGameObject` dan panel Character. Saat editor
+di-Stop hasilnya preview langsung di viewport (lihat dengan `spectate_world`);
+saat Play berlaku sampai Stop.
+
+| Tool | Parameter utama | Hasil |
+| --- | --- | --- |
+| `get_character_state` | `index`; opsional `nonZeroOnly` | Blend shape (nama, arti, bagian wajah, bobot), preset ekspresi, ekspresi aktif, wajah awal, dan klip yang berjalan |
+| `set_blend_shapes` | `index`; opsional `weights`, `duration`, `easing`, `reset`, `save` | Ubah bobot; `save: true` menjadikannya wajah awal (Undo, lalu `save_scene`) |
+| `set_expression` | `index`, `name`; opsional `duration`, `easing` | Pindah ke preset; `name: ""` kembali ke wajah awal |
+| `edit_expression_presets` | `index`; opsional `path`, `starter`, `presets`, `saveCurrentAs`, `remove` | Buat/ubah/hapus preset di file `.ilmeeeexpressions` (di luar Undo) |
+| `play_character_animation` | `index`, `action` (`play`, `crossfade`, `stop`); opsional `clip`, `loop`, `duration`, `speed` | Jalankan klip di atas komponen Animation |
+
+```json
+{"index": 5, "presets": [{"name": "takut", "weights": {"困る": 1, "びっくり": 0.9, "お": 0.45}}]}
+```
 
 ### Animation authoring lewat MCP
 

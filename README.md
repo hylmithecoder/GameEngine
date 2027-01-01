@@ -104,6 +104,14 @@ action, or a cinematic's **Next scene**. **Windows > Cinematic** edits cutscenes
 on a timeline: camera shots, moving objects, animations, sounds, subtitles,
 fades and script events. See "Scene dan cinematic" in `docs/ScriptingAPI.md`.
 
+## Characters: face and body
+
+**Windows > Character** previews the blend shapes (PMX morphs, glTF morph
+targets) and clips of the selected character, and edits its expression presets.
+Scripts drive the same two layers with `CharacterGameObject`:
+`SetExpression("takut", 0.4f)` while `PlayAnimation("walk")` keeps the body
+walking. See "CharacterGameObject" in `docs/ScriptingAPI.md`.
+
 ## In-game UI
 
 Open a project, right-click empty space or the Scene root in **Hierarchy**, and

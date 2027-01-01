@@ -49,6 +49,23 @@ bool errorModeSilent = false;
 std::string resourcePath = "";
 std::vector<bool> allFeature;
 
+void throwVkError(VkResult result, const char *call, const char *file,
+                  int line) {
+  std::string name = call; // only the function, not its arguments
+  name = name.substr(0, name.find('('));
+  const size_t start = name.find_last_not_of(
+      "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789");
+  if (start != std::string::npos)
+    name = name.substr(start + 1);
+  const std::string source = file;
+  const std::string what =
+      "Vulkan call " + name + " failed: " + errorString(result) + " (" +
+      source.substr(source.find_last_of("/\\") + 1) + ":" +
+      std::to_string(line) + ")";
+  ::Log(what, Debug::LogLevel::CRASH);
+  throw VulkanError(result, what);
+}
+
 std::string errorString(VkResult errorCode) {
   switch (errorCode) {
 #define STR(r)                                                                 \
@@ -70,6 +87,8 @@ std::string errorString(VkResult errorCode) {
     STR(ERROR_INCOMPATIBLE_DRIVER);
     STR(ERROR_TOO_MANY_OBJECTS);
     STR(ERROR_FORMAT_NOT_SUPPORTED);
+    STR(ERROR_FRAGMENTED_POOL);
+    STR(ERROR_OUT_OF_POOL_MEMORY);
     STR(ERROR_SURFACE_LOST_KHR);
     STR(ERROR_NATIVE_WINDOW_IN_USE_KHR);
     STR(SUBOPTIMAL_KHR);

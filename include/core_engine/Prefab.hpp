@@ -7,7 +7,7 @@
 //   - entities[0] is the root and the only entity with parent -1;
 //   - parent and movementRig.camera are indices into this file;
 //   - only world objects: Canvas/UI elements are never part of a prefab;
-//   - backgroundColor / npr / bloom are written but ignored.
+//   - backgroundColor / npr / bloom / fog are written but ignored.
 //
 // Prefab v1 is "unpacked": a spawned copy has no link back to the file.
 //
@@ -81,9 +81,7 @@ inline bool LoadPrefab(const std::string &path, IlmeeeScene &out) {
 // of range or a UI entity.
 inline IlmeeeScene ExtractSubtree(const IlmeeeScene &scene, int root) {
   IlmeeeScene out;
-  out.backgroundColor = scene.backgroundColor;
-  out.npr = scene.npr;
-  out.bloom = scene.bloom;
+  out.Environment() = scene.Environment();
   const int n = (int)scene.entities.size();
   if (root < 0 || root >= n)
     return out;
@@ -152,6 +150,8 @@ template <class Fn> void ForEachObjectReference(SceneEntity &e, Fn &&fn) {
   fn(e.dialog.text);
   fn(e.dialog.speaker);
   fn(e.dialog.prompt);
+  for (uint64_t &choice : e.dialog.choices)
+    fn(choice);
 }
 } // namespace detail
 

@@ -1,12 +1,15 @@
 #include "../../../include/core_engine/TextureManager.hpp"
 #include "../../../include/core_engine/Debugger.hpp"
 #include "../../../include/core_engine/UserDataDir.hpp"
+#include <VkTools.hpp>
+#include <imgui.h>
 #include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #ifndef ILMEEE_NO_KTX
 #include <ktx.h>
 #endif
@@ -45,12 +48,15 @@ VkDescriptorSet TextureManager::GetTextureDescriptor(const std::string &path) {
     return VK_NULL_HANDLE;
 
   auto it = textureCache.find(path);
-  if (it != textureCache.end())
+  if (it != textureCache.end()) {
+    it->second.lastScene = sceneCounter;
     return it->second.descriptorSet;
+  }
 
   TextureResource res{};
   if (!LoadTexture(path, res))
     return VK_NULL_HANDLE;
+  res.lastScene = sceneCounter;
   textureCache[path] = res;
   return res.descriptorSet;
 }
@@ -91,6 +97,7 @@ bool TextureManager::ReloadTexture(const std::string &path) {
   vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
   ImGui_ImplVulkan_RemoveTexture(fresh.descriptorSet);
   fresh.descriptorSet = old.descriptorSet;
+  fresh.lastScene = old.lastScene;
 
   vkDestroyImageView(device, old.view, nullptr);
   vkDestroyImage(device, old.image, nullptr);
@@ -183,18 +190,63 @@ void TextureManager::ClearTextures() {
   if (device == VK_NULL_HANDLE)
     return;
 
-  for (auto &pair : textureCache) {
-    TextureResource &res = pair.second;
-    if (res.view != VK_NULL_HANDLE)
-      vkDestroyImageView(device, res.view, nullptr);
-    if (res.image != VK_NULL_HANDLE)
-      vkDestroyImage(device, res.image, nullptr);
-    if (res.memory != VK_NULL_HANDLE)
-      vkFreeMemory(device, res.memory, nullptr);
-    // Descriptor sets are usually cleaned up with the pool
-  }
+  for (auto &pair : textureCache)
+    DestroyTexture(pair.second);
   textureCache.clear();
 }
+
+void TextureManager::DestroyTexture(TextureResource &res) {
+  if (res.descriptorSet != VK_NULL_HANDLE && ImGui::GetCurrentContext() &&
+      ImGui::GetIO().BackendRendererUserData)
+    ImGui_ImplVulkan_RemoveTexture(res.descriptorSet);
+  if (res.view != VK_NULL_HANDLE)
+    vkDestroyImageView(device, res.view, nullptr);
+  if (res.image != VK_NULL_HANDLE)
+    vkDestroyImage(device, res.image, nullptr);
+  if (res.memory != VK_NULL_HANDLE)
+    vkFreeMemory(device, res.memory, nullptr);
+  res = {};
+}
+
+void TextureManager::BeginScene() {
+  ++sceneCounter;
+  if (device == VK_NULL_HANDLE)
+    return;
+  for (auto it = textureCache.begin(); it != textureCache.end();) {
+    if (sceneCounter - it->second.lastScene > kKeepScenes) {
+      DestroyTexture(it->second);
+      it = textureCache.erase(it);
+    } else {
+      ++it;
+    }
+  }
+}
+
+namespace {
+// What a half-finished texture upload still has to give back when a step in
+// the middle fails.
+struct UploadGuard {
+  VkDevice device;
+  VkBuffer &staging;
+  VkDeviceMemory &stagingMemory;
+  VkImage *image = nullptr;
+  VkDeviceMemory *memory = nullptr;
+  VkImageView *view = nullptr;
+  bool done = false;
+  ~UploadGuard() {
+    vkDestroyBuffer(device, staging, nullptr);
+    vkFreeMemory(device, stagingMemory, nullptr);
+    if (done)
+      return;
+    if (view)
+      vkDestroyImageView(device, *view, nullptr);
+    if (image)
+      vkDestroyImage(device, *image, nullptr);
+    if (memory)
+      vkFreeMemory(device, *memory, nullptr);
+  }
+};
+} // namespace
 
 uint32_t TextureManager::findMemoryType(uint32_t typeFilter,
                                         VkMemoryPropertyFlags properties) {
@@ -222,8 +274,13 @@ TextureManager::LoadTextureVulkan(const std::string &path) {
   }
 
   // 1. Staging Buffer
-  VkBuffer stagingBuffer;
-  VkDeviceMemory stagingBufferMemory;
+  VkBuffer stagingBuffer = VK_NULL_HANDLE;
+  VkDeviceMemory stagingBufferMemory = VK_NULL_HANDLE;
+  TextureResource res;
+  UploadGuard guard{device, stagingBuffer, stagingBufferMemory,
+                    &res.image, &res.memory, &res.view};
+  std::unique_ptr<stbi_uc, void (*)(void *)> pixelOwner(pixels,
+                                                        stbi_image_free);
 
   VkBufferCreateInfo bufferInfo{};
   bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
@@ -231,7 +288,7 @@ TextureManager::LoadTextureVulkan(const std::string &path) {
   bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
   bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 
-  vkCreateBuffer(device, &bufferInfo, nullptr, &stagingBuffer);
+  VK_CHECK_RESULT(vkCreateBuffer(device, &bufferInfo, nullptr, &stagingBuffer));
 
   VkMemoryRequirements memReqs;
   vkGetBufferMemoryRequirements(device, stagingBuffer, &memReqs);
@@ -243,14 +300,14 @@ TextureManager::LoadTextureVulkan(const std::string &path) {
       memReqs.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                                   VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
 
-  vkAllocateMemory(device, &allocInfo, nullptr, &stagingBufferMemory);
-  vkBindBufferMemory(device, stagingBuffer, stagingBufferMemory, 0);
+  VK_CHECK_RESULT(vkAllocateMemory(device, &allocInfo, nullptr, &stagingBufferMemory));
+  VK_CHECK_RESULT(vkBindBufferMemory(device, stagingBuffer, stagingBufferMemory, 0));
 
   void *data;
-  vkMapMemory(device, stagingBufferMemory, 0, imageSize, 0, &data);
+  VK_CHECK_RESULT(vkMapMemory(device, stagingBufferMemory, 0, imageSize, 0, &data));
   memcpy(data, pixels, static_cast<size_t>(imageSize));
   vkUnmapMemory(device, stagingBufferMemory);
-  stbi_image_free(pixels);
+  pixelOwner.reset();
 
   // Full mip chain, generated on the GPU by blitting each level from the one
   // above (when the format supports linear blits). Without mips, distant
@@ -270,7 +327,6 @@ TextureManager::LoadTextureVulkan(const std::string &path) {
   }
 
   // 2. Create Image
-  TextureResource res;
   res.width = texWidth;
   res.height = texHeight;
   VkImageCreateInfo imageInfo{};
@@ -290,15 +346,15 @@ TextureManager::LoadTextureVulkan(const std::string &path) {
   imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
   imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
 
-  vkCreateImage(device, &imageInfo, nullptr, &res.image);
+  VK_CHECK_RESULT(vkCreateImage(device, &imageInfo, nullptr, &res.image));
   vkGetImageMemoryRequirements(device, res.image, &memReqs);
 
   allocInfo.allocationSize = memReqs.size;
   allocInfo.memoryTypeIndex = findMemoryType(
       memReqs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
 
-  vkAllocateMemory(device, &allocInfo, nullptr, &res.memory);
-  vkBindImageMemory(device, res.image, res.memory, 0);
+  VK_CHECK_RESULT(vkAllocateMemory(device, &allocInfo, nullptr, &res.memory));
+  VK_CHECK_RESULT(vkBindImageMemory(device, res.image, res.memory, 0));
 
   // 3. Staging→image upload via a one-shot graphics-queue command
   // buffer. Two barriers: UNDEFINED→TRANSFER_DST around the copy, then
@@ -311,12 +367,12 @@ TextureManager::LoadTextureVulkan(const std::string &path) {
     cmdAllocInfo.commandPool = commandPool;
     cmdAllocInfo.commandBufferCount = 1;
     VkCommandBuffer cmd = VK_NULL_HANDLE;
-    vkAllocateCommandBuffers(device, &cmdAllocInfo, &cmd);
+    VK_CHECK_RESULT(vkAllocateCommandBuffers(device, &cmdAllocInfo, &cmd));
 
     VkCommandBufferBeginInfo beginInfo{};
     beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkBeginCommandBuffer(cmd, &beginInfo);
+    VK_CHECK_RESULT(vkBeginCommandBuffer(cmd, &beginInfo));
 
     VkImageMemoryBarrier toDst{};
     toDst.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -393,14 +449,14 @@ TextureManager::LoadTextureVulkan(const std::string &path) {
                          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr,
                          0, nullptr, 1, &level);
 
-    vkEndCommandBuffer(cmd);
+    VK_CHECK_RESULT(vkEndCommandBuffer(cmd));
 
     VkSubmitInfo submit{};
     submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     submit.commandBufferCount = 1;
     submit.pCommandBuffers = &cmd;
-    vkQueueSubmit(graphicsQueue, 1, &submit, VK_NULL_HANDLE);
-    vkQueueWaitIdle(graphicsQueue);
+    VK_CHECK_RESULT(vkQueueSubmit(graphicsQueue, 1, &submit, VK_NULL_HANDLE));
+    VK_CHECK_RESULT(vkQueueWaitIdle(graphicsQueue));
     vkFreeCommandBuffers(device, commandPool, 1, &cmd);
   }
 
@@ -413,7 +469,7 @@ TextureManager::LoadTextureVulkan(const std::string &path) {
   viewInfo.subresourceRange.levelCount = mipLevels;
   viewInfo.subresourceRange.layerCount = 1;
 
-  vkCreateImageView(device, &viewInfo, nullptr, &res.view);
+  VK_CHECK_RESULT(vkCreateImageView(device, &viewInfo, nullptr, &res.view));
 
   // Our own trilinear sampler (also outlives viewport resizes, unlike the
   // offscreen sampler handed in as defaultSampler).
@@ -421,10 +477,7 @@ TextureManager::LoadTextureVulkan(const std::string &path) {
   res.descriptorSet = ImGui_ImplVulkan_AddTexture(
       mipSampler, res.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
-  // Cleanup staging buffer
-  vkDestroyBuffer(device, stagingBuffer, nullptr);
-  vkFreeMemory(device, stagingBufferMemory, nullptr);
-
+  guard.done = true; // the staging buffer goes away with it
   return res;
 }
 
@@ -582,12 +635,17 @@ TextureManager::LoadTextureFromKTX(const std::string &ktxPath) {
   // Staging buffer holds all mip levels packed exactly as KTX laid them out.
   VkBuffer staging = VK_NULL_HANDLE;
   VkDeviceMemory stagingMem = VK_NULL_HANDLE;
+  TextureResource res;
+  UploadGuard guard{device, staging, stagingMem,
+                    &res.image, &res.memory, &res.view};
+  std::unique_ptr<ktxTexture, void (*)(ktxTexture *)> ktOwner(
+      kt, [](ktxTexture *t) { ktxTexture_Destroy(t); });
   VkBufferCreateInfo bi{};
   bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
   bi.size = ktxSize;
   bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
   bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-  vkCreateBuffer(device, &bi, nullptr, &staging);
+  VK_CHECK_RESULT(vkCreateBuffer(device, &bi, nullptr, &staging));
   VkMemoryRequirements mr;
   vkGetBufferMemoryRequirements(device, staging, &mr);
   VkMemoryAllocateInfo ai{};
@@ -596,10 +654,10 @@ TextureManager::LoadTextureFromKTX(const std::string &ktxPath) {
   ai.memoryTypeIndex = findMemoryType(mr.memoryTypeBits,
                                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                                           VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-  vkAllocateMemory(device, &ai, nullptr, &stagingMem);
-  vkBindBufferMemory(device, staging, stagingMem, 0);
+  VK_CHECK_RESULT(vkAllocateMemory(device, &ai, nullptr, &stagingMem));
+  VK_CHECK_RESULT(vkBindBufferMemory(device, staging, stagingMem, 0));
   void *map = nullptr;
-  vkMapMemory(device, stagingMem, 0, ktxSize, 0, &map);
+  VK_CHECK_RESULT(vkMapMemory(device, stagingMem, 0, ktxSize, 0, &map));
   std::memcpy(map, ktxData, ktxSize);
   vkUnmapMemory(device, stagingMem);
 
@@ -618,9 +676,8 @@ TextureManager::LoadTextureFromKTX(const std::string &ktxPath) {
                           1};
     regions.push_back(region);
   }
-  ktxTexture_Destroy(kt); // data already copied into the staging buffer
+  ktOwner.reset(); // data already copied into the staging buffer
 
-  TextureResource res;
   res.width = (int)width;
   res.height = (int)height;
   VkImageCreateInfo ici{};
@@ -635,13 +692,13 @@ TextureManager::LoadTextureFromKTX(const std::string &ktxPath) {
   ici.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
   ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
   ici.samples = VK_SAMPLE_COUNT_1_BIT;
-  vkCreateImage(device, &ici, nullptr, &res.image);
+  VK_CHECK_RESULT(vkCreateImage(device, &ici, nullptr, &res.image));
   vkGetImageMemoryRequirements(device, res.image, &mr);
   ai.allocationSize = mr.size;
   ai.memoryTypeIndex =
       findMemoryType(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-  vkAllocateMemory(device, &ai, nullptr, &res.memory);
-  vkBindImageMemory(device, res.image, res.memory, 0);
+  VK_CHECK_RESULT(vkAllocateMemory(device, &ai, nullptr, &res.memory));
+  VK_CHECK_RESULT(vkBindImageMemory(device, res.image, res.memory, 0));
 
   VkCommandBufferAllocateInfo cba{};
   cba.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
@@ -649,11 +706,11 @@ TextureManager::LoadTextureFromKTX(const std::string &ktxPath) {
   cba.commandPool = commandPool;
   cba.commandBufferCount = 1;
   VkCommandBuffer cmd = VK_NULL_HANDLE;
-  vkAllocateCommandBuffers(device, &cba, &cmd);
+  VK_CHECK_RESULT(vkAllocateCommandBuffers(device, &cba, &cmd));
   VkCommandBufferBeginInfo cbi{};
   cbi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
   cbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-  vkBeginCommandBuffer(cmd, &cbi);
+  VK_CHECK_RESULT(vkBeginCommandBuffer(cmd, &cbi));
 
   VkImageSubresourceRange range{};
   range.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -688,14 +745,14 @@ TextureManager::LoadTextureFromKTX(const std::string &ktxPath) {
   vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
                        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0,
                        nullptr, 1, &toShader);
-  vkEndCommandBuffer(cmd);
+  VK_CHECK_RESULT(vkEndCommandBuffer(cmd));
 
   VkSubmitInfo submit{};
   submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
   submit.commandBufferCount = 1;
   submit.pCommandBuffers = &cmd;
-  vkQueueSubmit(graphicsQueue, 1, &submit, VK_NULL_HANDLE);
-  vkQueueWaitIdle(graphicsQueue);
+  VK_CHECK_RESULT(vkQueueSubmit(graphicsQueue, 1, &submit, VK_NULL_HANDLE));
+  VK_CHECK_RESULT(vkQueueWaitIdle(graphicsQueue));
   vkFreeCommandBuffers(device, commandPool, 1, &cmd);
 
   VkImageViewCreateInfo vci{};
@@ -708,13 +765,12 @@ TextureManager::LoadTextureFromKTX(const std::string &ktxPath) {
   vci.subresourceRange.levelCount = mipLevels;
   vci.subresourceRange.baseArrayLayer = 0;
   vci.subresourceRange.layerCount = 1;
-  vkCreateImageView(device, &vci, nullptr, &res.view);
+  VK_CHECK_RESULT(vkCreateImageView(device, &vci, nullptr, &res.view));
 
   res.descriptorSet = ImGui_ImplVulkan_AddTexture(
       mipSampler, res.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
-  vkDestroyBuffer(device, staging, nullptr);
-  vkFreeMemory(device, stagingMem, nullptr);
+  guard.done = true; // the staging buffer goes away with it
   return res;
 }
 #endif // ILMEEE_NO_KTX

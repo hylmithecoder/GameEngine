@@ -181,7 +181,7 @@ ImTextureID SvgIconManager::UploadRgbaPixels(const unsigned char *pixels,
     return (ImTextureID)0;
   }
 
-  vkBindImageMemory(device, textureImage, texMemory, 0);
+  VK_CHECK_RESULT(vkBindImageMemory(device, textureImage, texMemory, 0));
 
   VkImageSubresource subresource{};
   subresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -207,6 +207,7 @@ ImTextureID SvgIconManager::UploadRgbaPixels(const unsigned char *pixels,
     memcpy(dstRow, srcRow, srcRowBytes);
   }
   vkUnmapMemory(device, texMemory);
+  vulkan_->MakeHostImageSampleable(textureImage);
 
   VkImageViewCreateInfo viewInfo{};
   viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
@@ -248,6 +249,7 @@ ImTextureID SvgIconManager::UploadRgbaPixels(const unsigned char *pixels,
   VkDescriptorSet descSet = ImGui_ImplVulkan_AddTexture(
       sampler, textureView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
+  vulkan_->KeepUiImage({textureImage, texMemory, textureView, sampler});
   return (ImTextureID)descSet;
 }
 

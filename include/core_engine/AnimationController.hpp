@@ -30,6 +30,7 @@ public:
   LocomotionState State() const { return state_; }
   float Speed() const { return speed_; }
   float Blend() const { return blend_; }
+  const std::vector<BoneTransform> &Pose() const { return pose_; } // last Update
 private:
   LocomotionState state_ = LocomotionState::Idle;
   bool initialized_ = false;

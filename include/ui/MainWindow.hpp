@@ -59,6 +59,10 @@ std::string ProjectMediaPath(const std::string &project,
 class AnimationEditor;
 class CharacterCreatorPanel;
 class CinematicEditor;
+// Pitch / filter / reverb rows (EffectsPanel.cpp). `done` is set when an edit
+// is finished and worth an Undo step.
+bool AudioFxEditor(ilmeee::AudioFx &fx, bool &done);
+
 class MainWindow : public vkhandler::VulkanBase {
   friend class AnimationEditor;
   friend class CharacterCreatorPanel;
@@ -315,6 +319,16 @@ public:
   ilmeee::net::McpServer *mcpServer = nullptr;
   ilmeee::net::json HandleMcpTool(const std::string &name,
                                   const ilmeee::net::json &arguments);
+  ilmeee::net::json HandleMcpEffectsTool(const std::string &name,
+                                         const ilmeee::net::json &args);
+  // {name: value} settings of `object` (0 = scene), all or nothing; returns
+  // an error text. McpEffects.cpp.
+  std::string ApplyMcpSettings(uint64_t object, const std::string &prefix,
+                               const ilmeee::net::json &values, float duration,
+                               int easing);
+  ilmeee::net::json HandleMcpCharacterTool(const std::string &name,
+                                           const ilmeee::net::json &args,
+                                           size_t mesh);
   void HandleMcpToolAsync(const std::string &name,
                           const ilmeee::net::json &arguments,
                           ilmeee::net::McpServer::AsyncReply reply);
@@ -337,6 +351,7 @@ public:
     float fov = 60.0f;
     bool overlays = true;
     bool applyBloom = false;
+    bool applyPostProcess = false;
     bool drawBoxes = false;
     int width = 640;
     int height = 360;
@@ -399,6 +414,7 @@ public:
   void OnRender(VkCommandBuffer cmd) override;
   void OnEvent(const SDL_Event &event) override;
   void OnCleanup() override;
+  void OnFatalError(const std::string &reason) override;
   void OnResize(int width, int height) override;
   void log(const char *message);
   // Explorer draws from this copy of projectHandler.rootAsset, refreshed only
@@ -458,6 +474,47 @@ public:
   ilmeee::DeviceMonitor deviceMonitor;
   bool showDeviceMonitor = false;
   bool showLighting = false;
+  void RenderAudioMixerWindow(); // EffectsPanel.cpp
+  bool showAudioMixer = false;
+
+  // ---- Character panel (CharacterPanel.cpp) ----
+  // Windows > Character: blend shape sliders, expression presets and clip
+  // crossfades of the selected character, shown live in the viewport. While
+  // the editor is stopped this is a preview: nothing is saved with the scene
+  // until "Use as Starting Face".
+  struct CharacterPreview {
+    uint64_t target = 0;  // object with an unsaved face / running clip
+    bool body = false;    // its animation is being stepped
+    bool fromPanel = false; // ends with the selection or the window
+  };
+  struct CharacterPanelState {
+    char filter[64] = {};
+    char presetName[128] = {};
+    std::string clip, message;
+    float faceSeconds = 0.3f, fadeSeconds = 0.3f;
+    int easing = 3; // ilmeee::FaceEasing
+    bool loop = true;
+    std::vector<std::string> clips, presetFiles;
+    std::string listedProject;
+    int listedTree = -1;
+  };
+  CharacterPreview characterPreview;
+  CharacterPanelState characterPanel;
+  bool showCharacter = false;
+  void RenderCharacterWindow();
+  void RenderCharacterFace(size_t mesh);
+  void RenderCharacterPresets(size_t mesh);
+  void RenderCharacterBody(size_t mesh);
+  void RefreshCharacterFileLists();
+  // Also used by the MCP tools. Begin before changing the runtime face/body
+  // of a mesh while stopped; no-op during Play.
+  void BeginCharacterPreview(size_t mesh, bool fromPanel, bool body = false);
+  void EndCharacterPreview();
+  void UpdateCharacterPreview(float deltaTime);
+  // Writes the presets file of a mesh; assigns a new one (recording Undo) when
+  // it has none yet. `path` "" = assets/expressions/<model>.
+  bool SaveCharacterExpressions(size_t mesh, const ilmeee::ExpressionSet &set,
+                                std::string path, std::string &error);
 
   // ---- Realtime collaboration (CollabPanel.cpp) ----------------------------
   // Windows > Realtime Collab: join a room on the realtime server

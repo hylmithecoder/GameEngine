@@ -1,3 +1,4 @@
+#include "../../../include/core_engine/UserDataDir.hpp"
 #include "../../../include/ui/MainWindow.hpp"
 #include "../../../include/ui/AnimationEditor.hpp"
 #include "../../../include/ui/CinematicEditor.hpp"
@@ -382,7 +383,10 @@ void MainWindow::OnUpdate(float deltaTime) {
   if (gameWasStopped && !builder.IsStopped()) {
     movementSystem.Reset();
     physicsSystem.Reset();
-    if (sceneRenderer) sceneRenderer->ResetAnimations();
+    if (sceneRenderer) {
+      sceneRenderer->ResetAnimations();
+      sceneRenderer->ResetParticles();
+    }
     BeginSceneRuntime(); // also remembers the scene as edited
     // Scripts and dialogs change the Canvas during Play; Stop restores it.
     gameUiBeforePlay = gameUi;
@@ -423,7 +427,10 @@ void MainWindow::OnUpdate(float deltaTime) {
   if (!gameWasStopped && builder.IsStopped()) {
     nativeScripts.Stop();
     EndSceneRuntime();
-    if (sceneRenderer) sceneRenderer->ResetAnimations();
+    if (sceneRenderer) {
+      sceneRenderer->ResetAnimations();
+      sceneRenderer->ResetParticles();
+    }
     ilmeee::ScriptSceneSavePrefs(nativeScriptContext);
     nativeScriptContext.cursorMode = 0;
     nativeScriptContext.timeScale = 1.0f;
@@ -461,14 +468,21 @@ void MainWindow::OnUpdate(float deltaTime) {
     nativeScripts.Update(gameDt);
     ilmeee::ScriptSceneEndFrame(nativeScriptContext);
     ilmeee::UpdateSceneRuntime(nativeScriptContext, gameDt, std::max(0.0f, deltaTime));
-    if (sceneRenderer && gameDt > 0.0f) sceneRenderer->UpdateAnimations(gameDt);
+    if (sceneRenderer && gameDt > 0.0f) {
+      sceneRenderer->UpdateAnimations(gameDt);
+      sceneRenderer->UpdateParticles(gameDt);
+    }
+    ilmeee::ScriptSceneDispatchAnimations(nativeScriptContext);
     if (nativeScriptContext.quitRequested) {
       nativeScriptContext.quitRequested = false;
       builder.Stop(); // QuitGame() in the editor ends Play
     }
+  } else if (builder.IsStopped() && sceneRenderer) {
+    sceneRenderer->UpdateParticles(std::max(0.0f, deltaTime));
   }
   if (!builder.IsStopped())
     ApplyGameCursor();
+  UpdateCharacterPreview(std::max(0.0f, deltaTime));
   if (sceneRenderer) {
     media.SetProjectRoot(projectHandler.projectPath);
     const auto state = builder.IsStopped()  ? ilmeee::MediaSystem::State::Stopped
@@ -574,6 +588,10 @@ void MainWindow::OnRender(VkCommandBuffer cmd) {
     RenderXrPanel();
   if (showLighting)
     RenderLightingWindow();
+  if (showAudioMixer)
+    RenderAudioMixerWindow();
+  if (showCharacter)
+    RenderCharacterWindow();
   if (showCollab)
     RenderCollabWindow();
   if (showCollabChat)
@@ -628,6 +646,46 @@ void MainWindow::OnCleanup() {
     SDL_DestroyAudioStream(sdlAudioStream);
     sdlAudioStream = nullptr;
   }
+  // Its audio device must go before SDL_Quit, its textures before the device.
+  if (videoPlayer) {
+    videoPlayer->cleanup();
+    delete videoPlayer;
+    videoPlayer = nullptr;
+  }
+  vulkanHandler.ReleaseGpuResources();
+}
+
+// The editor is about to close because drawing failed for good: keep the
+// unsaved work, next to (never over) the scene file.
+void MainWindow::OnFatalError(const std::string &reason) {
+  ::Log("The editor has to close: " + reason, Debug::LogLevel::CRASH);
+  if (!sceneRenderer || projectHandler.projectPath.empty())
+    return;
+  const bool playing = SceneStructureLocked();
+  const std::string bytes =
+      ilmeee::SaveSceneToBytes(playing ? playScene : CaptureEditedScene());
+  if (bytes == savedSceneBytes)
+    return;
+  namespace fs = std::filesystem;
+  const std::string scene = fs::path(playing ? SceneFilePath(playScenePath)
+                                             : projectHandler.currentScenePath)
+                                .stem()
+                                .string();
+  const fs::path file = ilmeee::UserDataRoot() / "recovery" /
+                        ((scene.empty() ? "scene" : scene) + "-" +
+                         std::to_string((long long)std::time(nullptr)) +
+                         ilmeee::kSceneExtension);
+  std::error_code ec;
+  fs::create_directories(file.parent_path(), ec);
+  std::ofstream out(file, std::ios::binary | std::ios::trunc);
+  out.write(bytes.data(), (std::streamsize)bytes.size());
+  out.close();
+  if (out)
+    ::Log("Unsaved changes were kept in " + file.string() +
+              " - copy it into the project's scenes folder to go on with it",
+          Debug::LogLevel::WARNING);
+  else
+    ::Log("Could not write " + file.string(), Debug::LogLevel::CRASH);
 }
 
 void MainWindow::OnResize(int width, int height) {

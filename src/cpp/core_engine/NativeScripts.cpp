@@ -1737,6 +1737,11 @@ CompiledScript CompileNativeScript(const ScriptCompileOptions &options,
            << "      value->OnMessage(m ? m : \"\", a ? a : \"\", {otherId, host});\n"
            << "      break;\n"
            << "    }\n"
+           << "    case 13: {\n"
+           << "      const char* m = host && host->messageText ? host->messageText(host->context, 0) : nullptr;\n"
+           << "      value->OnAnimationFinished(m ? m : \"\");\n"
+           << "      break;\n"
+           << "    }\n"
            << "    default: break;\n"
            << "    }\n"
            << "    return 0;\n"
@@ -2613,6 +2618,13 @@ void NativeScripts::DispatchPhysicsEvents(
   FlushLifecycle();
 }
 int NativeScripts::DispatchMessage(uint64_t target, uint64_t sender) {
+  return DispatchText(12, "OnMessage", target, sender);
+}
+int NativeScripts::DispatchAnimationFinished(uint64_t target) {
+  return target ? DispatchText(13, "OnAnimationFinished", target, 0) : 0;
+}
+int NativeScripts::DispatchText(int op, const char *event, uint64_t target,
+                                uint64_t sender) {
   if (!active_)
     return 0;
   // Re-entrant: an OnMessage may send again or Instantiate; only scripts
@@ -2627,11 +2639,11 @@ int NativeScripts::DispatchMessage(uint64_t target, uint64_t sender) {
         (target != 0 && instance->owner != target))
       continue;
     std::string err;
-    if (!InvokeCall(instance->component, instance->module, 12, 0.0f, sender,
+    if (!InvokeCall(instance->component, instance->module, op, 0.0f, sender,
                     err)) {
       instance->failed = true;
       if (log)
-        log("[ERROR] [Scripts] OnMessage stopped: " + err);
+        log(std::string("[ERROR] [Scripts] ") + event + " stopped: " + err);
       continue;
     }
     ++received;

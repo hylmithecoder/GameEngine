@@ -118,8 +118,37 @@ static void WriteFixture(const fs::path &path) {
   f.scalar<int32_t>(0);
   f.scalar<uint16_t>(1); // tail bone index, no optional fields
   f.scalar<int8_t>(-1);
-  // Remaining PMX sections are not consumed by the current loader.
-  for (int i = 0; i < 4; ++i)
+  const auto morph = [&](const char *name, const char *english, uint8_t panel,
+                         uint8_t type, int32_t count) {
+    f.text(name);
+    f.text(english);
+    f.scalar(panel);
+    f.scalar(type);
+    f.scalar(count);
+  };
+  f.scalar<int32_t>(5);
+  morph("まばたき", "blink", 2, 1, 2); // vertex
+  f.scalar<uint8_t>(2);
+  f.floats({0.1f, 0.2f, 0.3f});
+  f.scalar<uint8_t>(0);
+  f.floats({0.4f, 0.5f, 0.6f});
+  morph("material", "", 4, 8, 1); // read past
+  f.scalar<int8_t>(0);
+  f.scalar<uint8_t>(1);
+  for (int i = 0; i < 28; ++i)
+    f.scalar(9.0f);
+  morph("bone", "", 4, 2, 1);
+  f.scalar<int8_t>(1);
+  f.floats({1.0f, 2.0f, 3.0f});
+  f.floats({0.0f, 0.0f, 0.6f, 0.8f});
+  morph("uv", "", 4, 3, 1);
+  f.scalar<uint8_t>(1);
+  f.floats({0.25f, 0.5f, 9.0f, 9.0f});
+  morph("group", "", 3, 0, 1);
+  f.scalar<int8_t>(0);
+  f.scalar(0.5f);
+  // Display frames, rigid bodies and joints are not consumed by the loader.
+  for (int i = 0; i < 3; ++i)
     f.scalar<int32_t>(0);
 }
 
@@ -174,6 +203,29 @@ int main() {
     CHECK(model.bones[1].position == glm::vec3(7, 8, 9));
     CHECK(model.bones[1].parentIndex == 0);
   }
+  CHECK(model.morphs.size() == 5);
+  if (model.morphs.size() == 5) {
+    const auto &m = model.morphs;
+    CHECK(m[0].nameJP == "まばたき" && m[0].nameEN == "blink" && m[0].panel == 2);
+    CHECK(m[0].type == pmx::MorphType::Vertex && m[0].vertices.size() == 2);
+    CHECK(m[0].vertices[0].vertex == 2 &&
+          m[0].vertices[0].offset == glm::vec3(0.1f, 0.2f, 0.3f));
+    CHECK(m[0].vertices[1].vertex == 0 &&
+          m[0].vertices[1].offset == glm::vec3(0.4f, 0.5f, 0.6f));
+    CHECK(m[1].type == pmx::MorphType::Material && m[1].vertices.empty());
+    CHECK(m[2].bones.size() == 1 && m[2].bones[0].bone == 1 &&
+          m[2].bones[0].translation == glm::vec3(1, 2, 3) &&
+          m[2].bones[0].rotation == glm::vec4(0.0f, 0.0f, 0.6f, 0.8f));
+    CHECK(m[3].uvs.size() == 1 && m[3].uvs[0].vertex == 1 &&
+          m[3].uvs[0].offset == glm::vec2(0.25f, 0.5f));
+    CHECK(m[4].groups.size() == 1 && m[4].groups[0].morph == 0 &&
+          m[4].groups[0].weight == 0.5f);
+  }
+  // A file cut off inside the morphs still gives the model, without morphs.
+  fs::resize_file(path, fs::file_size(path) - 20);
+  pmx::PMXModel cut;
+  CHECK(pmx::LoadPMX(path.string(), cut));
+  CHECK(cut.vertices.size() == 3 && cut.bones.size() == 2 && cut.morphs.empty());
   fs::remove(path);
   fs::remove(directory);
   std::printf("%d/%d checks passed\n", checks - failures, checks);

@@ -54,6 +54,7 @@ bool SwitchScene(NativeScriptSceneContext &context) {
   if (context.physics) context.physics->Reset();
   if (context.movement) context.movement->Reset();
   context.pendingDestroy.clear();
+  context.fader.Forget();
   // A menu opened with the game paused must not leave the next scene frozen.
   context.timeScale = 1.0f;
   context.cursorMode = 0;
@@ -68,6 +69,7 @@ bool SwitchScene(NativeScriptSceneContext &context) {
     if (!canvas) context.ui->elements.clear();
   }
   renderer.ResetAnimations();
+  renderer.ResetParticles();
   // Before the scripts start: they may ask for yet another scene.
   context.flow->Finish(true);
   if (context.onSceneSwitched) context.onSceneSwitched(scene, canvas);
@@ -147,6 +149,7 @@ void CinematicPlayer::Apply(NativeScriptSceneContext &context, bool withAudio) {
     if (i < 0) continue;
     auto &mesh = renderer.meshes3d[(size_t)i];
     animations_.try_emplace(mesh.objectId, mesh.animation);
+    mesh.body.Reset(); // the timeline wins over a clip a script plays
     mesh.animation.enabled = !cue.clip.empty();
     mesh.animation.clip = cue.clip;
     mesh.animation.controller.clear();
@@ -299,6 +302,16 @@ void StartSceneRuntime(NativeScriptSceneContext &context) {
 bool UpdateSceneRuntime(NativeScriptSceneContext &context, float gameDelta,
                         float realDelta) {
   if (!context.renderer) return false;
+  context.fader.Update(*context.renderer, gameDelta, realDelta);
+  if (context.dialog && context.scripts) {
+    for (const DialogEvent &ev : context.dialog->TakeEvents()) {
+      context.messageText = ev.name;
+      context.messageArgument = ev.arg;
+      context.scripts->DispatchMessage(ev.sender, 0);
+    }
+    context.messageText.clear();
+    context.messageArgument.clear();
+  }
   if (context.cinematic) context.cinematic->Update(context, gameDelta);
   if (!context.flow) return false;
   context.flow->Update(realDelta);

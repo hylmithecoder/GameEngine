@@ -127,11 +127,13 @@ json ToolList() {
              {{"kind",
                {{"type", "string"},
                 {"enum", {"cube", "sphere", "plane", "light", "camera",
-                          "audio_source", "screen", "text_3d", "sprite", "model"}}}},
+                          "audio_source", "screen", "text_3d", "sprite",
+                          "particles", "model"}}}},
               {"path",
                {{"type", "string"},
                 {"description",
-                 "Model file path (.pmx/.fbx/.obj/.gltf/.glb/.vrm) when kind=\"model\", or "
+                 "Model file path (.pmx/.fbx/.obj/.gltf/.glb/.vrm) when kind=\"model\", "
+                 "particle preset (dust|smoke|mist|ash) when kind=\"particles\", or "
                  "optional media clip path / http(s):// URL for audio_source "
                  "and screen, or image file for sprite."}}},
               {"name",
@@ -156,7 +158,7 @@ json ToolList() {
              {{"category",
                {{"type", "string"},
                 {"enum", {"all", "model", "audio", "video", "image",
-                          "animation", "script"}}}},
+                          "animation", "expression", "script"}}}},
               {"contains",
                {{"type", "string"},
                 {"description",
@@ -289,8 +291,9 @@ json ToolList() {
                       {"name"})}},
        {{"name", "get_dialog"},
         {"description", "Get the Dialog component of a scene object: "
-                        "trigger, UI links (element names), lines and parsed "
-                        "line count; while playing also whether it is open."},
+                        "trigger, UI links (box, text, speaker, prompt, "
+                        "choices), lines and parsed line count; while playing "
+                        "also talking state, active choices, label and flags."},
         {"inputSchema",
          ObjectSchema({{"index", {{"type", "integer"}, {"minimum", 0}}}},
                       {"index"})}},
@@ -298,9 +301,12 @@ json ToolList() {
         {"description",
          "Add or edit the Dialog component of a scene object (stopped "
          "editor; records Undo). lines: one per line, \"Name: text\", "
-         "\": narration\", \"# comment\". box/text/speaker/prompt take a "
-         "Canvas element name (\"\" clears). createUi adds missing Box/Text/"
-         "Name elements and a Talk button. enabled=false removes it."},
+         "\": narration\", \"# comment\", plus branching: \"@label\", "
+         "\"? Choice -> @label\" (optional \"? [flag] ...\"), \"-> @label\" "
+         "(or @end), \"!set flag\", \"!clear flag\", \"! event arg\". "
+         "box/text/speaker/prompt take a Canvas element name (\"\" clears), "
+         "choices takes up to 4 Button names. createUi adds missing Box/Text/"
+         "Name, Talk button and 4 Choice buttons. enabled=false removes it."},
         {"inputSchema",
          ObjectSchema(
              {{"index", {{"type", "integer"}, {"minimum", 0}}},
@@ -321,6 +327,10 @@ json ToolList() {
               {"text", {{"type", "string"}}},
               {"speaker", {{"type", "string"}}},
               {"prompt", {{"type", "string"}}},
+              {"choices",
+               {{"type", "array"},
+                {"items", {{"type", "string"}}},
+                {"maxItems", 4}}},
               {"createUi", {{"type", "boolean"}}}},
              {"index"})}},
        {{"name", "start_dialog"},
@@ -412,15 +422,16 @@ json ToolList() {
   };
   const json componentType = {{"type", "string"},
                               {"enum", {"movement", "physics", "collider", "audio_source", "video_player",
-                                        "dialog", "animation", "spring_bones", "script"}}};
+                                        "dialog", "particles", "animation", "spring_bones", "script"}}};
   add("list_components", "List the components attached to a scene object with their settings (script components include typed exposed fields), plus what can be added: addable types, registered movement scripts and project C++ scripts with compile status.",
       ObjectSchema({{"index", index}}, {"index"}));
   add("add_component", "Attach a component to a scene object in the stopped editor, or update it if already attached (only given properties change); records Undo, save_scene persists. properties per type: "
       "movement {movable, script (movement script name, default \"WASD XZ\"), speed, camera (camera object index, -1 = Game view), cameraStyle (none|third_person|first_person|side_scroller|top_down), distance, height, moveJoystick, lookJoystick (UI joystick names)}; "
       "physics {useGravity, isKinematic, mass, drag, gravityY} (auto-adds a fitted collider if none); "
       "collider {shape (box|sphere|capsule|mesh; mesh = the model's own polygons, exact for static/kinematic objects), center [x,y,z], size [x,y,z] (box), radius, height (capsule), isTrigger, friction 0..1, bounciness 0..1, fit (true = size to the mesh; new colliders fit by default)} - collider alone = static, + physics = dynamic/kinematic, + movement = character; "
-      "audio_source {clip (project-relative, external path, or http(s):// stream URL), volume, loop, playOnStart, spatial, minDistance, maxDistance}; "
+      "audio_source {clip (project-relative, external path, or http(s):// stream URL), volume, loop, playOnStart, spatial, minDistance, maxDistance, bus (music|sfx|voice|ambience), pitch 0..4, lowPass Hz (20000 = off), highPass Hz (20 = off), reverb 0..1, reverbSize 0..1}; "
       "video_player {clip (project-relative, external path, or http(s):// stream URL; internet URLs are streamed directly and not transcoded on Android), loop, playOnStart, volume, unlit, surface}; "
+      "particles {preset (dust|smoke|mist|ash), playing, prewarm, additive, rate 0..500, maxParticles 1..2048, lifetime 0.1..30, lifetimeVariance 0..0.9, boxSize [x,y,z], velocity [x,y,z], velocitySpread, gravity, turbulence, sizeStart, sizeEnd, colorStart [r,g,b,a], colorEnd [r,g,b,a], softness 0.05..1, spin}; "
       "script {source (.cpp path or class name, required; create/edit with create_script/edit_script), enabled, values {field: value}; GameObject fields take an object index, a UI element name or null}; "
       "dialog/animation/spring_bones take the same fields as set_dialog/set_animation/set_spring_bones (animation needs clip or controller; spring_bones defaults to auto setup).",
       ObjectSchema({{"index", index}, {"type", componentType},
@@ -528,7 +539,9 @@ json ToolList() {
                     {"collision", {{"type", "boolean"}, {"description", "One-click solid collision for this object and its child parts (player, NPCs using MoveAndSlide and physics bodies stop at it). Shape is automatic: Mesh (own polygons) for models, Box for cubes/physics bodies, Capsule for Movement Script characters. Fine-tune with add_component type collider."}}}}, {"index"}));
   add("get_scene_environment", "Get the scene background color, directional sun light (direction, color, intensity, visible), 3D grid visibility, and Toon/NPR cel-shading settings.",
       ObjectSchema());
-  add("set_scene_environment", "Configure the scene background color, directional sun light, 3D grid visibility, Toon/NPR cel-shading preset or parameters, and Bloom (glow around bright pixels; Game view/built game, plus Scene view when bloom.sceneView) in the stopped editor; records Undo. Call save_scene to keep it.",
+  const json fadeSeconds = {{"type", "number"}, {"minimum", 0}, {"maximum", 600}, {"description", "Seconds to glide there while playing; ignored while stopped"}};
+  const json fadeEasing = {{"type", "string"}, {"enum", {"linear", "easeIn", "easeOut", "easeInOut"}}};
+  add("set_scene_environment", "Configure the scene background color, directional sun light, 3D grid visibility, Toon/NPR cel-shading preset or parameters, and Bloom (glow around bright pixels; Game view/built game, plus Scene view when bloom.sceneView). Stopped: changes the scene immediately and records Undo (save_scene persists). Playing: fades continuous fields over duration seconds in the running game and restores them on Stop.",
       ObjectSchema({{"backgroundColor", {{"type", "array"}, {"items", {{"type", "number"}}}, {"minItems", 3}, {"maxItems", 4}}},
                     {"sunDirection", vec3},
                     {"sunColor", vec3},
@@ -558,7 +571,62 @@ json ToolList() {
                                             {"radius", {{"type", "number"}, {"minimum", 0.1}, {"maximum", 1}, {"description", "Spread of the glow"}}},
                                             {"iterations", {{"type", "integer"}, {"minimum", 1}, {"maximum", 8}}},
                                             {"tint", vec3},
-                                            {"sceneView", {{"type", "boolean"}, {"description", "Also show bloom in the editor Scene view"}}}})}}));
+                                            {"sceneView", {{"type", "boolean"}, {"description", "Also show bloom in the editor Scene view"}}}})},
+                    {"duration", fadeSeconds}, {"easing", fadeEasing}}));
+  add("get_scene_fog", "Get the scene fog settings: enabled, mode, color, density, start/end distance and the optional height (floor) fog.",
+      ObjectSchema());
+  add("set_scene_fog", "Change the scene fog; only the given fields change. Stopped: updates the scene immediately and records Undo (save_scene persists). Playing: fades continuous fields over duration seconds in the running game and restores them on Stop. Fog covers every mesh in the editor views and the built game, and the sky takes the fog color so the far end of the scene blends in.",
+      ObjectSchema({{"enabled", {{"type", "boolean"}}},
+                    {"mode", {{"type", "string"}, {"enum", {"linear", "exponential", "exponential_squared"}}, {"description", "linear uses start/end; the exponential modes use density"}}},
+                    {"color", {{"type", "array"}, {"items", {{"type", "number"}, {"minimum", 0}, {"maximum", 1}}}, {"minItems", 3}, {"maxItems", 3}}},
+                    {"density", {{"type", "number"}, {"minimum", 0}, {"maximum", 10}, {"description", "Per world unit; 0.02 light, 0.05 medium, 0.15 dense"}}},
+                    {"start", {{"type", "number"}, {"minimum", 0}, {"description", "Distance from the camera where linear fog begins"}}},
+                    {"end", {{"type", "number"}, {"minimum", 0}, {"description", "Distance where linear fog is solid; must be greater than start"}}},
+                    {"heightFog", {{"type", "boolean"}, {"description", "Extra layer that is thickest at the floor; works with every mode"}}},
+                    {"heightDensity", {{"type", "number"}, {"minimum", 0}, {"maximum", 10}, {"description", "Density at and below heightBase"}}},
+                    {"heightBase", {{"type", "number"}, {"description", "World Y of the floor"}}},
+                    {"heightFalloff", {{"type", "number"}, {"minimum", 0.01}, {"maximum", 20}, {"description", "How fast it thins out upward; higher = flatter layer"}}},
+                    {"duration", fadeSeconds}, {"easing", fadeEasing}}));
+  const auto range = [](double lo, double hi, const char *about) {
+    return json{{"type", "number"}, {"minimum", lo}, {"maximum", hi}, {"description", about}};
+  };
+  const json bus = ObjectSchema({{"volume", range(0, 2, "1 = unchanged")},
+                                 {"pitch", range(0, 4, "Speed and pitch: 0.5 = half speed, 0 = stopped")},
+                                 {"lowPass", range(20, 20000, "Hz; 500 = underwater, 20000 = off")},
+                                 {"highPass", range(20, 20000, "Hz; 1000 = telephone, 20 = off")},
+                                 {"reverb", range(0, 1, "0 = dry")},
+                                 {"reverbSize", range(0, 1, "0 small room, 1 cathedral")}});
+  add("get_audio_mixer", "Get the scene's audio mixer: volume, pitch, low-pass, high-pass and reverb of the buses master, music, sfx, voice and ambience (live values while playing).",
+      ObjectSchema());
+  add("set_audio_mixer", "Change mixer buses; only the given fields change. Every audio_source plays on one bus (its bus property) and all buses go through master. Stopped: changes the scene and records Undo (save_scene persists). Playing: fades over duration seconds in the running game and is restored on Stop. Example, music sinking underwater: {\"buses\": {\"music\": {\"pitch\": 0.6, \"lowPass\": 500}}, \"duration\": 3}.",
+      ObjectSchema({{"buses", ObjectSchema({{"master", bus}, {"music", bus}, {"sfx", bus}, {"voice", bus}, {"ambience", bus}})},
+                    {"duration", fadeSeconds}, {"easing", fadeEasing}}, {"buses"}));
+  add("get_post_process", "Get the scene's post-processing settings: saturation (desaturation), contrast, brightness, temperature, tint, vignette, film grain, chromatic aberration, VHS and scanlines (live values while playing).",
+      ObjectSchema());
+  add("set_post_process", "Change scene post-processing (desaturation, color grading, vignette, film grain, chromatic aberration, VHS, scanlines); only the given fields change. Optionally start from a preset (none, cold_horror, vhs, nightmare, noir). Stopped: changes the scene and records Undo (save_scene persists). Playing: fades over duration seconds in the running game and is restored on Stop.",
+      ObjectSchema({{"preset", {{"type", "string"}, {"enum", {"none", "cold_horror", "vhs", "nightmare", "noir"}}}},
+                    {"enabled", {{"type", "boolean"}, {"description", "False mutes all post-process effects without losing slider values"}}},
+                    {"sceneView", {{"type", "boolean"}, {"description", "Also show post-processing in the editor Scene view"}}},
+                    {"saturation", range(0, 2, "0 = grayscale, 1 = normal, 2 = vivid")},
+                    {"contrast", range(0, 2, "1 = normal")},
+                    {"brightness", range(-1, 1, "0 = normal")},
+                    {"temperature", range(-1, 1, "-1 cold blue .. +1 warm amber")},
+                    {"tint", vec3},
+                    {"vignette", range(0, 1, "0 = off, 1 = heavy dark/tinted frame")},
+                    {"vignetteSmoothness", range(0.05, 1, "Edge softness")},
+                    {"vignetteColor", vec3},
+                    {"grain", range(0, 1, "0 = off, animated film grain")},
+                    {"grainSize", range(0.5, 4, "Pixel block size of film grain")},
+                    {"chromaticAberration", range(0, 1, "Radial RGB lens split")},
+                    {"vhs", range(0, 1, "Tape wobble, tracking bar, chroma bleed and static")},
+                    {"scanlines", range(0, 1, "Horizontal CRT scanlines")},
+                    {"duration", fadeSeconds}, {"easing", fadeEasing}}));
+  add("list_settings", "List every setting scripts can read and fade by name, with its current value and range: scene-wide ones (audio.*, post.*, background, sun.*, bloom.*, npr.*, fog.*) or, with index, those of one object (audio.*).",
+      ObjectSchema({{"index", index}, {"prefix", {{"type", "string"}, {"description", "Only names starting with this, e.g. \"fog.\""}}}}));
+  add("fade_setting", "Set one setting from list_settings. Playing: fades there over duration seconds in the running game (restored on Stop), like SceneSettings().Fade in a script. Stopped: changes the scene at once and records Undo.",
+      ObjectSchema({{"index", index}, {"name", {{"type", "string"}}},
+                    {"value", {{"description", "number, true/false, or [r, g, b]"}}},
+                    {"duration", fadeSeconds}, {"easing", fadeEasing}}, {"name", "value"}));
   const json rgba = {{"type", "array"}, {"items", {{"type", "number"}}}, {"minItems", 3}, {"maxItems", 4}};
   const json uiAnchor = {{"type", "string"}, {"enum", {"top_left", "top_right", "bottom_left", "bottom_right", "center", "top_center", "bottom_center", "center_left", "center_right", "stretch_top", "stretch_bottom", "stretch_center", "stretch_full", "stretch"}}};
   add("create_ui_element", "Create a Game UI Canvas element (text, image, button, or joystick) in the stopped editor, automatically enabling the Canvas if not yet created. Call save_scene to persist.",
@@ -590,6 +658,32 @@ json ToolList() {
                     {"rootBone", {{"type", "string"}}},
                     {"overwrite", {{"type", "boolean"}}},
                     {"attachTo", index}}, {"path"}));
+  const json easing = {{"type", "string"}, {"enum", {"linear", "easeIn", "easeOut", "easeInOut"}}, {"description", "Default easeInOut"}};
+  const json seconds = {{"type", "number"}, {"minimum", 0}, {"maximum", 60}, {"description", "Transition in seconds; 0 = at once"}};
+  const json weights = {{"type", "object"}, {"additionalProperties", {{"type", "number"}, {"minimum", 0}, {"maximum", 1}}}, {"description", "Blend shape name -> weight 0..1"}};
+  add("get_character_state", "Read a character's face and body: its blend shapes / morphs (name, English hint, face part, weight shown now), the expression presets and their weights, the current expression, the saved starting face, and what the body plays (clip, time, length, crossfade). Works stopped and in Play.",
+      ObjectSchema({{"index", index},
+                    {"nonZeroOnly", {{"type", "boolean"}, {"description", "List only blend shapes that are not 0"}}}}, {"index"}));
+  add("set_blend_shapes", "Set or blend facial morphs of a character; others keep their weight. Use names from get_character_state. In Play it lasts until Stop. Stopped, it is a live preview in the viewport (look with spectate_world) unless save=true, which makes the resulting face the character's starting face (records Undo; save_scene persists it).",
+      ObjectSchema({{"index", index}, {"weights", weights}, {"duration", seconds}, {"easing", easing},
+                    {"reset", {{"type", "boolean"}, {"description", "First return every blend shape to the saved face"}}},
+                    {"save", {{"type", "boolean"}, {"description", "Stopped editor only; ignores duration"}}}}, {"index"}));
+  add("set_expression", "Blend a character's face to one of its expression presets, as CharacterGameObject::SetExpression does. \"\" returns to the saved face. Stopped, it is a live preview only.",
+      ObjectSchema({{"index", index}, {"name", {{"type", "string"}}}, {"duration", seconds}, {"easing", easing}}, {"index", "name"}));
+  add("edit_expression_presets", "Create, change or delete the expression presets of a character, saved in a project file (.ilmeeeexpressions) that scripts use through SetExpression(name). An object without a presets file gets assets/expressions/<model>.ilmeeeexpressions assigned (stopped editor, records Undo; then save_scene). The file edit itself is outside Undo.",
+      ObjectSchema({{"index", index},
+                    {"path", {{"type", "string"}, {"description", "Project-relative .ilmeeeexpressions to use instead; an existing file is assigned and edited"}}},
+                    {"starter", {{"type", "boolean"}, {"description", "Add netral, senang, sedih, marah, takut, kaget where missing (models with the usual MMD morph names)"}}},
+                    {"presets", {{"type", "array"}, {"items", ObjectSchema({{"name", {{"type", "string"}, {"minLength", 1}}}, {"weights", weights}}, {"name", "weights"})}, {"description", "Added, or replaced when the name exists"}}},
+                    {"saveCurrentAs", {{"type", "string"}, {"description", "Save the face shown now under this name"}}},
+                    {"remove", {{"type", "array"}, {"items", {{"type", "string"}}}}}}, {"index"}));
+  add("play_character_animation", "Play, crossfade to or stop a clip on a character, over its Animation component and independent of its face. The component (Idle/Walk/Run controller or clip) takes over again after stop. In Play the object's scripts get OnAnimationFinished; stopped, it is a live preview in the viewport until stop.",
+      ObjectSchema({{"index", index},
+                    {"action", {{"type", "string"}, {"enum", {"play", "crossfade", "stop"}}}},
+                    {"clip", {{"type", "string"}, {"description", "Name under assets/animations/ or project-relative .ilmeeeanim / .vmd"}}},
+                    {"loop", {{"type", "boolean"}, {"description", "Default true"}}},
+                    {"duration", {{"type", "number"}, {"minimum", 0}, {"maximum", 60}, {"description", "Blend time of crossfade and stop; default 0.25"}}},
+                    {"speed", {{"type", "number"}, {"minimum", 0}, {"maximum", 10}, {"description", "Playback speed factor; 1 = normal"}}}}, {"index", "action"}));
   add("set_play_mode", "Start, pause, resume, or stop Play mode in the editor so AI agents can test gameplay, physics, scripts, dialogs, and animations live.",
       ObjectSchema({{"state", {{"type", "string"}, {"enum", {"play", "pause", "stop"}}}}}, {"state"}));
   add("build_game", "Trigger a standalone desktop (Linux or Windows: the OS the editor runs on) or Android APK game build for the active project (stopped editor). Use get_game_log and get_device_stats to monitor when run=true.",
@@ -615,6 +709,7 @@ json ToolList() {
            {"height", {{"type", "integer"}, {"minimum", 128}, {"maximum", 720}}},
            {"overlays", {{"type", "boolean"}, {"description", "Show editor grid, sun, light/camera/audio markers and collider wireframes"}}},
            {"bloom", {{"type", "boolean"}, {"description", "Override bloom post-processing"}}},
+           {"postProcess", {{"type", "boolean"}, {"description", "Override color/screen post-processing (desaturation, grading, vignette, grain, CA, VHS)"}}},
            {"drawBoxes", {{"type", "boolean"}, {"description", "Draw 2D bounding boxes and object indices onto the rendered image (default false)"}}},
            {"applyToEditorCamera", {{"type", "boolean"}, {"description", "Also move the editor Scene camera to this spectator pose (default false)"}}},
            {"savePath", {{"type", "string"}, {"minLength", 1}, {"description", "Optional project-relative .png path to save the still/contact-sheet image"}}},

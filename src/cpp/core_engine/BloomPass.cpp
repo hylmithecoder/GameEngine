@@ -341,7 +341,9 @@ bool BloomPass::CreateChain(Chain &chain, VkImageView target, int w, int h) {
       lf.pAttachments = &level.view;
       lf.width = (uint32_t)lw;
       lf.height = (uint32_t)lh;
-      vkCreateFramebuffer(device_, &lf, nullptr, &level.framebuffer);
+      if (vkCreateFramebuffer(device_, &lf, nullptr, &level.framebuffer) !=
+          VK_SUCCESS)
+        level.framebuffer = VK_NULL_HANDLE; // reported below
       level.set = AllocateSet(level.view);
     }
     chain.levels.push_back(level);

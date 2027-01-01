@@ -163,6 +163,11 @@ uint32_t Kinds(const SceneRenderer::Mesh3D &mesh) {
     if (mesh.collider.enabled)
       kinds |= static_cast<uint32_t>(ObjectKind::Collider);
   }
+  if (!mesh.skeleton.empty() || !mesh.morphs.empty())
+    kinds |= static_cast<uint32_t>(ObjectKind::Character);
+  if (mesh.particle.enabled ||
+      !(mesh.particle == ParticleEmitterComponent{}))
+    kinds |= static_cast<uint32_t>(ObjectKind::Particle);
   return kinds;
 }
 ObjectKind KindOf(Prop prop) {
@@ -179,7 +184,9 @@ ObjectKind KindOf(Prop prop) {
   if (prop <= Prop::DialogLine) return ObjectKind::Dialog;
   if (prop <= Prop::TextAlignment) return ObjectKind::WorldText;
   if (prop <= Prop::PhysicsGrounded) return ObjectKind::Physics;
-  return ObjectKind::Collider;
+  if (prop <= Prop::ObjectTint) return ObjectKind::Collider;
+  if (prop <= Prop::CharacterExpression) return ObjectKind::Character;
+  return ObjectKind::Dialog;
 }
 bool IsUi(Prop prop) { return KindOf(prop) == ObjectKind::Ui; }
 // The Dialog line/speaker, only while `mesh` owns the open dialog.
@@ -247,6 +254,8 @@ float *FloatField(SceneRenderer::Mesh3D &mesh, Prop prop) {
     return &mesh.collider.friction;
   case Prop::ColliderBounciness:
     return &mesh.collider.bounciness;
+  case Prop::CharacterSpeed:
+    return &mesh.bodySpeed;
   default:
     return nullptr;
   }
@@ -309,6 +318,28 @@ std::string *UiStringField(UiElement &e, Prop prop) {
   default:
     return nullptr;
   }
+}
+// Mesh index of a character (bones or blend shapes), else -1.
+int FindCharacter(void *ctx, uint64_t id) {
+  const int index = Find(ctx, id);
+  return index >= 0 && static_cast<NativeScriptSceneContext *>(ctx)
+                           ->renderer->IsCharacter((size_t)index)
+             ? index : -1;
+}
+SceneRenderer::BodyStatus CharacterStatus(void *ctx, const SceneRenderer::Mesh3D &mesh) {
+  const auto *renderer = static_cast<NativeScriptSceneContext *>(ctx)->renderer;
+  return renderer->GetBodyStatus((size_t)(&mesh - renderer->meshes3d.data()));
+}
+FaceEasing ToEasing(int easing) {
+  return easing >= 0 && easing <= 3 ? static_cast<FaceEasing>(easing)
+                                    : FaceEasing::EaseInOut;
+}
+// Once per Play: scripts often call these every frame.
+void CharacterWarning(NativeScriptSceneContext &context, const std::string &object,
+                      const char *call, const std::string &why) {
+  const std::string text = object + ": " + call + ": " + why;
+  if (context.characterWarnings.insert(text).second)
+    SceneLog(context, "[WARNING] [Scripts] " + text);
 }
 } // namespace
 script::HostApi ScriptSceneHost(NativeScriptSceneContext &context) {
@@ -467,6 +498,18 @@ script::HostApi ScriptSceneHost(NativeScriptSceneContext &context) {
       *out = static_cast<float>(mesh->collider.shape);
       return true;
     }
+    if (prop == Prop::CharacterTime || prop == Prop::CharacterLength) {
+      const auto status = CharacterStatus(ctx, *mesh);
+      *out = prop == Prop::CharacterTime ? status.time : status.length;
+      return true;
+    }
+    if (prop == Prop::DialogChoiceCount) {
+      const auto *dialog = static_cast<NativeScriptSceneContext *>(ctx)->dialog;
+      *out = dialog && dialog->Owner() == mesh->objectId
+                 ? static_cast<float>(dialog->ActiveChoices().size())
+                 : 0.0f;
+      return true;
+    }
     const float *field = FloatField(*mesh, prop);
     if (field)
       *out = *field;
@@ -498,7 +541,26 @@ script::HostApi ScriptSceneHost(NativeScriptSceneContext &context) {
       mesh->lightType = static_cast<int>(value);
       return true;
     }
+    if (prop == Prop::DialogChoose) {
+      auto &context = *static_cast<NativeScriptSceneContext *>(ctx);
+      if (!context.dialog || !context.renderer || !context.ui ||
+          context.dialog->Owner() != mesh->objectId)
+        return false;
+      return context.dialog->Choose(*context.renderer, *context.ui,
+                                    static_cast<int>(std::lround(value)));
+    }
     float *field = FloatField(*mesh, prop);
+    if (prop == Prop::AudioVolume || prop == Prop::LightIntensity ||
+        prop == Prop::LightRange || prop == Prop::LightSpotAngle) {
+      // The newest call wins over a fade that is still running.
+      auto &context = *static_cast<NativeScriptSceneContext *>(ctx);
+      const char *param =
+          prop == Prop::AudioVolume      ? "audio.volume"
+          : prop == Prop::LightIntensity ? "light.intensity"
+          : prop == Prop::LightRange     ? "light.range"
+                                         : "light.spotAngle";
+      context.fader.Touch(*context.renderer, id, param);
+    }
     if (prop == Prop::TextAlignment) {
       if (value < 0 || value > 2 || std::floor(value) != value) return false;
       mesh->worldText.alignment = static_cast<int>(value);
@@ -527,6 +589,8 @@ script::HostApi ScriptSceneHost(NativeScriptSceneContext &context) {
                prop == Prop::ColliderBounciness) {
       if (value < 0.0f || value > 1.0f) return false;
       value = std::clamp(value, 0.0f, 1.0f);
+    } else if (prop == Prop::CharacterSpeed) {
+      value = std::clamp(value, 0.0f, 10.0f);
     } else if (prop == Prop::TextSize)
       value = std::clamp(value, 0.001f, 100.0f);
     else if (prop == Prop::TextAlpha)
@@ -571,6 +635,10 @@ script::HostApi ScriptSceneHost(NativeScriptSceneContext &context) {
       return false;
     if (prop == Prop::DialogTalking) {
       *out = context->dialog && context->dialog->Owner() == mesh->objectId;
+      return true;
+    }
+    if (prop == Prop::CharacterPlaying) {
+      *out = CharacterStatus(ctx, *mesh).playing;
       return true;
     }
     const auto index =
@@ -675,8 +743,9 @@ script::HostApi ScriptSceneHost(NativeScriptSceneContext &context) {
     if (prop == Prop::ObjectTint) {
       const int index = Find(ctx, id);
       if (index < 0 || !Finite(*value)) return false;
-      static_cast<NativeScriptSceneContext *>(ctx)
-          ->renderer->meshes3d[index].tint =
+      auto &context = *static_cast<NativeScriptSceneContext *>(ctx);
+      context.fader.Touch(*context.renderer, id, "tint");
+      context.renderer->meshes3d[index].tint =
           glm::clamp(ToEngine(*value), 0.0f, 8.0f);
       return true;
     }
@@ -741,7 +810,11 @@ script::HostApi ScriptSceneHost(NativeScriptSceneContext &context) {
       return false;
     const auto color = glm::clamp(ToEngine(*value), 0.0f, 1.0f);
     if (prop == Prop::TextColor) mesh->worldText.color = glm::vec4(color, mesh->worldText.color.a);
-    else mesh->lightColor = color;
+    else {
+      auto &context = *static_cast<NativeScriptSceneContext *>(ctx);
+      context.fader.Touch(*context.renderer, id, "light.color");
+      mesh->lightColor = color;
+    }
     return true;
   };
   host.getString = [](void *ctx, uint64_t id, Prop prop) -> const char * {
@@ -757,6 +830,29 @@ script::HostApi ScriptSceneHost(NativeScriptSceneContext &context) {
              : prop == Prop::DialogSpeaker ? line->speaker.c_str()
                                            : line->text.c_str();
     }
+    if (mesh && prop == Prop::DialogLabel) {
+      const auto *dialog = static_cast<NativeScriptSceneContext *>(ctx)->dialog;
+      return dialog && dialog->Owner() == mesh->objectId
+                 ? dialog->CurrentLabel().c_str()
+                 : "";
+    }
+    if (mesh && prop >= Prop::DialogChoice0 && prop <= Prop::DialogChoice3) {
+      const auto *dialog = static_cast<NativeScriptSceneContext *>(ctx)->dialog;
+      const size_t idx =
+          static_cast<size_t>(prop) - static_cast<size_t>(Prop::DialogChoice0);
+      return dialog && dialog->Owner() == mesh->objectId &&
+                     idx < dialog->ActiveChoices().size()
+                 ? dialog->ActiveChoices()[idx].text.c_str()
+                 : "";
+    }
+    if (mesh && prop == Prop::CharacterExpression)
+      return mesh->face.Expression().c_str();
+    if (mesh && prop == Prop::CharacterAnimation) {
+      if (mesh->body.Active()) return mesh->body.Clip().c_str();
+      if (!mesh->animation.enabled) return "";
+      return mesh->animation.controller.empty() ? mesh->animation.clip.c_str()
+                                                : mesh->animation.controller.c_str();
+    }
     const std::string *field = mesh ? StringField(*mesh, prop) : nullptr;
     return field ? field->c_str() : "";
   };
@@ -770,6 +866,12 @@ script::HostApi ScriptSceneHost(NativeScriptSceneContext &context) {
       return true;
     }
     auto *mesh = Owner(ctx, id, prop);
+    if (mesh && prop == Prop::DialogLabel) {
+      auto &context = *static_cast<NativeScriptSceneContext *>(ctx);
+      return value && context.dialog && context.renderer && context.ui &&
+             context.dialog->Owner() == mesh->objectId &&
+             context.dialog->JumpTo(*context.renderer, *context.ui, value);
+    }
     std::string *field = mesh ? StringField(*mesh, prop) : nullptr;
     if (!field || !value)
       return false;
@@ -778,6 +880,13 @@ script::HostApi ScriptSceneHost(NativeScriptSceneContext &context) {
   };
   host.command = [](void *ctx, uint64_t id, script::Command command) {
     auto *context = static_cast<NativeScriptSceneContext *>(ctx);
+    if (command == script::Command::ParticleClear) {
+      const int index = Find(ctx, id);
+      if (index < 0 || !context->renderer)
+        return false;
+      context->renderer->ClearParticles((size_t)index);
+      return true;
+    }
     if (command == script::Command::ColliderFit) {
       auto *mesh = Owner(ctx, id, Prop::ColliderEnabled);
       if (!mesh || !mesh->collider.enabled || !context->renderer)
@@ -1025,6 +1134,136 @@ script::HostApi ScriptSceneHost(NativeScriptSceneContext &context) {
     const auto *cinematic = static_cast<NativeScriptSceneContext *>(ctx)->cinematic;
     return cinematic && cinematic->IsPlaying();
   };
+  host.characterName = [](void *ctx, uint64_t id, bool expressions,
+                          int i) -> const char * {
+    const int index = FindCharacter(ctx, id);
+    if (index < 0 || i < 0) return nullptr;
+    auto &renderer = *static_cast<NativeScriptSceneContext *>(ctx)->renderer;
+    if (!expressions) {
+      const auto &morphs = renderer.meshes3d[index].morphs;
+      return (size_t)i < morphs.size() ? morphs[i].name.c_str() : nullptr;
+    }
+    std::string error;
+    const auto *set = renderer.GetExpressions((size_t)index, error);
+    return set && (size_t)i < set->expressions.size()
+               ? set->expressions[i].name.c_str() : nullptr;
+  };
+  host.getBlendShape = [](void *ctx, uint64_t id, const char *name, float *weight) {
+    const int index = FindCharacter(ctx, id);
+    if (index < 0 || !name || !weight) return false;
+    const auto &mesh =
+        static_cast<NativeScriptSceneContext *>(ctx)->renderer->meshes3d[index];
+    const int morph = FindMorph(mesh.morphs, name);
+    if (morph < 0) return false;
+    *weight = mesh.face.Weight(morph);
+    return true;
+  };
+  host.setBlendShape = [](void *ctx, uint64_t id, const char *name, float weight,
+                          float duration, int easing) {
+    auto &context = *static_cast<NativeScriptSceneContext *>(ctx);
+    const int index = FindCharacter(ctx, id);
+    if (index < 0 || !name) return false;
+    auto &mesh = context.renderer->meshes3d[index];
+    const int morph = FindMorph(mesh.morphs, name);
+    if (morph < 0) {
+      CharacterWarning(context, mesh.displayName, "SetBlendShape",
+                       std::string("the model has no blend shape '") + name + "'");
+      return false;
+    }
+    if (!mesh.face.Blend(morph, weight, duration, ToEasing(easing))) return false;
+    // A paused game does not update animations; show it anyway.
+    if (context.timeScale <= 0.0f) context.renderer->RefreshMesh3DFace((size_t)index);
+    return true;
+  };
+  host.setExpression = [](void *ctx, uint64_t id, const char *name, float duration,
+                          int easing) {
+    auto &context = *static_cast<NativeScriptSceneContext *>(ctx);
+    const int index = FindCharacter(ctx, id);
+    if (index < 0) return false;
+    auto &renderer = *context.renderer;
+    std::string error;
+    if (!name) {
+      renderer.meshes3d[index].face.Clear(duration, ToEasing(easing));
+    } else if (!renderer.SetExpression((size_t)index, name, duration, ToEasing(easing),
+                                       error)) {
+      CharacterWarning(context, renderer.meshes3d[index].displayName, "SetExpression", error);
+      return false;
+    }
+    if (context.timeScale <= 0.0f) renderer.RefreshMesh3DFace((size_t)index);
+    return true;
+  };
+  host.playAnimation = [](void *ctx, uint64_t id, const char *clip, bool loop, float fade) {
+    auto &context = *static_cast<NativeScriptSceneContext *>(ctx);
+    const int index = FindCharacter(ctx, id);
+    if (index < 0) return false;
+    if (!clip) {
+      context.renderer->StopBodyClip((size_t)index, fade);
+      return true;
+    }
+    std::string error;
+    if (context.renderer->PlayBodyClip((size_t)index, clip, loop, fade, error)) return true;
+    CharacterWarning(context, context.renderer->meshes3d[index].displayName,
+                     "PlayAnimation", error);
+    return false;
+  };
+  host.setParam = [](void *ctx, uint64_t id, const char *name,
+                     const float *values, int count, float duration, int easing) {
+    auto &context = *static_cast<NativeScriptSceneContext *>(ctx);
+    if (!context.renderer || !name) return false;
+    if (id && std::string_view(name) == "particle.burst" && values &&
+        count == 1 && std::isfinite(values[0])) {
+      const int index = Find(ctx, id);
+      if (index < 0) return false;
+      context.renderer->BurstParticles(
+          (size_t)index,
+          std::clamp(static_cast<int>(std::lround(values[0])), 0, 2048));
+      return true;
+    }
+    constexpr std::string_view kFlagPrefix = "dialog.flag.";
+    if (std::string_view(name).starts_with(kFlagPrefix) && values &&
+        count == 1 && std::isfinite(values[0]) && context.dialog) {
+      const std::string flag(std::string_view(name).substr(kFlagPrefix.size()));
+      if (values[0] >= 0.5f)
+        context.dialog->SetFlag(flag);
+      else
+        context.dialog->ClearFlag(flag);
+      return true;
+    }
+    // A colour without alpha keeps the alpha it has.
+    ParamValue now;
+    std::array<float, 4> rgba{};
+    if (values && count == 3 && context.fader.Get(*context.renderer, id, name, now) &&
+        now.count == 4) {
+      rgba = {values[0], values[1], values[2], now.v[3]};
+      values = rgba.data();
+      count = 4;
+    }
+    if (context.fader.Fade(*context.renderer, id, name, values, count, duration,
+                           ToEasing(easing)))
+      return true;
+    const int index = id ? Find(ctx, id) : -1;
+    CharacterWarning(context,
+                     index >= 0 ? context.renderer->meshes3d[(size_t)index].displayName
+                                : std::string("Scene"),
+                     "Settings", std::string("cannot set '") + name + "'");
+    return false;
+  };
+  host.getParam = [](void *ctx, uint64_t id, const char *name, float values[4]) {
+    const auto &context = *static_cast<NativeScriptSceneContext *>(ctx);
+    constexpr std::string_view kFlagPrefix = "dialog.flag.";
+    if (name && values && context.dialog &&
+        std::string_view(name).starts_with(kFlagPrefix)) {
+      const std::string flag(std::string_view(name).substr(kFlagPrefix.size()));
+      values[0] = context.dialog->HasFlag(flag) ? 1.0f : 0.0f;
+      return 1;
+    }
+    ParamValue now;
+    if (!context.renderer || !name || !values ||
+        !context.fader.Get(*context.renderer, id, name, now))
+      return 0;
+    std::copy(now.v.begin(), now.v.end(), values);
+    return now.count;
+  };
   return host;
 }
 bool ScriptSceneSavePrefs(NativeScriptSceneContext &context) {
@@ -1065,6 +1304,8 @@ void ScriptSceneBeginPlay(NativeScriptSceneContext &context) {
   context.pendingDestroy.clear();
   context.prefabs.clear();
   context.failedPrefabs.clear();
+  context.characterWarnings.clear();
+  context.fader.Forget();
   context.playOrder.clear();
   context.playSnapshot = {};
   context.sceneSwitched = false;
@@ -1110,6 +1351,7 @@ bool ScriptSceneRestore(NativeScriptSceneContext &context) {
     return false;
   auto &renderer = *context.renderer;
   if (context.sceneSwitched) {
+    context.fader.Forget();
     // Another scene is loaded (or this one again, from disk): the edited
     // scene, unsaved changes included, comes back as a whole.
     context.sceneSwitched = false;
@@ -1179,6 +1421,7 @@ bool ScriptSceneRestore(NativeScriptSceneContext &context) {
         order.push_back(i);
     renderer.ReorderMeshes3D(order);
   }
+  context.fader.Restore(renderer);
   context.playSnapshot = {};
   return changed;
 }
@@ -1197,6 +1440,19 @@ void ScriptSceneDispatchPhysics(NativeScriptSceneContext &context,
   };
   scripts.DispatchPhysicsEvents(toIds(context.physics->Triggers()),
                                 toIds(context.physics->Collisions()));
+}
+void ScriptSceneDispatchAnimations(NativeScriptSceneContext &context) {
+  if (!context.renderer || context.renderer->finishedAnimations.empty()) return;
+  // Moved out first: a handler may play the next clip.
+  const auto finished = std::move(context.renderer->finishedAnimations);
+  context.renderer->finishedAnimations.clear();
+  if (!context.scripts) return;
+  for (const auto &event : finished) {
+    context.messageText = event.clip;
+    context.messageArgument.clear();
+    context.scripts->DispatchAnimationFinished(event.objectId);
+  }
+  context.messageText.clear();
 }
 void ScriptSceneEndFrame(NativeScriptSceneContext &context) {
   context.previousKeys = KeyBits(context.input);

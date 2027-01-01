@@ -360,10 +360,16 @@ void AudioEngine::DestroyVoice(Voice &v) {
   v.stream = nullptr;
 }
 
-void AudioEngine::StopVoice(VoiceId id) {
+void AudioEngine::StopVoice(VoiceId id, bool letRing) {
   auto it = voices_.find(id);
   if (it == voices_.end())
     return;
+  Voice &v = it->second;
+  if (letRing && !v.ending && v.fx.TailFrames() > 0) {
+    v.ending = true;
+    v.tail = v.fx.TailFrames();
+    return;
+  }
   DestroyVoice(it->second);
   voices_.erase(it);
 }
@@ -416,7 +422,8 @@ void Spatialize(SpatialState &st, const VoiceSpatial &target, float *frames,
 }
 
 bool AudioEngine::IsVoiceActive(VoiceId id) const {
-  return voices_.count(id) != 0;
+  const auto it = voices_.find(id);
+  return it != voices_.end() && !it->second.ending;
 }
 
 void AudioEngine::SetVoiceSpatial(VoiceId id, const VoiceSpatial &spatial) {
@@ -429,6 +436,16 @@ void AudioEngine::SetVoiceSpatial(VoiceId id, const VoiceSpatial &spatial) {
   s.lowpassL = std::clamp(s.lowpassL, 0.01f, 1.0f);
   s.lowpassR = std::clamp(s.lowpassR, 0.01f, 1.0f);
   it->second.target = s;
+}
+
+void AudioEngine::SetVoiceFx(VoiceId id, const AudioFx &fx) {
+  auto it = voices_.find(id);
+  if (it == voices_.end())
+    return;
+  Voice &v = it->second;
+  v.fxTarget = fx;
+  if (v.framesPushed == 0)
+    v.pitch = fx.pitch;
 }
 
 void AudioEngine::SetVoiceGains(VoiceId id, float left, float right,
@@ -465,6 +482,65 @@ void AudioEngine::SetPaused(bool paused) {
     SDL_ResumeAudioDevice(device_);
 }
 
+size_t AudioEngine::ReadClip(Voice &v, float *out, size_t n) {
+  const size_t total = v.clip->Frames();
+  const float *in = v.clip->samples.data();
+  const float from = v.pitch, to = std::max(0.0f, v.fxTarget.pitch);
+  v.pitch = to;
+  size_t done = 0;
+  if (from == 1.0f && to == 1.0f && v.fraction == 0.0f) {
+    while (done < n) {
+      if (v.cursor >= total) {
+        if (!v.loop)
+          break;
+        v.cursor = 0;
+      }
+      const size_t take = std::min(n - done, total - v.cursor);
+      std::copy_n(in + v.cursor * kAudioChannels, take * kAudioChannels,
+                  out + done * kAudioChannels);
+      done += take;
+      v.cursor += take;
+    }
+    return done;
+  }
+  // Cubic (Hermite) interpolation between the four nearest frames.
+  const auto frame = [&](std::ptrdiff_t i, int ch) {
+    const auto count = (std::ptrdiff_t)total;
+    if (i < 0 || i >= count) {
+      if (!v.loop)
+        return 0.0f;
+      i = (i % count + count) % count;
+    }
+    return in[(size_t)i * kAudioChannels + (size_t)ch];
+  };
+  for (; done < n; ++done) {
+    if (v.cursor >= total) {
+      if (!v.loop)
+        break;
+      v.cursor %= total;
+    }
+    const float t = v.fraction;
+    const auto at = (std::ptrdiff_t)v.cursor;
+    const float pitch = from + (to - from) * (float)(done + 1) / (float)n;
+    // Nearly stopped tape: fade out instead of holding one sample (a click).
+    const float gain = std::min(1.0f, pitch * 20.0f);
+    for (int ch = 0; ch < kAudioChannels; ++ch) {
+      const float y0 = frame(at - 1, ch), y1 = frame(at, ch),
+                  y2 = frame(at + 1, ch), y3 = frame(at + 2, ch);
+      const float c1 = 0.5f * (y2 - y0);
+      const float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
+      const float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+      out[done * kAudioChannels + (size_t)ch] =
+          (((c3 * t + c2) * t + c1) * t + y1) * gain;
+    }
+    const float next = v.fraction + pitch;
+    const float whole = std::floor(next);
+    v.cursor += (size_t)whole;
+    v.fraction = next - whole;
+  }
+  return done;
+}
+
 void AudioEngine::Update() {
   // ~67 ms queued: direction/volume changes are heard that much later, and a
   // frame may take up to that long before the device runs dry.
@@ -475,22 +551,18 @@ void AudioEngine::Update() {
     while (!v.done && QueuedFrames(v) < kLeadFrames) {
       scratch_.resize(kChunk * kAudioChannels);
       size_t n = 0;
-      if (v.clip) {
-        const size_t total = v.clip->Frames();
-        while (n < kChunk) {
-          if (v.cursor >= total) {
-            if (!v.loop) {
-              v.done = true;
-              break;
-            }
-            v.cursor = 0;
-          }
-          const size_t take = std::min(kChunk - n, total - v.cursor);
-          std::copy_n(v.clip->samples.data() + v.cursor * kAudioChannels,
-                      take * kAudioChannels,
-                      scratch_.data() + n * kAudioChannels);
-          n += take;
-          v.cursor += take;
+      if (v.ending) {
+        n = std::min(kChunk, v.tail);
+        v.tail -= n;
+        std::fill_n(scratch_.data(), n * kAudioChannels, 0.0f);
+        v.done = v.tail == 0;
+      } else if (v.clip) {
+        n = ReadClip(v, scratch_.data(), kChunk);
+        if (n < kChunk) {
+          // The clip is over; a voice with reverb lives on for its echo.
+          v.tail = v.fx.TailFrames();
+          v.ending = v.tail > 0;
+          v.done = !v.ending;
         }
       } else if (v.ring) {
         n = v.ring->Pull(scratch_.data(), kChunk);
@@ -500,8 +572,13 @@ void AudioEngine::Update() {
           break; // underrun: wait for the decoder
         }
       }
-      if (n == 0)
+      if (n == 0) {
+        if (v.ending && v.tail > 0)
+          continue;
         break;
+      }
+      if (v.fx.Active(v.fxTarget))
+        v.fx.Process(v.fxTarget, scratch_.data(), n);
       Spatialize(v.dsp, v.target, scratch_.data(), n);
       SDL_PutAudioStreamData(v.stream, scratch_.data(),
                              (int)(n * kAudioChannels * sizeof(float)));

@@ -5,7 +5,7 @@
 class ScriptableObject; // script/ScriptableObject.hpp
 
 namespace ilmeee::script {
-inline constexpr uint32_t kApiVersion = 11;
+inline constexpr uint32_t kApiVersion = 13;
 struct Vec3 {
   float x = 0, y = 0, z = 0;
   Vec3 operator+(Vec3 other) const {
@@ -49,6 +49,8 @@ enum class ObjectKind : uint32_t {
   UiButton = 1u << 9,
   Physics = 1u << 10,  // Physics Body component (API 6)
   Collider = 1u << 11, // Collider component (API 6)
+  Character = 1u << 12, // bones and/or blend shapes (API 12)
+  Particle = 1u << 13,  // Particle Emitter component (API 13)
 };
 // Component data reached through HostApi::get*/set*. Append only: the
 // values are part of the script ABI.
@@ -131,6 +133,21 @@ enum class Prop : uint32_t {
   // API 9: any scene object (not Canvas UI).
   ObjectVisible, // bool: drawn or not (hidden objects still collide/update)
   ObjectTint,    // Vec3: material colour multiplier, 1 = unchanged, 0..8
+  // API 12: characters (models with bones or blend shapes).
+  CharacterPlaying,    // bool, read-only: a clip or controller is moving it
+  CharacterAnimation,  // string, read-only: what plays, "" = nothing
+  CharacterTime,       // float, read-only: seconds into the clip
+  CharacterLength,     // float, read-only: length of the clip in seconds
+  CharacterSpeed,      // float, 0..10: playback speed factor
+  CharacterExpression, // string, read-only: last SetExpression, "" = none
+  // API 13: branching dialog choices and labels.
+  DialogChoiceCount,   // float, read-only: active choice count on current line
+  DialogChoice0,       // string, read-only: active choice 0 text
+  DialogChoice1,       // string, read-only: active choice 1 text
+  DialogChoice2,       // string, read-only: active choice 2 text
+  DialogChoice3,       // string, read-only: active choice 3 text
+  DialogLabel,         // string: current @label; writing jumps to @label
+  DialogChoose,        // float, write-only: picks active choice 0..3
 };
 enum class Command : uint32_t {
   AudioPlay,
@@ -140,7 +157,8 @@ enum class Command : uint32_t {
   DialogStart, // API 3
   DialogNext,
   DialogStop,
-  ColliderFit, // API 6
+  ColliderFit,   // API 6
+  ParticleClear, // API 13: removes live particles of this emitter
 };
 // Only the editor/player calls these callbacks, on its scene thread.
 struct HostApi {
@@ -228,6 +246,77 @@ struct HostApi {
   // their final place, remaining events sent, next scene opened).
   void (*stopCinematic)(void *, bool finish) = nullptr;
   bool (*cinematicPlaying)(void *) = nullptr;
+  // API 12: blend shapes of a character. The name at `index`, null past the
+  // end; `expressions` lists the expression presets instead.
+  const char *(*characterName)(void *, uint64_t id, bool expressions,
+                               int index) = nullptr;
+  bool (*getBlendShape)(void *, uint64_t id, const char *name,
+                        float *weight) = nullptr;
+  // `easing`: CharacterGameObject::Easing. Duration 0 = at once.
+  bool (*setBlendShape)(void *, uint64_t id, const char *name, float weight,
+                        float duration, int easing) = nullptr;
+  // A null name returns to the saved face.
+  bool (*setExpression)(void *, uint64_t id, const char *name, float duration,
+                        int easing) = nullptr;
+  // API 12: plays a clip over the object's Animation component, blending in
+  // over `fade` seconds. A null clip stops it.
+  bool (*playAnimation)(void *, uint64_t id, const char *clip, bool loop,
+                        float fade) = nullptr;
+  // API 13: named settings, e.g. "audio.pitch" of an object, or with id 0 a
+  // scene-wide one ("audio.music.lowPass"). `values` holds 1, 3 or 4 numbers
+  // (bool = 0/1). Changes fade over `duration` seconds and are undone when
+  // the editor stops Play. getParam returns how many numbers it wrote, 0
+  // when there is no such setting.
+  bool (*setParam)(void *, uint64_t id, const char *name, const float *values,
+                   int count, float duration, int easing) = nullptr;
+  int (*getParam)(void *, uint64_t id, const char *name,
+                  float values[4]) = nullptr;
+};
+// How a fade moves (API 13; the same values as CharacterGameObject::Easing).
+enum class Easing { Linear = 0, EaseIn = 1, EaseOut = 2, EaseInOut = 3 };
+// Reads and fades the named settings of one object or of the scene.
+class Settings {
+public:
+  Settings() = default;
+  Settings(const HostApi *host, uint64_t id) : host_(host), id_(id) {}
+  float Get(const std::string &name) const {
+    float v[4] = {};
+    if (host_ && host_->getParam)
+      host_->getParam(host_->context, id_, name.c_str(), v);
+    return v[0];
+  }
+  Vec3 GetVec3(const std::string &name) const {
+    float v[4] = {};
+    if (host_ && host_->getParam)
+      host_->getParam(host_->context, id_, name.c_str(), v);
+    return {v[0], v[1], v[2]};
+  }
+  bool Set(const std::string &name, float value) const {
+    return Fade(name, value, 0.0f);
+  }
+  bool Set(const std::string &name, Vec3 value) const {
+    return Fade(name, value, 0.0f);
+  }
+  // False (logged once) when there is no such setting.
+  bool Fade(const std::string &name, float value, float seconds,
+            Easing easing = Easing::Linear) const {
+    return Send(name, &value, 1, seconds, easing);
+  }
+  bool Fade(const std::string &name, Vec3 value, float seconds,
+            Easing easing = Easing::Linear) const {
+    const float v[] = {value.x, value.y, value.z};
+    return Send(name, v, 3, seconds, easing);
+  }
+
+private:
+  bool Send(const std::string &name, const float *v, int count, float seconds,
+            Easing easing) const {
+    return host_ && host_->setParam &&
+           host_->setParam(host_->context, id_, name.c_str(), v, count,
+                           seconds, static_cast<int>(easing));
+  }
+  const HostApi *host_ = nullptr;
+  uint64_t id_ = 0;
 };
 class GameObject {
 public:
@@ -290,8 +379,16 @@ public:
   // API 9: material colour multiplier, {1,1,1} = the original colours.
   Vec3 GetTint() const { return GetVec3(Prop::ObjectTint); }
   bool SetTint(Vec3 rgb) const { return SetVec3(Prop::ObjectTint, rgb); }
+  // API 13: glides material tint over `seconds` (restored on Stop).
+  bool TintTo(Vec3 rgb, float seconds, Easing easing = Easing::Linear) const {
+    return GetSettings().Fade("tint", rgb, seconds, easing);
+  }
+  // API 13: this object's fadeable settings by name ("audio.pitch", ...).
+  // The typed objects have a method for each; see docs/ScriptingAPI.md.
+  Settings GetSettings() const { return {host_, id_}; }
 
 protected:
+  const HostApi *Host() const { return host_; }
   float GetFloat(Prop prop) const {
     float value = 0;
     if (host_ && host_->getFloat)

@@ -492,7 +492,11 @@ protected:
       ilmeee::UpdateSceneRuntime(nativeContext_, gameDt, deltaTime);
       AddTiming(&FrameStats::scriptsMs, scriptsStart);
       const auto animationStart = FrameStats::Clock::now();
-      if (renderer_ && gameDt > 0.0f) renderer_->UpdateAnimations(gameDt);
+      if (renderer_ && gameDt > 0.0f) {
+        renderer_->UpdateAnimations(gameDt);
+        renderer_->UpdateParticles(gameDt);
+      }
+      ilmeee::ScriptSceneDispatchAnimations(nativeContext_);
       AddTiming(&FrameStats::animationMs, animationStart);
     }
     ApplyCursor();
@@ -904,8 +908,18 @@ int main(int argc, char *argv[]) {
   }
   if (!player.Init(manifest.name, manifest.width, manifest.height))
     return 1;
-  player.Run();
-  int code = player.ExitCode();
+  int code = 1;
+  try {
+    player.Run();
+    code = player.ExitCode();
+  } catch (const std::exception &e) {
+    ::Log(std::string("The game has to close: ") + e.what(),
+          Debug::LogLevel::CRASH);
+    const char *quiet = std::getenv("ILMEEE_NO_DIALOGS");
+    if (!quiet || !*quiet)
+      SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, manifest.name.c_str(),
+                               e.what(), nullptr);
+  }
   player.Cleanup();
   return code;
 }

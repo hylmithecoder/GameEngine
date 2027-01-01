@@ -9,7 +9,7 @@
 //           transform has its own slot, and parent / rig camera are object
 //           keys here because entity indices differ between editors.
 //   "xform" {p:[x,y,z], r:[x,y,z], s:[x,y,z]}  parent-local, as in the file.
-// Scene settings (background, NPR, bloom) = key kEnvironmentKey, slot "data",
+// Scene settings (SceneEnvironment: background, sun, fog, ...) = key kEnvironmentKey, slot "data",
 // blob = a zero-entity scene.
 // The scene's Canvas (Game UI) = key kUiKey, slot "data", blob = a scene with
 // only the Canvas and its children. One value: the last writer wins for the
@@ -254,9 +254,7 @@ inline bool DecodeCanvas(const json &data, IlmeeeScene &out) {
 
 inline json EncodeEnvironment(const IlmeeeScene &scene) {
   IlmeeeScene env;
-  env.backgroundColor = scene.backgroundColor;
-  env.npr = scene.npr;
-  env.bloom = scene.bloom;
+  env.Environment() = scene.Environment();
   return {{"blob", Base64Encode(SaveSceneToBytes(env))}};
 }
 
@@ -269,9 +267,7 @@ inline bool DecodeEnvironment(const json &data, IlmeeeScene &out) {
   IlmeeeScene env;
   if (!LoadSceneFromBytes(bytes, env))
     return false;
-  out.backgroundColor = env.backgroundColor;
-  out.npr = env.npr;
-  out.bloom = env.bloom;
+  out.Environment() = env.Environment();
   return true;
 }
 

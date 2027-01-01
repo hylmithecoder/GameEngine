@@ -2,6 +2,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <string>
+#include <utility>
 #include <vector>
 #include <array>
 
@@ -13,6 +14,15 @@ struct AnimationComponent {
   float speed = 1.0f;
   bool loop = true;
   std::string controller; // optional locomotion asset; takes precedence over clip
+};
+
+// Saved face of a character (scene v1.24): its expression presets and the
+// blend shapes it starts with. See CharacterAnimation.hpp.
+struct FaceComponent {
+  std::string expressions; // project-relative .ilmeeeexpressions, "" = none
+  std::vector<std::pair<std::string, float>> weights; // blend shape, 0..1
+  bool Empty() const { return expressions.empty() && weights.empty(); }
+  bool operator==(const FaceComponent &) const = default;
 };
 
 struct BoneTransform {
@@ -63,7 +73,8 @@ float AnimationTime(float time, float duration, bool loop);
 // stored after their children; rejects cycles and bad links.
 bool EvaluateSkeletonPose(const std::vector<SkeletonBone> &bones,
                           const AnimationClip &clip, float time,
-                          std::vector<glm::mat4> &world);
+                          std::vector<glm::mat4> &world,
+                          const std::vector<BoneTransform> *extra = nullptr);
 // Turns (possibly physics-modified) frames into skinning matrices.
 void BuildSkinMatrices(const std::vector<SkeletonBone> &bones,
                        const std::vector<glm::mat4> &world,

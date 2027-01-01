@@ -20,6 +20,17 @@ struct BloomSettings {
   int iterations = 6;      // blur steps (mip levels), 1..8: more = wider
 
   static constexpr int kMaxIterations = 8;
+  // Names for scripts and MCP; see SceneParams.hpp.
+  template <class S, class V> static void Fields(S &s, V &&v) {
+    v("enabled", s.enabled);
+    v("sceneView", s.sceneView);
+    v("threshold", s.threshold, 0.0f, 4.0f);
+    v("softKnee", s.softKnee, 0.0f, 1.0f);
+    v("intensity", s.intensity, 0.0f, 10.0f);
+    v("radius", s.radius, 0.1f, 1.0f);
+    v("tint", s.tint, 0.0f, 4.0f);
+    v("iterations", s.iterations, 1.0f, (float)kMaxIterations);
+  }
   enum Flags : uint32_t { Enabled = 1, SceneView = 2 };
   uint32_t PackFlags() const {
     return (enabled ? Enabled : 0) | (sceneView ? SceneView : 0);

@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 
 // Unity-style lighting with Directional, Point, and Spotlight computations,
 // plus a customizable lighting gamma.
@@ -27,12 +28,18 @@ layout(set = 1, binding = 0) uniform Scene {
     vec4 nprShadow;      // rgb = shadow colour, w = rim width
     vec4 nprRim;         // rgb = rim colour, w = rim strength
     vec4 nprOutline;
+    vec4 fogColor;       // rgb, w = 0 off / 1 linear / 2 exp / 3 exp squared
+    vec4 fogParams;      // x = density, y = start, z = 1 / (end - start), w = far plane
+    vec4 fogHeight;      // x = density (0 off), y = base, z = falloff, w = 1 orthographic
+    vec4 fogView;        // dot(fogView, vec4(P, 1)) = view-space depth of P
     // Every light after the first one (see MeshSceneUniforms).
     vec4 extraLightCount;
     vec4 extraPosRange[16]; // xyz position (directional: toward light), w range (0 = directional)
     vec4 extraColor[16];    // rgb colour, w intensity
     vec4 extraDirCone[16];  // xyz forward, w cos outer half-angle (-2 = no cone)
 } scene;
+
+#include "fog.glsl"
 
 // Diffuse light from the extra lights at this point, as (N.L * falloff *
 // colour * intensity) summed. Same falloff rules as the key light.
@@ -83,7 +90,7 @@ void main() {
     if (vMaterial.w > 5.5) {
         vec4 texel = texture(albedoTex, vUV);
         if (texel.a < 0.004) discard;
-        outColor = vec4(texel.rgb * vMaterial.rgb, texel.a);
+        outColor = vec4(ApplyFog(texel.rgb * vMaterial.rgb, vPosWorld), texel.a);
         return;
     }
     // Font-atlas glyph coverage. Unlike Canvas text this is a depth-tested,
@@ -91,7 +98,7 @@ void main() {
     if (vMaterial.w > 3.5) {
         float alpha = texture(albedoTex, vUV).a * (vMaterial.w - 4.0);
         if (alpha < 0.01) discard;
-        outColor = vec4(vMaterial.rgb, alpha);
+        outColor = vec4(ApplyFog(vMaterial.rgb, vPosWorld), alpha);
         return;
     }
     vec3 N = normalize(vNormalWorld);
@@ -99,11 +106,12 @@ void main() {
 
     // Unlit textured surface (video screens): the frame as-is.
     if (vMaterial.w > 1.5) {
-        outColor = vec4(texture(albedoTex, vUV).rgb * vMaterial.xyz, 1.0);
+        outColor = vec4(ApplyFog(texture(albedoTex, vUV).rgb * vMaterial.xyz, vPosWorld), 1.0);
         return;
     }
 
-    // Check for special unlit emissive mode (drawn light source sphere itself)
+    // Check for special unlit emissive mode (drawn light source sphere itself).
+    // Editor markers only, so no fog: they stay findable.
     if (vLightColorType.w < -0.5) {
         outColor = vec4(vLightColorType.xyz, 1.0);
         return;
@@ -189,7 +197,7 @@ void main() {
         rim *= smoothstep(0.9, 0.6, abs(N.y));
         col += scene.nprRim.rgb * rim * scene.nprRim.w * step(0.001, rimWidth);
 
-        outColor = vec4(pow(max(col, 0.0), vec3(1.0 / gamma)), 1.0);
+        outColor = vec4(ApplyFog(pow(max(col, 0.0), vec3(1.0 / gamma)), vPosWorld), 1.0);
         return;
     }
 
@@ -227,5 +235,6 @@ void main() {
     // Customizable Gamma correction
     col = pow(col, vec3(1.0 / gamma));
 
-    outColor = vec4(col, 1.0);
+    // After gamma: the clear colour it has to meet is not corrected either.
+    outColor = vec4(ApplyFog(col, vPosWorld), 1.0);
 }

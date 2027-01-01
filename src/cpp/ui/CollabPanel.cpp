@@ -441,9 +441,7 @@ static collab::Xform MeshXform(const SceneRenderer &r, size_t i) {
 
 static ilmeee::IlmeeeScene CaptureEnvironment(const SceneRenderer &r) {
   ilmeee::IlmeeeScene env;
-  env.backgroundColor = r.GetBackgroundColor();
-  env.npr = r.GetNpr();
-  env.bloom = r.GetBloom();
+  env.Environment() = r.GetEnvironment();
   return env;
 }
 
@@ -1288,6 +1286,8 @@ void MainWindow::CollabProcessDownloadedFiles(const std::set<std::string> &downl
       mesh.locomotion = {};
     }
   }
+  // Expression presets and clips scripts play are cached by the renderer.
+  r.ForgetCharacterAssets();
 }
 
 void MainWindow::UpdateCollabFiles() {
@@ -1382,10 +1382,7 @@ void MainWindow::CollabApply(const CollabOp &op) {
     ilmeee::IlmeeeScene env;
     if (op.del || !collab::DecodeEnvironment(op.data, env))
       return;
-    r.SetBackgroundColor(env.backgroundColor.r, env.backgroundColor.g,
-                         env.backgroundColor.b, env.backgroundColor.a);
-    r.SetNpr(env.npr);
-    r.SetBloom(env.bloom);
+    r.SetEnvironment(env);
     collabEnvBaseline = collab::EncodeEnvironment(CaptureEnvironment(r)).dump();
     return;
   }

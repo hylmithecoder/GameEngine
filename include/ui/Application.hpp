@@ -26,7 +26,7 @@ private:
   std::unique_ptr<ilmeee::net::McpServer> mcpServer;
   std::string ipcToken;
 
-  MainWindow *window;
+  MainWindow *window = nullptr;
   std::unique_ptr<Environment> environment;
   std::unique_ptr<DiscordRichPresence> discordRich;
   // HandlerIlmeeeEngine; null when not running.

@@ -49,6 +49,7 @@ public:
 
   // Editor audition of a clip in 2D while stopped.
   bool Preview(const std::string &clip, std::string *error);
+  void SetPreviewFx(const AudioFx &fx); // heard at once while it plays
   void StopPreview();
   bool IsPreviewing() const;
 
@@ -109,6 +110,7 @@ private:
   std::vector<VoiceId> sources_; // per mesh while playing, 0 = none
   // Script Play/Stop calls before playback began, by mesh index.
   std::unordered_map<size_t, bool> audioRequests_;
+  std::unordered_map<VoiceId, float> oneShots_; // PlayOneShot volumes
   VoiceId preview_ = 0;
   std::unordered_map<std::string, std::string> errors_;
 };

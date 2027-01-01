@@ -36,6 +36,24 @@ void VulkanHandler::SetVideoPaused(bool paused) {
            : SDL_ResumeAudioDevice(audioDeviceID);
 }
 
+void VulkanHandler::MakeHostImageSampleable(VkImage image) {
+  VkCommandBuffer cmd = beginSingleTimeCommands();
+  VkImageMemoryBarrier barrier{};
+  barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+  barrier.oldLayout = VK_IMAGE_LAYOUT_PREINITIALIZED;
+  barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  barrier.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
+  barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+  barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  barrier.image = image;
+  barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_HOST_BIT,
+                       VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0,
+                       nullptr, 1, &barrier);
+  endSingleTimeCommands(cmd);
+}
+
 VkDescriptorSet VulkanHandler::LoadImage(const char *filename) {
   currentFile = filename;
   // Load PNG pakai stb_image
@@ -84,7 +102,7 @@ VkDescriptorSet VulkanHandler::LoadImage(const char *filename) {
     throw runtime_error("Failed to allocate image memory!");
   cout << "Allocinfo: " << allocInfo.allocationSize << endl;
 
-  vkBindImageMemory(currentDevice, textureImage, textureMemory, 0);
+  VK_CHECK_RESULT(vkBindImageMemory(currentDevice, textureImage, textureMemory, 0));
 
   // Copy pixel data langsung ke image
   VkImageSubresource subresource{};
@@ -94,9 +112,10 @@ VkDescriptorSet VulkanHandler::LoadImage(const char *filename) {
                               &layout);
 
   void *data;
-  vkMapMemory(currentDevice, textureMemory, 0, imageSize, 0, &data);
+  VK_CHECK_RESULT(vkMapMemory(currentDevice, textureMemory, 0, imageSize, 0, &data));
   memcpy(data, pixels, static_cast<size_t>(imageSize));
   vkUnmapMemory(currentDevice, textureMemory);
+  MakeHostImageSampleable(textureImage);
 
   stbi_image_free(pixels);
   cout << "Texture memory: " << textureMemory << endl;
@@ -146,7 +165,59 @@ VkDescriptorSet VulkanHandler::LoadImage(const char *filename) {
       ImGui_ImplVulkan_AddTexture(textureSampler, textureImageView,
                                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
+  KeepUiImage({textureImage, textureMemory, textureImageView, textureSampler});
   return imguiDescSet;
+}
+
+void VulkanHandler::DestroyUiImages() {
+  for (const UiImage &ui : uiImages) {
+    vkDestroySampler(currentDevice, ui.sampler, nullptr);
+    vkDestroyImageView(currentDevice, ui.view, nullptr);
+    vkDestroyImage(currentDevice, ui.image, nullptr);
+    vkFreeMemory(currentDevice, ui.memory, nullptr);
+  }
+  uiImages.clear();
+}
+
+void VulkanHandler::ReleaseGpuResources() {
+  if (currentDevice == VK_NULL_HANDLE)
+    return;
+  vkDeviceWaitIdle(currentDevice);
+  if (formatContext)
+    cleanUpVideoHandler();
+  cleanupVideoTexture();
+  destroyRetiredVideo();
+  DestroyUiImages();
+}
+
+void VulkanHandler::cleanupVideoTexture() {
+  if (currentDevice == VK_NULL_HANDLE)
+    return;
+  if (videoImage != VK_NULL_HANDLE || videoImageMemory != VK_NULL_HANDLE) {
+    destroyRetiredVideo();
+    retiredVideo = {videoImage, videoImageMemory, videoImageView, videoSampler};
+    retiredVideoSet = videoDescriptorSet;
+  }
+  vkDestroyBuffer(currentDevice, stagingBuffer, nullptr);
+  vkFreeMemory(currentDevice, stagingBufferMemory, nullptr);
+  videoImage = VK_NULL_HANDLE;
+  videoImageMemory = VK_NULL_HANDLE;
+  videoImageView = VK_NULL_HANDLE;
+  videoSampler = VK_NULL_HANDLE;
+  videoDescriptorSet = VK_NULL_HANDLE;
+  stagingBuffer = VK_NULL_HANDLE;
+  stagingBufferMemory = VK_NULL_HANDLE;
+}
+
+void VulkanHandler::destroyRetiredVideo() {
+  if (retiredVideoSet != VK_NULL_HANDLE)
+    ImGui_ImplVulkan_RemoveTexture(retiredVideoSet);
+  retiredVideoSet = VK_NULL_HANDLE;
+  vkDestroySampler(currentDevice, retiredVideo.sampler, nullptr);
+  vkDestroyImageView(currentDevice, retiredVideo.view, nullptr);
+  vkDestroyImage(currentDevice, retiredVideo.image, nullptr);
+  vkFreeMemory(currentDevice, retiredVideo.memory, nullptr);
+  retiredVideo = {};
 }
 
 void VulkanHandler::setCurrentDeviceAndPhysic(
@@ -401,6 +472,7 @@ bool VulkanHandler::OpenFileVideo(const char *filePath) {
 }
 
 bool VulkanHandler::createVideoTexture() {
+  cleanupVideoTexture(); // the previous video's
   VkDeviceSize imageSize = width * height * 3; // RGB24 format
 
   // Create staging buffer
@@ -432,7 +504,7 @@ bool VulkanHandler::createVideoTexture() {
     return false;
   }
 
-  vkBindBufferMemory(currentDevice, stagingBuffer, stagingBufferMemory, 0);
+  VK_CHECK_RESULT(vkBindBufferMemory(currentDevice, stagingBuffer, stagingBufferMemory, 0));
 
   // Create image
   VkImageCreateInfo imageInfo{};
@@ -469,7 +541,7 @@ bool VulkanHandler::createVideoTexture() {
     return false;
   }
 
-  vkBindImageMemory(currentDevice, videoImage, videoImageMemory, 0);
+  VK_CHECK_RESULT(vkBindImageMemory(currentDevice, videoImage, videoImageMemory, 0));
 
   // Create image view
   VkImageViewCreateInfo viewInfo{};
@@ -524,7 +596,7 @@ void VulkanHandler::updateVideoTexture() {
 
   // Copy frame data to staging buffer
   void *data;
-  vkMapMemory(currentDevice, stagingBufferMemory, 0, imageSize, 0, &data);
+  VK_CHECK_RESULT(vkMapMemory(currentDevice, stagingBufferMemory, 0, imageSize, 0, &data));
   memcpy(data, frameRGB->data[0], static_cast<size_t>(imageSize));
   vkUnmapMemory(currentDevice, stagingBufferMemory);
 

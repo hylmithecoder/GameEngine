@@ -111,6 +111,19 @@ void MainWindow::CreateDialogUi(ilmeee::DialogComponent &d) {
       prompt->action = "Interact";
     }
   }
+  const float choiceW = std::min(560.0f, std::max(260.0f, w * 0.45f));
+  for (int k = 0; k < ilmeee::kMaxDialogChoices; ++k) {
+    char name[32];
+    std::snprintf(name, sizeof name, "Dialog Choice %d", k + 1);
+    const float y =
+        236.0f + static_cast<float>((ilmeee::kMaxDialogChoices - 1 - k) * 54);
+    if (auto *btn = add(d.choices[(size_t)k], name, ilmeee::UiKind::Button,
+                        ilmeee::UiAnchor::BottomRight, 40, y, choiceW, 46, 22,
+                        ImVec4(0.08f, 0.10f, 0.16f, 0.90f))) {
+      btn->text = name;
+      btn->visible = false;
+    }
+  }
 }
 
 void MainWindow::RenderDialogInspector(size_t meshIndex) {
@@ -136,6 +149,15 @@ void MainWindow::RenderDialogInspector(size_t meshIndex) {
     record |= UiElementCombo("Speaker Name", d.speaker);
     if (d.trigger == ilmeee::DialogTrigger::Interact)
       record |= UiElementCombo("Prompt", d.prompt);
+    if (TreeNode("Choice Buttons (branching)")) {
+      for (int k = 0; k < ilmeee::kMaxDialogChoices; ++k) {
+        char label[24];
+        std::snprintf(label, sizeof label, "Choice %d", k + 1);
+        record |= UiElementCombo(label, d.choices[(size_t)k]);
+      }
+      TextDisabled("Optional: auto-created above the box if left None.");
+      TreePop();
+    }
     if (d.trigger == ilmeee::DialogTrigger::Interact && IsItemHovered())
       SetTooltip("Shown only while the player is in range. Pick a Button "
                  "with action \"Interact\" to make it the talk button.");
@@ -183,6 +205,7 @@ void MainWindow::RenderDialogInspector(size_t meshIndex) {
       TextDisabled("%zu line(s)",
                    ilmeee::ParseDialogScript(d.lines, mesh.displayName).size());
     TextDisabled("\"Name: text\"   \": narration\"   \"# comment\"");
+    TextDisabled("\"@label\"  \"? Choice -> @label\"  \"-> @label\"  \"! event\"  \"!set flag\"");
 
     SeparatorText("Behaviour");
     DragFloat("Typing Speed", &d.charsPerSecond, 1.0f, 0.0f, 1000.0f,

@@ -53,8 +53,11 @@ bool VulkanBase::Init(const std::string &title, int width, int height) {
     return false;
 
   // 4. Create Swapchain and rendering resources
-  if (!CreateSwapChain())
+  if (const VkResult result = CreateSwapChain(); result != VK_SUCCESS) {
+    ReportVulkanFailure("create the window's images (swapchain)",
+                        tools::errorString(result));
     return false;
+  }
   if (!CreateImageViews())
     return false;
   if (!CreateRenderPass())
@@ -80,7 +83,8 @@ bool VulkanBase::Init(const std::string &title, int width, int height) {
 void VulkanBase::Run() {
   auto lastTime = std::chrono::high_resolution_clock::now();
 
-  while (isRunning) {
+  try {
+  while (isRunning && !quitRequested) {
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
       ImGui_ImplSDL3_ProcessEvent(&event);
@@ -120,6 +124,16 @@ void VulkanBase::Run() {
   }
 
   vkDeviceWaitIdle(ctx.device);
+  } catch (const std::exception &e) {
+    isRunning = false;
+    try {
+      OnFatalError(e.what());
+    } catch (const std::exception &again) {
+      ::Log(std::string("While saving work: ") + again.what(),
+            Debug::LogLevel::CRASH);
+    }
+    throw;
+  }
 }
 
 void VulkanBase::Cleanup() {
@@ -127,12 +141,18 @@ void VulkanBase::Cleanup() {
   // so every handle is cleared once it has been destroyed.
   OnCleanup();
 
+  // Init may have stopped at any step, so everything here can still be null
+  // (vkDestroy* accepts that).
   if (ctx.device != VK_NULL_HANDLE) {
     vkDeviceWaitIdle(ctx.device);
 
-    ImGui_ImplVulkan_Shutdown();
-    ImGui_ImplSDL3_Shutdown();
-    ImGui::DestroyContext();
+    if (ImGui::GetCurrentContext()) {
+      if (ImGui::GetIO().BackendRendererUserData)
+        ImGui_ImplVulkan_Shutdown();
+      if (ImGui::GetIO().BackendPlatformUserData)
+        ImGui_ImplSDL3_Shutdown();
+      ImGui::DestroyContext();
+    }
 
     CleanupSwapChain();
     vkDestroyRenderPass(ctx.device, renderPass, nullptr);
@@ -141,27 +161,28 @@ void VulkanBase::Cleanup() {
     for (VkSemaphore s : presentSemaphores)
       vkDestroySemaphore(ctx.device, s, nullptr);
     presentSemaphores.clear();
-
-    for (VkCommandBuffer &cb : frameCommandBuffers)
-      if (cb != VK_NULL_HANDLE) {
-        vkFreeCommandBuffers(ctx.device, ctx.commandPool, 1, &cb);
-        cb = VK_NULL_HANDLE;
-      }
-
-    for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
-      vkDestroySemaphore(ctx.device, renderFinishedSemaphores[i], nullptr);
-      vkDestroySemaphore(ctx.device, imageAvailableSemaphores[i], nullptr);
-      vkDestroyFence(ctx.device, inFlightFences[i], nullptr);
-    }
+    for (VkSemaphore s : renderFinishedSemaphores)
+      vkDestroySemaphore(ctx.device, s, nullptr);
+    renderFinishedSemaphores.clear();
+    for (VkSemaphore s : imageAvailableSemaphores)
+      vkDestroySemaphore(ctx.device, s, nullptr);
+    imageAvailableSemaphores.clear();
+    for (VkFence f : inFlightFences)
+      vkDestroyFence(ctx.device, f, nullptr);
+    inFlightFences.clear();
 
     vkDestroyDescriptorPool(ctx.device, ctx.descriptorPool, nullptr);
-    vkDestroyCommandPool(ctx.device, ctx.commandPool, nullptr);
+    ctx.descriptorPool = VK_NULL_HANDLE;
+    vkDestroyCommandPool(ctx.device, ctx.commandPool, nullptr); // and buffers
+    ctx.commandPool = VK_NULL_HANDLE;
+    frameCommandBuffers.clear();
     vkDestroyDevice(ctx.device, nullptr);
     ctx.device = VK_NULL_HANDLE;
   }
 
   if (ctx.instance != VK_NULL_HANDLE) {
-    vkDestroySurfaceKHR(ctx.instance, surface, nullptr);
+    if (surface != VK_NULL_HANDLE)
+      vkDestroySurfaceKHR(ctx.instance, surface, nullptr);
     vkDestroyInstance(ctx.instance, nullptr);
     surface = VK_NULL_HANDLE;
     ctx.instance = VK_NULL_HANDLE;
@@ -348,17 +369,21 @@ bool VulkanBase::CreateLogicalDevice() {
   return true;
 }
 
-bool VulkanBase::CreateSwapChain() {
-  VkSurfaceCapabilitiesKHR capabilities;
-  vkGetPhysicalDeviceSurfaceCapabilitiesKHR(ctx.physicalDevice, surface,
-                                            &capabilities);
+VkResult VulkanBase::CreateSwapChain(VkSwapchainKHR old) {
+  VkSurfaceCapabilitiesKHR capabilities{};
+  VkResult result = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(
+      ctx.physicalDevice, surface, &capabilities);
+  if (result != VK_SUCCESS)
+    return result;
 
-  uint32_t formatCount;
+  uint32_t formatCount = 0;
   vkGetPhysicalDeviceSurfaceFormatsKHR(ctx.physicalDevice, surface,
                                        &formatCount, nullptr);
   std::vector<VkSurfaceFormatKHR> formats(formatCount);
   vkGetPhysicalDeviceSurfaceFormatsKHR(ctx.physicalDevice, surface,
                                        &formatCount, formats.data());
+  if (formats.empty())
+    return VK_ERROR_SURFACE_LOST_KHR;
 
   VkSurfaceFormatKHR surfaceFormat = formats[0];
   for (const auto &availableFormat : formats) {
@@ -446,19 +471,34 @@ bool VulkanBase::CreateSwapChain() {
   }
   createInfo.clipped = VK_TRUE;
 
-  VK_CHECK_RESULT(
-      vkCreateSwapchainKHR(ctx.device, &createInfo, nullptr, &swapChain));
+  createInfo.oldSwapchain = old;
 
-  vkGetSwapchainImagesKHR(ctx.device, swapChain, &imageCount, nullptr);
-  swapChainImages.resize(imageCount);
-  vkGetSwapchainImagesKHR(ctx.device, swapChain, &imageCount,
-                          swapChainImages.data());
+  // On failure the handle is not usable: nothing below may see it.
+  swapChain = VK_NULL_HANDLE;
+  swapChainImages.clear();
+  VkSwapchainKHR made = VK_NULL_HANDLE;
+  result = vkCreateSwapchainKHR(ctx.device, &createInfo, nullptr, &made);
+  if (result != VK_SUCCESS)
+    return result;
+  swapChain = made;
 
-  return true;
+  result = vkGetSwapchainImagesKHR(ctx.device, swapChain, &imageCount, nullptr);
+  if (result == VK_SUCCESS) {
+    swapChainImages.resize(imageCount);
+    result = vkGetSwapchainImagesKHR(ctx.device, swapChain, &imageCount,
+                                     swapChainImages.data());
+  }
+  if (result < 0) {
+    swapChainImages.clear();
+    vkDestroySwapchainKHR(ctx.device, swapChain, nullptr);
+    swapChain = VK_NULL_HANDLE;
+    return result;
+  }
+  return VK_SUCCESS;
 }
 
 bool VulkanBase::CreateImageViews() {
-  swapChainImageViews.resize(swapChainImages.size());
+  swapChainImageViews.assign(swapChainImages.size(), VK_NULL_HANDLE);
   for (size_t i = 0; i < swapChainImages.size(); i++) {
     VkImageViewCreateInfo createInfo{};
     createInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
@@ -505,7 +545,7 @@ bool VulkanBase::CreateRenderPass() {
 }
 
 bool VulkanBase::CreateFramebuffers() {
-  framebuffers.resize(swapChainImageViews.size());
+  framebuffers.assign(swapChainImageViews.size(), VK_NULL_HANDLE);
   for (size_t i = 0; i < swapChainImageViews.size(); i++) {
     VkImageView attachments[] = {swapChainImageViews[i]};
     VkFramebufferCreateInfo framebufferInfo{};
@@ -599,6 +639,7 @@ bool VulkanBase::InitImGui() {
   init_info.MinImageCount = 2;
   init_info.ImageCount = static_cast<uint32_t>(swapChainImages.size());
   init_info.RenderPass = renderPass;
+  init_info.CheckVkResultFn = [](VkResult result) { VK_CHECK_RESULT(result); };
 
   ImGui_ImplVulkan_Init(&init_info);
 
@@ -611,6 +652,10 @@ void VulkanBase::DrawFrame() {
   // bisa bikin descriptor set jadi invalid → crash di driver.
   Uint64 winFlags = SDL_GetWindowFlags(window);
   if (winFlags & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN)) {
+    return;
+  }
+  if (!EnsureSwapChain()) {
+    SDL_Delay(5); // no vsync to wait for: don't spin the CPU
     return;
   }
 
@@ -637,7 +682,7 @@ void VulkanBase::DrawFrame() {
     RecreateSurface();
     return;
   } else if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
-    throw std::runtime_error("failed to acquire swap chain image!");
+    VK_CHECK_RESULT(result); // throws, with the reason
   }
   // Catatan: kalau result == VK_SUBOPTIMAL_KHR, kita TETAP lanjut submit
   // & present supaya semaphore yang udah ke-signal nggak menggantung.
@@ -662,7 +707,7 @@ void VulkanBase::DrawFrame() {
   allocInfo.commandBufferCount = 1;
 
   VkCommandBuffer commandBuffer;
-  vkAllocateCommandBuffers(ctx.device, &allocInfo, &commandBuffer);
+  VK_CHECK_RESULT(vkAllocateCommandBuffers(ctx.device, &allocInfo, &commandBuffer));
 
   // Start ImGui frame
   ImGui_ImplVulkan_NewFrame();
@@ -802,7 +847,7 @@ void VulkanBase::DrawFrame() {
   beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
   beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 
-  vkBeginCommandBuffer(commandBuffer, &beginInfo);
+  VK_CHECK_RESULT(vkBeginCommandBuffer(commandBuffer, &beginInfo));
 
   VkRenderPassBeginInfo renderPassInfo{};
   renderPassInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
@@ -826,7 +871,7 @@ void VulkanBase::DrawFrame() {
   ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), commandBuffer);
 
   vkCmdEndRenderPass(commandBuffer);
-  vkEndCommandBuffer(commandBuffer);
+  VK_CHECK_RESULT(vkEndCommandBuffer(commandBuffer));
 
   VkSubmitInfo submitInfo{};
   submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
@@ -871,11 +916,11 @@ void VulkanBase::DrawFrame() {
   } else if (result == VK_ERROR_SURFACE_LOST_KHR) {
     RecreateSurface();
   } else if (result != VK_SUCCESS) {
-    throw std::runtime_error("failed to present swap chain image!");
+    VK_CHECK_RESULT(result); // throws, with the reason
   }
 
   if (waitIdleEachFrame) {
-    vkQueueWaitIdle(ctx.graphicsQueue);
+    VK_CHECK_RESULT(vkQueueWaitIdle(ctx.graphicsQueue));
     vkFreeCommandBuffers(ctx.device, ctx.commandPool, 1, &commandBuffer);
   } else {
     frameCommandBuffers[currentFrame] = commandBuffer; // freed after its fence
@@ -893,30 +938,110 @@ void VulkanBase::EnsurePresentSemaphores() {
   VkSemaphoreCreateInfo si{};
   si.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
   for (VkSemaphore &s : presentSemaphores)
-    vkCreateSemaphore(ctx.device, &si, nullptr, &s);
+    VK_CHECK_RESULT(vkCreateSemaphore(ctx.device, &si, nullptr, &s));
 }
 
 void VulkanBase::RecreateSwapChain() {
-  int w, h;
-  SDL_GetWindowSize(window, &w, &h);
-  // Skip recreate kalau window punya extent 0 (minimized / hidden).
-  // Jangan loop blocking di sini — biar DrawFrame yang skip frame
-  // sampai window visible lagi. Loop blocking nggak reliable di Wayland.
-  if (w == 0 || h == 0) {
-    return;
+  swapChainStale = true;
+  swapChainRetryAt = 0;
+  EnsureSwapChain();
+}
+
+void VulkanBase::SwapChainFailed(VkResult result) {
+  const Uint64 now = SDL_GetTicks();
+  const std::string text =
+      "Cannot create the window's images (vkCreateSwapchainKHR, " +
+      std::to_string(swapChainExtent.width) + "x" +
+      std::to_string(swapChainExtent.height) +
+      "): " + tools::errorString(result);
+  swapChainRetryAt = now + kSwapChainRetryMs;
+  if (swapChainFailingSince == 0) {
+    swapChainFailingSince = std::max<Uint64>(now, 1);
+    ::Log(text + ". Drawing is paused, trying again...",
+          Debug::LogLevel::ERROR);
   }
+  // A lost device never comes back; anything else gets some time (memory
+  // may be freed, the window may get its size).
+  if (result == VK_ERROR_DEVICE_LOST ||
+      now - swapChainFailingSince >= kSwapChainGiveUpMs)
+    throw VulkanError(result, text + (result == VK_ERROR_DEVICE_LOST
+                                          ? ". The graphics device was lost."
+                                          : ". The graphics driver is out of "
+                                            "memory or stopped responding."));
+}
 
-  windowWidth = w;
-  windowHeight = h;
-
+bool VulkanBase::EnsureSwapChain() {
+  if (!swapChainStale)
+    return true;
+  if (SDL_GetTicks() < swapChainRetryAt)
+    return false;
   vkDeviceWaitIdle(ctx.device);
   imagesInFlight.clear(); // new images, nothing in flight
 
-  CleanupSwapChain();
+  if (surfaceLost) {
+    CleanupSwapChain();
+    vkDestroySurfaceKHR(ctx.instance, surface, nullptr);
+    surface = VK_NULL_HANDLE;
+    if (!SDL_Vulkan_CreateSurface(window, ctx.instance, nullptr, &surface)) {
+      ::Log("Failed to recreate surface: " + std::string(SDL_GetError()),
+            Debug::LogLevel::ERROR);
+      SwapChainFailed(VK_ERROR_SURFACE_LOST_KHR);
+      return false;
+    }
+    surfaceLost = false;
+  }
 
-  CreateSwapChain();
-  CreateImageViews();
-  CreateFramebuffers();
+  // Skip recreate kalau window atau surface punya extent 0 (minimized /
+  // hidden): driver boleh menolak swapchain seperti itu. Jangan loop blocking
+  // di sini — DrawFrame yang melewati frame sampai window terlihat lagi.
+  // Loop blocking nggak reliable di Wayland.
+  int w = 0, h = 0;
+  SDL_GetWindowSize(window, &w, &h);
+  VkSurfaceCapabilitiesKHR caps{};
+  const VkResult asked = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(
+      ctx.physicalDevice, surface, &caps);
+  if (asked != VK_SUCCESS) {
+    surfaceLost = asked == VK_ERROR_SURFACE_LOST_KHR;
+    SwapChainFailed(asked);
+    return false;
+  }
+  if (w <= 0 || h <= 0 || caps.currentExtent.width == 0 ||
+      caps.currentExtent.height == 0 || caps.maxImageExtent.width == 0 ||
+      caps.maxImageExtent.height == 0) {
+    swapChainFailingSince = 0; // waiting for a size is not an error
+    return false;
+  }
+  windowWidth = w;
+  windowHeight = h;
+
+  DestroySwapChainViews();
+  VkSwapchainKHR old = swapChain;
+  swapChain = VK_NULL_HANDLE;
+  VkResult result = CreateSwapChain(old);
+  if (old != VK_NULL_HANDLE)
+    vkDestroySwapchainKHR(ctx.device, old, nullptr);
+  // The old images are free now; that may be what was missing.
+  if (result == VK_ERROR_OUT_OF_HOST_MEMORY ||
+      result == VK_ERROR_OUT_OF_DEVICE_MEMORY)
+    result = CreateSwapChain();
+  if (result != VK_SUCCESS) {
+    surfaceLost = result == VK_ERROR_SURFACE_LOST_KHR;
+    SwapChainFailed(result);
+    return false;
+  }
+  try {
+    CreateImageViews();
+    CreateFramebuffers();
+  } catch (const VulkanError &e) {
+    CleanupSwapChain();
+    SwapChainFailed(e.result);
+    return false;
+  }
+  if (swapChainFailingSince != 0)
+    ::Log("Drawing continues: the window has images again",
+          Debug::LogLevel::SUCCESS);
+  swapChainFailingSince = 0;
+  swapChainStale = false;
 
   // Sengaja TIDAK memanggil ImGui_ImplVulkan_SetMinImageCount() di sini.
   // Backend ImGui versi yang dipakai project ini IM_ASSERT(0) ketika
@@ -930,41 +1055,29 @@ void VulkanBase::RecreateSwapChain() {
   // sebelum recreate (lihat di atas), descriptor ImGui tetap valid;
   // wrb->Index akan terus berputar di rentang yang sah.
 
-  OnResize(w, h);
+  OnResize(windowWidth, windowHeight);
+  return true;
 }
 
 void VulkanBase::RecreateSurface() {
-  vkDeviceWaitIdle(ctx.device);
-  CleanupSwapChain();
-  swapChain = VK_NULL_HANDLE;
-  vkDestroySurfaceKHR(ctx.instance, surface, nullptr);
-  surface = VK_NULL_HANDLE;
-  if (!SDL_Vulkan_CreateSurface(window, ctx.instance, nullptr, &surface)) {
-    ::Log("Failed to recreate surface: " + std::string(SDL_GetError()),
-          Debug::LogLevel::CRASH);
-    isRunning = false;
-    return;
-  }
-  int w = 0, h = 0;
-  SDL_GetWindowSizeInPixels(window, &w, &h);
-  if (w > 0 && h > 0) {
-    windowWidth = w;
-    windowHeight = h;
-  }
-  CreateSwapChain();
-  CreateImageViews();
-  CreateFramebuffers();
-  OnResize(windowWidth, windowHeight);
+  surfaceLost = true;
+  RecreateSwapChain();
+}
+
+void VulkanBase::DestroySwapChainViews() {
+  for (auto framebuffer : framebuffers)
+    vkDestroyFramebuffer(ctx.device, framebuffer, nullptr);
+  framebuffers.clear();
+  for (auto imageView : swapChainImageViews)
+    vkDestroyImageView(ctx.device, imageView, nullptr);
+  swapChainImageViews.clear();
 }
 
 void VulkanBase::CleanupSwapChain() {
-  for (auto framebuffer : framebuffers) {
-    vkDestroyFramebuffer(ctx.device, framebuffer, nullptr);
-  }
-  for (auto imageView : swapChainImageViews) {
-    vkDestroyImageView(ctx.device, imageView, nullptr);
-  }
+  DestroySwapChainViews();
+  swapChainImages.clear();
   vkDestroySwapchainKHR(ctx.device, swapChain, nullptr);
+  swapChain = VK_NULL_HANDLE;
 }
 
 VkCommandBuffer VulkanBase::BeginSingleTimeCommands() {
@@ -975,26 +1088,26 @@ VkCommandBuffer VulkanBase::BeginSingleTimeCommands() {
   allocInfo.commandBufferCount = 1;
 
   VkCommandBuffer commandBuffer;
-  vkAllocateCommandBuffers(ctx.device, &allocInfo, &commandBuffer);
+  VK_CHECK_RESULT(vkAllocateCommandBuffers(ctx.device, &allocInfo, &commandBuffer));
 
   VkCommandBufferBeginInfo beginInfo{};
   beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
   beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 
-  vkBeginCommandBuffer(commandBuffer, &beginInfo);
+  VK_CHECK_RESULT(vkBeginCommandBuffer(commandBuffer, &beginInfo));
   return commandBuffer;
 }
 
 void VulkanBase::EndSingleTimeCommands(VkCommandBuffer commandBuffer) {
-  vkEndCommandBuffer(commandBuffer);
+  VK_CHECK_RESULT(vkEndCommandBuffer(commandBuffer));
 
   VkSubmitInfo submitInfo{};
   submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
   submitInfo.commandBufferCount = 1;
   submitInfo.pCommandBuffers = &commandBuffer;
 
-  vkQueueSubmit(ctx.graphicsQueue, 1, &submitInfo, VK_NULL_HANDLE);
-  vkQueueWaitIdle(ctx.graphicsQueue);
+  VK_CHECK_RESULT(vkQueueSubmit(ctx.graphicsQueue, 1, &submitInfo, VK_NULL_HANDLE));
+  VK_CHECK_RESULT(vkQueueWaitIdle(ctx.graphicsQueue));
 
   vkFreeCommandBuffers(ctx.device, ctx.commandPool, 1, &commandBuffer);
 }

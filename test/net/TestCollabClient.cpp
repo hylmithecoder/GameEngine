@@ -135,10 +135,16 @@ static void TestXformAndEnvironment() {
   IlmeeeScene s;
   s.backgroundColor = {0.1f, 0.2f, 0.3f, 1.0f};
   s.bloom.intensity = 2.25f;
+  s.fog.enabled = true;
+  s.fog.density = 0.125f;
+  s.audioMix.bus[1].fx.pitch = 0.5f;
+  s.sun.intensity = 0.25f;
   IlmeeeScene out;
   CHECK(collab::DecodeEnvironment(collab::EncodeEnvironment(s), out));
   CHECK(out.backgroundColor == s.backgroundColor);
   CHECK(out.bloom.intensity == 2.25f);
+  CHECK(out.fog == s.fog);
+  CHECK(out.audioMix == s.audioMix && out.sun == s.sun);
 }
 
 static CollabOp Op(uint32_t from, std::string key, std::string slot, bool del = false) {

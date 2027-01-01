@@ -290,6 +290,10 @@ public:
     const auto relocateString = [&](ScriptValue &value) {
       if (IsPrefabPath(value.string))
         value.string = CopyPrefab(value.string);
+      // A clip path for CharacterGameObject::PlayAnimation/CrossFade.
+      std::error_code ec;
+      if (IsClipPath(value.string) && fs::is_regular_file(root_ / value.string, ec))
+        value.string = Relocate(value.string, false, "animations");
     };
     for (auto &value : values) {
       if (value.type == ScriptValueType::Asset)
@@ -306,6 +310,60 @@ public:
           relocateString(item);
     }
   }
+  static bool IsClipPath(const std::string &path) {
+    return path.ends_with(".ilmeeeanim") || path.ends_with(".vmd");
+  }
+  // Scripts name their clips at runtime ("scream"), so which ones they use is
+  // not in any scene: with a script that plays clips, everything in
+  // assets/animations/ ships, plus clip paths written out in the sources.
+  void CopyScriptClips() {
+    std::error_code ec;
+    std::set<fs::path> files;
+    for (const auto &source : nativeSources_) {
+      files.insert(root_ / source);
+      files.insert((root_ / source).replace_extension(".hpp"));
+    }
+    for (auto it = fs::recursive_directory_iterator(
+             assets_ / "scripts", fs::directory_options::skip_permission_denied, ec);
+         !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
+      if (const auto extension = it->path().extension();
+          extension == ".hpp" || extension == ".h") // shared helpers
+        files.insert(it->path());
+    bool plays = false;
+    for (const auto &file : files) {
+      std::ifstream in(file, std::ios::binary);
+      const std::string text{std::istreambuf_iterator<char>(in), {}};
+      if (text.find("PlayAnimation(") == std::string::npos &&
+          text.find("CrossFade(") == std::string::npos)
+        continue;
+      plays = true;
+      for (size_t at = text.find('"'); at != std::string::npos;) {
+        const size_t end = text.find_first_of("\"\n", at + 1);
+        if (end == std::string::npos)
+          break;
+        const std::string literal = text.substr(at + 1, end - at - 1);
+        if (text[end] == '"' && IsClipPath(literal) && fs::path(literal).is_relative() &&
+            fs::is_regular_file(root_ / literal, ec) &&
+            IsWithin(Canonical(root_ / literal), root_))
+          CopyOnce(Canonical(root_ / literal), gameDir_ / fs::path(literal).lexically_normal());
+        at = text.find('"', end + 1);
+      }
+    }
+    if (!plays || o_.includeUnusedAssets)
+      return;
+    size_t clips = 0;
+    ec.clear();
+    for (auto it = fs::recursive_directory_iterator(
+             assets_ / "animations", fs::directory_options::skip_permission_denied, ec);
+         !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
+      if (std::error_code bad; it->is_regular_file(bad) && IsClipPath(it->path().string())) {
+        CopyOnce(it->path(), gameDir_ / it->path().lexically_relative(root_));
+        ++clips;
+      }
+    Say("  scripts play animations: " + std::to_string(clips) +
+        " clips from assets/animations/");
+  }
+
   // A prefab plus everything its objects use (models, textures, media,
   // scripts, data assets, other prefabs), rewritten with game paths.
   std::string CopyPrefab(const std::string &ref) {
@@ -394,6 +452,8 @@ public:
     if (!e.animation.clip.empty())
       e.animation.clip = Relocate(e.animation.clip, false, "animations");
     if (!e.animation.controller.empty()) e.animation.controller = CopyController(e.animation.controller);
+    if (!e.face.expressions.empty())
+      e.face.expressions = Relocate(e.face.expressions, false, "expressions");
     if (!e.video.clip.empty() && !IsStreamUrl(e.video.clip)) {
       const fs::path original = Canonical(
           fs::path(e.video.clip).is_absolute() ? fs::path(e.video.clip)
@@ -967,6 +1027,7 @@ public:
     Say("Writing scenes/ ...");
     CopyScenes();
     CopyCinematics();
+    CopyScriptClips();
     if (!nativeSources_.empty()) {
       auto options = DefaultScriptCompileOptions(root_);
       if (!android) {
