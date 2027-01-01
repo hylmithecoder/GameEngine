@@ -926,6 +926,99 @@ json ToolList() {
                     {"views", {{"type", "array"}, {"items", {{"type", "string"}, {"enum", {"front", "side", "back", "face", "face_side", "face_quarter", "closeup"}}}}, {"maxItems", 4}, {"description", "Pictures to return (default face and face_side, or closeup if given)"}}},
                     {"closeup", ObjectSchema({{"anchor", {{"type", "string"}}}, {"position", xyz}, {"size", {{"type", "number"}, {"minimum", 0.02}, {"maximum", 3}, {"description", "Metres across the picture (default 0.3)"}}}, {"yaw", {{"type", "number"}, {"description", "0 = front, 90 = the character's left, 180 = back"}}}, {"pitch", {{"type", "number"}, {"minimum", -89}, {"maximum", 89}}}})}},
                    {"index"}));
+
+  // Procedural 3D Environment & Prop GameObject generator
+  const json envOpening = ObjectSchema(
+      {{"wall", {{"type", "string"}, {"enum", {"north", "south", "east", "west"}}}},
+       {"type", {{"type", "string"}, {"enum", {"doorway", "window", "archway"}}}},
+       {"offset", {{"type", "number"}, {"description", "Metres along wall from center"}}},
+       {"width", {{"type", "number"}, {"minimum", 0.4}, {"maximum", 20}}},
+       {"height", {{"type", "number"}, {"minimum", 0.4}, {"maximum", 12}}},
+       {"sillHeight", {{"type", "number"}, {"minimum", 0}, {"maximum", 10}}}});
+  const json envPropPlace = ObjectSchema(
+      {{"type", {{"type", "string"}}},
+       {"position", vec3},
+       {"yaw", {{"type", "number"}}},
+       {"scale", vec3},
+       {"material", {{"type", "string"}}}},
+      {"type"});
+  add("list_environment_catalog",
+      "List what the procedural 3D environment & prop generator supports: built-in presets (horror_corridor, abandoned_room, school_hallway, warehouse, dark_forest, city_alley, courtyard), environment kinds (room, corridor, hall, stairwell, l_corridor, terrain, forest, alley, courtyard, prop), 13 procedural tileable material types, material slots, 16 standalone prop types and opening types. Call before generate_environment or generate_prop.",
+      ObjectSchema());
+  add("generate_environment",
+      "Generate a complete procedural 3D environment GameObject in the stopped editor: bakes a multi-material glTF with tileable procedural PNG textures and an editable .ilmeeeenv.json recipe into assets/environments/<name>/, spawns it at real 1:1 metre scale with an automatic Triangle Mesh Collider, optionally spawns child Lights & Particles at computed fixture anchors and optionally applies the preset's scene Atmosphere (sky, sun, fog, post-process). Records Undo. Returns root index, child light/particle indices, bounds and world-space anchors (player_spawn, doorways, lights) so you can place characters, triggers and dialogs accurately.",
+      ObjectSchema(
+          {{"name", {{"type", "string"}, {"minLength", 1}, {"maxLength", 63}}},
+           {"preset", {{"type", "string"}, {"description", "Built-in preset id from list_environment_catalog (applied first; other fields override it)"}}},
+           {"kind", {{"type", "string"}, {"enum", {"room", "corridor", "hall", "stairwell", "l_corridor", "terrain", "forest", "alley", "courtyard"}}}},
+           {"seed", {{"type", "integer"}, {"minimum", 0}}},
+           {"width", {{"type", "number"}, {"minimum", 2}, {"maximum", 160}}},
+           {"length", {{"type", "number"}, {"minimum", 2}, {"maximum", 160}}},
+           {"height", {{"type", "number"}, {"minimum", 2}, {"maximum", 24}}},
+           {"wallThickness", {{"type", "number"}, {"minimum", 0.1}, {"maximum", 1.5}}},
+           {"hillHeight", {{"type", "number"}, {"minimum", 0}, {"maximum", 14}}},
+           {"pathWidth", {{"type", "number"}, {"minimum", 0.8}, {"maximum", 24}}},
+           {"terrainResolution", {{"type", "integer"}, {"minimum", 8}, {"maximum", 96}}},
+           {"ceiling", {{"type", "boolean"}}},
+           {"beams", {{"type", "boolean"}}},
+           {"baseboards", {{"type", "boolean"}}},
+           {"pillars", {{"type", "boolean"}}},
+           {"lightCount", {{"type", "integer"}, {"minimum", 0}, {"maximum", 12}}},
+           {"propDensity", {{"type", "number"}, {"minimum", 0}, {"maximum", 1}}},
+           {"wear", {{"type", "number"}, {"minimum", 0}, {"maximum", 1}, {"description", "0..1 weathering, grime, cracks and rust"}}},
+           {"materials", {{"type", "object"}, {"description", "Map of slot (floor, wall, ceiling, trim, ground, path, bark, foliage, rock, prop_wood, prop_metal, prop_stone) to material type string or {type, color, accentColor, tileScale, wear}"}}},
+           {"openings", {{"type", "array"}, {"items", envOpening}, {"maxItems", 32}, {"description", "Explicit wall cutouts (doorway, window, archway); replaces default openings"}}},
+           {"props", {{"type", "array"}, {"items", envPropPlace}, {"maxItems", 64}, {"description", "Extra baked-in props at local metre coordinates"}}},
+           {"position", vec3},
+           {"rotation", vec3},
+           {"scale", vec3},
+           {"parent", index},
+           {"autoCollider", {{"type", "boolean"}, {"description", "Attach Triangle Mesh Collider automatically (default true)"}}},
+           {"spawnLights", {{"type", "boolean"}, {"description", "Spawn child Point/Spot Light GameObjects at fixture anchors (default true)"}}},
+           {"spawnParticles", {{"type", "boolean"}, {"description", "Spawn child dust/mist Particle GameObjects (default true)"}}},
+           {"applyAtmosphere", {{"type", "boolean"}, {"description", "Apply preset sky, sun, fog and post-process settings to the scene (default false)"}}}}));
+  add("edit_environment",
+      "Edit an existing generated environment or prop GameObject in place (stopped editor): patches its .ilmeeeenv.json recipe, re-bakes its glTF & procedural textures and reloads every scene copy in place while keeping transform, parent, children and scripts. Records Undo.",
+      ObjectSchema(
+          {{"index", index},
+           {"preset", {{"type", "string"}}},
+           {"kind", {{"type", "string"}, {"enum", {"room", "corridor", "hall", "stairwell", "l_corridor", "terrain", "forest", "alley", "courtyard", "prop"}}}},
+           {"propType", {{"type", "string"}}},
+           {"seed", {{"type", "integer"}, {"minimum", 0}}},
+           {"width", {{"type", "number"}, {"minimum", 1}, {"maximum", 160}}},
+           {"length", {{"type", "number"}, {"minimum", 1}, {"maximum", 160}}},
+           {"height", {{"type", "number"}, {"minimum", 1}, {"maximum", 24}}},
+           {"wallThickness", {{"type", "number"}, {"minimum", 0.1}, {"maximum", 1.5}}},
+           {"hillHeight", {{"type", "number"}, {"minimum", 0}, {"maximum", 14}}},
+           {"pathWidth", {{"type", "number"}, {"minimum", 0.8}, {"maximum", 24}}},
+           {"terrainResolution", {{"type", "integer"}, {"minimum", 8}, {"maximum", 96}}},
+           {"ceiling", {{"type", "boolean"}}},
+           {"beams", {{"type", "boolean"}}},
+           {"baseboards", {{"type", "boolean"}}},
+           {"pillars", {{"type", "boolean"}}},
+           {"lightCount", {{"type", "integer"}, {"minimum", 0}, {"maximum", 12}}},
+           {"propDensity", {{"type", "number"}, {"minimum", 0}, {"maximum", 1}}},
+           {"wear", {{"type", "number"}, {"minimum", 0}, {"maximum", 1}}},
+           {"materials", {{"type", "object"}}},
+           {"openings", {{"type", "array"}, {"items", envOpening}, {"maxItems", 32}}},
+           {"props", {{"type", "array"}, {"items", envPropPlace}, {"maxItems", 64}}},
+           {"applyAtmosphere", {{"type", "boolean"}}}},
+          {"index"}));
+  add("generate_prop",
+      "Generate a single procedural 3D prop GameObject (table, chair, crate, barrel, shelf, door, lamp_post, pillar, stairs, tree, rock, fence, cabinet, bench, tombstone, archway) in the stopped editor: bakes glTF + procedural PNG textures into assets/props/<name>/ and spawns it at real metre scale with an automatic collider. Records Undo.",
+      ObjectSchema(
+          {{"type", {{"type", "string"}, {"enum", {"table", "chair", "crate", "barrel", "shelf", "door", "lamp_post", "pillar", "stairs", "tree", "rock", "fence", "cabinet", "bench", "tombstone", "archway"}}}},
+           {"name", {{"type", "string"}, {"minLength", 1}, {"maxLength", 63}}},
+           {"seed", {{"type", "integer"}, {"minimum", 0}}},
+           {"wear", {{"type", "number"}, {"minimum", 0}, {"maximum", 1}}},
+           {"material", {{"type", "string"}, {"description", "Optional primary procedural material type override (e.g. wood_plank, metal_rust, rock, concrete)"}}},
+           {"color", {{"type", "string"}, {"description", "Optional primary #RRGGBB color override"}}},
+           {"position", vec3},
+           {"rotation", vec3},
+           {"scale", vec3},
+           {"parent", index},
+           {"autoCollider", {{"type", "boolean"}, {"description", "Attach collider automatically (default true)"}}}},
+          {"type"}));
   return tools;
 }
 
@@ -1183,6 +1276,8 @@ bool McpServer::Start(int port, std::string token, std::string &error,
                name == "set_ui_element" || name == "create_ui_element" ||
                name == "create_object" || name == "set_surface_texture" ||
                name == "generate_character" || name == "edit_character" ||
+               name == "generate_environment" || name == "edit_environment" ||
+               name == "generate_prop" ||
                name == "set_character_reference" ||
                name == "compare_character_reference" ||
                name == "sculpt_character" || name == "paint_character" ||

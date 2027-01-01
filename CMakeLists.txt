@@ -384,8 +384,13 @@ target_link_libraries(TestGltfSkinning PRIVATE ilmeee_gltf PkgConfig::SDL3)
 set_source_files_properties(src/cpp/core_engine/CharacterGenerator.cpp
     src/cpp/core_engine/CharacterSculpt.cpp
     src/cpp/core_engine/CharacterFaceFit.cpp
-    src/cpp/core_engine/CharacterPaint.cpp PROPERTIES
+    src/cpp/core_engine/CharacterPaint.cpp
+    src/cpp/core_engine/EnvironmentGenerator.cpp PROPERTIES
     COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O2>")
+add_executable(TestEnvironmentGenerator test/TestEnvironmentGenerator.cpp
+    src/cpp/core_engine/EnvironmentGenerator.cpp)
+target_include_directories(TestEnvironmentGenerator PRIVATE ${JSON_DIR} ${STB_INCLUDE_DIRS})
+target_link_libraries(TestEnvironmentGenerator PRIVATE ilmeee_gltf stb_impl)
 add_executable(TestCharacterGenerator test/TestCharacterGenerator.cpp
     src/cpp/core_engine/CharacterGenerator.cpp src/cpp/core_engine/CharacterSculpt.cpp
     src/cpp/core_engine/CharacterFaceFit.cpp

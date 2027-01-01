@@ -48,6 +48,7 @@ set(MAIN_PROJECT_SOURCE
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/AnimationControllerEditor.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/SpringBoneInspector.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/CharacterCreatorPanel.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/EnvironmentCreatorPanel.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/HandlerChildWindow.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/GameBuildPanel.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/XrPanel.cpp
@@ -66,6 +67,7 @@ set(MAIN_PROJECT_SOURCE
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/CharacterAnimation.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/SpringBone.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/CharacterGenerator.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/EnvironmentGenerator.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/CharacterSculpt.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/CharacterFaceFit.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/CharacterPaint.cpp

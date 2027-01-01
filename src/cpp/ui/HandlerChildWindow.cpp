@@ -13,7 +13,9 @@
 #include "../../../include/ui/MainWindow.hpp"
 #include "../../../include/core_engine/CrashReporter.hpp"
 #include "../../../include/core_engine/CharacterGenerator.hpp"
+#include "../../../include/core_engine/EnvironmentGenerator.hpp"
 #include "CharacterCreatorPanel.hpp"
+#include "EnvironmentCreatorPanel.hpp"
 #include <algorithm>
 #include <core_engine/ModelFormats.hpp>
 #include <cctype>
@@ -448,6 +450,8 @@ void MainWindow::RenderHierarchyWindow() {
     Separator();
     if (MenuItem(LC_PERSON_STANDING " 3D Character...", nullptr, false, !locked))
       CharacterCreator().OpenForCreate(parent);
+    if (MenuItem(LC_LAYERS " 3D Environment / Prop...", nullptr, false, !locked))
+      EnvironmentCreator().OpenForCreate(parent);
   };
 
   RenderScenePicker();
@@ -1290,6 +1294,14 @@ void MainWindow::RenderInspectorWindow() {
           !recipe.empty()) {
         if (Button(LC_USER_ROUND_PEN " Edit 3D Character...", ImVec2(-1.0f, 0.0f)))
           CharacterCreator().OpenForEdit((size_t)meshIdx, recipe);
+      }
+      if (const std::string envRecipe =
+              ilmeee::envgen::FindEnvironmentRecipeForAsset(
+                  sceneRenderer->GetMesh3DPath((size_t)meshIdx));
+          !envRecipe.empty()) {
+        if (Button(LC_LAYERS " Edit Generated Environment...",
+                   ImVec2(-1.0f, 0.0f)))
+          EnvironmentCreator().OpenForEdit((size_t)meshIdx, envRecipe);
       }
 
       // --- Surfaces (materials) → per-surface texture binding ---
@@ -3963,6 +3975,15 @@ void MainWindow::RenderMenuBar() {
             characterCreator->Close();
           else
             CharacterCreator().OpenForCreate();
+        }
+      }
+      {
+        const bool open = environmentCreator && environmentCreator->IsOpen();
+        if (MenuItem(LC_LAYERS " Environment Generator", nullptr, open)) {
+          if (open)
+            environmentCreator->Close();
+          else
+            EnvironmentCreator().OpenForCreate();
         }
       }
       panelManager.RenderWindowMenuItems();

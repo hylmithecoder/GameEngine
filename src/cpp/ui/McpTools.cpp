@@ -14,6 +14,7 @@
 #include "core_engine/SpringBone.hpp"
 #include "core_engine/UserDataDir.hpp"
 #include "CharacterCreatorPanel.hpp"
+#include "EnvironmentCreatorPanel.hpp"
 #include <algorithm>
 #include <core_engine/ModelFormats.hpp>
 #include <cstdio>
@@ -1301,6 +1302,9 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
       }
     }
     return result;
+  }
+  if (name == "list_environment_catalog") {
+    return ilmeee::envgen::CatalogToJson();
   }
   if (name == "list_character_catalog") {
     std::string id, error;
@@ -2765,6 +2769,190 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
       out["warning"] = warning;
     out["saved"] = false;
     out["note"] = "Inspect with spectate_world, refine with edit_character; call save_scene to keep it";
+    return out;
+  }
+  if (name == "generate_environment") {
+    if (const std::string bad = UnknownKey(
+            args, {"name", "preset", "kind", "seed", "width", "length",
+                   "height", "wallThickness", "hillHeight", "pathWidth",
+                   "terrainResolution", "ceiling", "beams", "baseboards",
+                   "pillars", "lightCount", "propDensity", "wear", "materials",
+                   "openings", "props", "position", "rotation", "scale",
+                   "parent", "autoCollider", "spawnLights", "spawnParticles",
+                   "applyAtmosphere"});
+        !bad.empty())
+      return Error("Unknown argument: " + bad);
+
+    EnvironmentCreatorPanel::SpawnOptions options;
+    if (!Optional(args, "autoCollider", options.autoCollider) ||
+        !Optional(args, "spawnLights", options.spawnLights) ||
+        !Optional(args, "spawnParticles", options.spawnParticles) ||
+        !Optional(args, "applyAtmosphere", options.applyAtmosphere))
+      return Error("Invalid boolean option");
+    if (!Vec3(args, "position", options.position) ||
+        !Vec3(args, "rotation", options.rotation) ||
+        !Vec3(args, "scale", options.scale))
+      return Error("Invalid transform vector");
+    if (options.scale.x <= 0 || options.scale.y <= 0 || options.scale.z <= 0)
+      return Error("Scale values must be positive");
+    if (args.contains("parent")) {
+      size_t p;
+      if (!Index(args, "parent", count, p) ||
+          p > static_cast<size_t>(std::numeric_limits<int>::max()))
+        return Error("Invalid parent index");
+      options.parentIndex = static_cast<int>(p);
+    }
+
+    ilmeee::envgen::EnvironmentRecipe recipe;
+    std::string error;
+    if (!ilmeee::envgen::ApplyEnvironmentRecipePatch(recipe, args, error))
+      return Error(error + " (see list_environment_catalog)");
+    if (recipe.name.find_first_not_of(" \t\r\n") == std::string::npos ||
+        recipe.name.size() > 63)
+      return Error("name must be 1..63 characters");
+
+    ilmeee::envgen::BakeResult baked;
+    EnvironmentCreatorPanel::SpawnOutput spawnOut;
+    if (!EnvironmentCreatorPanel::Spawn(*this, recipe, options, baked, spawnOut,
+                                        error))
+      return Error(error);
+    RecordEditorHistory();
+
+    json anchorsObj = json::object();
+    for (const auto &[k, v] : spawnOut.worldAnchors)
+      anchorsObj[k] = json::array({v.x, v.y, v.z});
+
+    json out = object(static_cast<size_t>(spawnOut.rootIndex));
+    out["recipePath"] =
+        ProjectMediaPath(projectHandler.projectPath, baked.recipePath);
+    out["kind"] = recipe.kind;
+    out["preset"] = recipe.presetId;
+    out["triangleCount"] = baked.triangleCount;
+    out["materialCount"] = baked.materialCount;
+    out["lightIndices"] = spawnOut.lightIndices;
+    out["particleIndices"] = spawnOut.particleIndices;
+    out["atmosphereApplied"] = spawnOut.atmosphereApplied;
+    out["playerSpawn"] = json::array({spawnOut.worldPlayerSpawn.x,
+                                      spawnOut.worldPlayerSpawn.y,
+                                      spawnOut.worldPlayerSpawn.z});
+    out["anchors"] = std::move(anchorsObj);
+    out["saved"] = false;
+    out["note"] =
+        "Inspect with spectate_world, refine with edit_environment; call save_scene to keep it";
+    return out;
+  }
+  if (name == "edit_environment") {
+    if (const std::string bad = UnknownKey(
+            args, {"index", "preset", "kind", "propType", "seed", "width",
+                   "length", "height", "wallThickness", "hillHeight",
+                   "pathWidth", "terrainResolution", "ceiling", "beams",
+                   "baseboards", "pillars", "lightCount", "propDensity", "wear",
+                   "materials", "openings", "props", "applyAtmosphere"});
+        !bad.empty())
+      return Error("Unknown argument: " + bad);
+    size_t i;
+    if (!Index(args, "index", count, i))
+      return Error("Invalid object index");
+    bool applyAtmo = false;
+    if (!Optional(args, "applyAtmosphere", applyAtmo))
+      return Error("applyAtmosphere must be a boolean");
+    const std::string recipePath =
+        ilmeee::envgen::FindEnvironmentRecipeForAsset(
+            sceneRenderer->GetMesh3DPath(i));
+    if (recipePath.empty())
+      return Error(
+          "This object is not a generated environment or prop (no .ilmeeeenv.json next to its model)");
+    if (CollabLockedByOther(i))
+      return Error("This object is being edited by someone else in the room");
+    ilmeee::envgen::EnvironmentRecipe recipe;
+    std::string error;
+    if (!ilmeee::envgen::LoadEnvironmentRecipe(recipePath, recipe, error))
+      return Error(error);
+    if (!ilmeee::envgen::ApplyEnvironmentRecipePatch(recipe, args, error))
+      return Error(error + " (see list_environment_catalog)");
+    ilmeee::envgen::BakeResult baked;
+    if (!EnvironmentCreatorPanel::Rebake(*this, i, recipe, baked, error))
+      return Error(error);
+    if (applyAtmo && baked.atmosphere.valid)
+      EnvironmentCreatorPanel::ApplyAtmosphere(*this, baked.atmosphere);
+    RecordEditorHistory();
+    json out = object(i);
+    out["recipePath"] =
+        ProjectMediaPath(projectHandler.projectPath, baked.recipePath);
+    out["kind"] = recipe.kind;
+    out["triangleCount"] = baked.triangleCount;
+    out["materialCount"] = baked.materialCount;
+    out["atmosphereApplied"] = applyAtmo && baked.atmosphere.valid;
+    return out;
+  }
+  if (name == "generate_prop") {
+    if (const std::string bad = UnknownKey(
+            args, {"type", "name", "seed", "wear", "material", "color",
+                   "position", "rotation", "scale", "parent", "autoCollider"});
+        !bad.empty())
+      return Error("Unknown argument: " + bad);
+    if (!args.contains("type") || !args["type"].is_string())
+      return Error("type is required");
+    const std::string propType = args["type"].get<std::string>();
+    std::string customName = propType;
+    std::string matType, colorHex;
+    EnvironmentCreatorPanel::SpawnOptions options;
+    options.spawnLights = false;
+    options.spawnParticles = false;
+    options.applyAtmosphere = false;
+    if (!Optional(args, "name", customName) ||
+        !Optional(args, "material", matType) ||
+        !Optional(args, "color", colorHex) ||
+        !Optional(args, "autoCollider", options.autoCollider))
+      return Error("Invalid argument type");
+    if (customName.find_first_not_of(" \t\r\n") == std::string::npos ||
+        customName.size() > 63)
+      return Error("name must be 1..63 characters");
+    if (!Vec3(args, "position", options.position) ||
+        !Vec3(args, "rotation", options.rotation) ||
+        !Vec3(args, "scale", options.scale))
+      return Error("Invalid transform vector");
+    if (options.scale.x <= 0 || options.scale.y <= 0 || options.scale.z <= 0)
+      return Error("Scale values must be positive");
+    if (args.contains("parent")) {
+      size_t p;
+      if (!Index(args, "parent", count, p) ||
+          p > static_cast<size_t>(std::numeric_limits<int>::max()))
+        return Error("Invalid parent index");
+      options.parentIndex = static_cast<int>(p);
+    }
+
+    json patch = {{"name", customName}, {"kind", "prop"}, {"propType", propType}};
+    if (args.contains("seed"))
+      patch["seed"] = args["seed"];
+    if (args.contains("wear"))
+      patch["wear"] = args["wear"];
+    if (!matType.empty() || !colorHex.empty()) {
+      json ms = json::object();
+      if (!matType.empty())
+        ms["type"] = matType;
+      if (!colorHex.empty())
+        ms["color"] = colorHex;
+      patch["materials"] = {{"primary", ms}};
+    }
+
+    ilmeee::envgen::EnvironmentRecipe recipe;
+    std::string error;
+    if (!ilmeee::envgen::ApplyEnvironmentRecipePatch(recipe, patch, error))
+      return Error(error + " (see list_environment_catalog)");
+
+    ilmeee::envgen::BakeResult baked;
+    EnvironmentCreatorPanel::SpawnOutput spawnOut;
+    if (!EnvironmentCreatorPanel::Spawn(*this, recipe, options, baked, spawnOut,
+                                        error))
+      return Error(error);
+    RecordEditorHistory();
+    json out = object(static_cast<size_t>(spawnOut.rootIndex));
+    out["recipePath"] =
+        ProjectMediaPath(projectHandler.projectPath, baked.recipePath);
+    out["propType"] = propType;
+    out["triangleCount"] = baked.triangleCount;
+    out["saved"] = false;
     return out;
   }
   if (name == "edit_character") {

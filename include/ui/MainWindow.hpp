@@ -58,6 +58,7 @@ std::string ProjectMediaPath(const std::string &project,
 
 class AnimationEditor;
 class CharacterCreatorPanel;
+class EnvironmentCreatorPanel;
 class CinematicEditor;
 // Pitch / filter / reverb rows (EffectsPanel.cpp). `done` is set when an edit
 // is finished and worth an Undo step.
@@ -66,10 +67,12 @@ bool AudioFxEditor(ilmeee::AudioFx &fx, bool &done);
 class MainWindow : public vkhandler::VulkanBase {
   friend class AnimationEditor;
   friend class CharacterCreatorPanel;
+  friend class EnvironmentCreatorPanel;
   friend class CinematicEditor;
 private:
   std::unique_ptr<AnimationEditor> animationEditor;
   std::unique_ptr<CharacterCreatorPanel> characterCreator;
+  std::unique_ptr<EnvironmentCreatorPanel> environmentCreator;
   std::unique_ptr<CinematicEditor> cinematicEditor;
   bool showSecondary;
 
@@ -304,6 +307,8 @@ public:
   void RenderSpringBoneInspector(size_t meshIndex);
   // 3D Character Creator window (CharacterCreatorPanel.cpp), made on first use.
   CharacterCreatorPanel &CharacterCreator();
+  // Procedural Environment & Prop Generator window (EnvironmentCreatorPanel.cpp).
+  EnvironmentCreatorPanel &EnvironmentCreator();
   void OpenMotionPreview(const std::string &path);
   void RenderMotionLibrary();
   string currentFilter = "";

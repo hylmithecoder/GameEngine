@@ -3,6 +3,7 @@
 #include "../../../include/ui/AnimationEditor.hpp"
 #include "../../../include/ui/CinematicEditor.hpp"
 #include "CharacterCreatorPanel.hpp"
+#include "EnvironmentCreatorPanel.hpp"
 #include "../../../include/audio/FFmpegWrapper.hpp"
 #include "../../../include/core_engine/Debugger.hpp"
 #include "../../../include/core_engine/MovementScript.hpp"
@@ -600,6 +601,8 @@ void MainWindow::OnRender(VkCommandBuffer cmd) {
     RenderAcpWindow();
   if (characterCreator)
     characterCreator->Render(*this);
+  if (environmentCreator)
+    environmentCreator->Render(*this);
   RenderCollabMergeDialog(); // modal; shown even when the panel is closed
   RenderSceneDialogs();
 
