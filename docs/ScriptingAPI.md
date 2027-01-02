@@ -1526,6 +1526,23 @@ Prop dan environment lama (`.ilmeeeenv.json` tanpa `version`) tetap seperti semu
 `set_prop_params {"index": i, "upgrade": true}` atau `edit_environment {"index": i,
 "version": 2}` membangunnya ulang dengan bentuk baru; tampilannya jadi berbeda.
 
+### Tampilan collider di editor
+
+Garis collider di tab **Scene** mati secara default. Tampilkan dengan tombol kotak
+putus-putus di sebelah 2D/3D, atau tekan **C** saat kursor di viewport. Panah di
+sebelahnya membuka opsi: hanya object terpilih, opacity, dan warna collider biasa /
+trigger. Ini hanya tampilan: collision dan trigger tetap bekerja, tab Game tidak pernah
+menggambarnya, dan pilihannya disimpan per pengguna (`~/.ilmeeeengine/editor-preferences.json`),
+bukan di scene.
+
+```json
+get_collider_display {}
+set_collider_display {"show": true, "selectedOnly": true, "opacity": 0.4, "triggerColor": "#FF8800"}
+```
+
+`spectate_world` dengan `overlays` mengikuti setting ini, kecuali `view: "game"` yang
+selalu tanpa collider.
+
 ### Komponen lewat MCP
 
 `list_components {"index": 3}` menampilkan komponen yang terpasang (field

@@ -28,6 +28,7 @@ set(MAIN_PROJECT_SOURCE
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/CollabChatPanel.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/AcpPanel.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/LightingPanel.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/ColliderGizmoPrefs.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/EffectsPanel.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/McpEffects.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/CharacterPanel.cpp

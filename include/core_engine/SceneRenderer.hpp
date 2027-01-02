@@ -1,4 +1,5 @@
 #pragma once
+#include "ColliderGizmo.hpp"
 #include "DialogComponent.hpp"
 #include "EditorCamera.hpp"
 #include "MediaComponents.hpp"
@@ -203,7 +204,9 @@ private:
   VkDeviceSize gizmoCapacity = 0;
   uint32_t gizmoVertexCount = 0;
   bool gizmoVisible = true;
-  uint64_t gizmoSelection = 0; // objectId whose camera frustum is drawn
+  // objectId whose camera frustum (and collider, if only that one) is drawn
+  uint64_t gizmoSelection = 0;
+  ilmeee::ColliderGizmoSettings colliderGizmos;
 
   // 3D billboard particle pipelines (alpha blend + additive glow), drawn
   // inside the scene render pass after meshes so depth testing and fog match.
@@ -583,7 +586,8 @@ private:
 
   // Gizmo (dashed lines) helpers
   void InitGizmoPipeline();
-  void DrawGizmos(VkCommandBuffer cmd, const glm::mat4 &viewProj);
+  void DrawGizmos(VkCommandBuffer cmd, const glm::mat4 &viewProj,
+                  bool colliders);
 
   // Particle billboard helpers
   void InitParticlePipelines();
@@ -595,8 +599,9 @@ private:
   void DestroyPreviewResources();
   // Editor: sun, grid, light/camera markers and gizmos (each per its
   // toggle). Game: the scene's meshes only — what a built game shows, and
-  // what the Game tab mirrors.
-  enum class WorldView { Editor, Game };
+  // what the Game tab mirrors. GameMarkers: the game camera with the editor's
+  // markers on request (MCP captures), but never colliders.
+  enum class WorldView { Editor, Game, GameMarkers };
   // Record the 3D world for the given camera matrices into an already-open
   // render pass.
   void RecordWorld(VkCommandBuffer cmd, const glm::mat4 &view3d,
@@ -944,11 +949,14 @@ public:
   bool ReadbackViewport(std::vector<uint8_t> &rgba, int &outWidth,
                         int &outHeight);
   // Render the 3D world from an arbitrary spectator camera into a dedicated
-  // offscreen target and read back top-row-first RGBA8 pixels.
+  // offscreen target and read back top-row-first RGBA8 pixels. `gameCamera`:
+  // the picture stands for the game, so colliders stay out of it even when
+  // editor overlays are asked for.
   bool RenderSpectatorView(const glm::mat4 &view, const glm::mat4 &proj, int w,
                            int h, bool editorOverlays, bool applyBloom,
                            std::vector<uint8_t> &outRgba,
-                           bool applyPostProcess = false);
+                           bool applyPostProcess = false,
+                           bool gameCamera = false);
   int GetPreviewWidth() const { return previewWidth; }
   int GetPreviewHeight() const { return previewHeight; }
 
@@ -1026,6 +1034,9 @@ public:
   void MirrorLighting(const SceneRenderer &source, size_t sourceMesh);
   void SetGizmoVisible(bool v) { gizmoVisible = v; }
   void SetGizmoSelection(uint64_t objectId) { gizmoSelection = objectId; }
+  // Collider wireframes in the editor view; see ColliderGizmo.hpp.
+  const ilmeee::ColliderGizmoSettings &GetColliderGizmos() const { return colliderGizmos; }
+  void SetColliderGizmos(const ilmeee::ColliderGizmoSettings &s) { colliderGizmos = s; }
   glm::vec4 GetBackgroundColor() const {
     return glm::vec4(bgColor.x, bgColor.y, bgColor.z, bgColor.w);
   }

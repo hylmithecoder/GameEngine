@@ -345,6 +345,7 @@ set(ILMEEE_EDITOR_SOURCES
     src/cpp/ui/CollabChatPanel.cpp
     src/cpp/ui/AcpPanel.cpp
     src/cpp/ui/LightingPanel.cpp
+    src/cpp/ui/ColliderGizmoPrefs.cpp
     src/cpp/ui/EffectsPanel.cpp
     src/cpp/ui/McpEffects.cpp
     src/cpp/ui/CharacterPanel.cpp

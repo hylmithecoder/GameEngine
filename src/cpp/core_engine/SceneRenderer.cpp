@@ -4935,7 +4935,7 @@ void SceneRenderer::InitGizmoPipeline() {
 
   struct GV {
     glm::vec3 pos;
-    glm::vec3 color;
+    glm::vec4 color;
   };
   VkVertexInputBindingDescription binding{};
   binding.binding = 0;
@@ -4948,7 +4948,7 @@ void SceneRenderer::InitGizmoPipeline() {
   attrs[0].offset = offsetof(GV, pos);
   attrs[1].binding = 0;
   attrs[1].location = 1;
-  attrs[1].format = VK_FORMAT_R32G32B32_SFLOAT;
+  attrs[1].format = VK_FORMAT_R32G32B32A32_SFLOAT;
   attrs[1].offset = offsetof(GV, color);
 
   VkPipelineVertexInputStateCreateInfo vi{};
@@ -4980,7 +4980,13 @@ void SceneRenderer::InitGizmoPipeline() {
   VkPipelineColorBlendAttachmentState cba{};
   cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
                        VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-  cba.blendEnable = VK_FALSE;
+  cba.blendEnable = VK_TRUE; // collider lines can be faint
+  cba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+  cba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+  cba.colorBlendOp = VK_BLEND_OP_ADD;
+  cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+  cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+  cba.alphaBlendOp = VK_BLEND_OP_ADD;
   VkPipelineColorBlendStateCreateInfo cb{};
   cb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
   cb.attachmentCount = 1;
@@ -5037,13 +5043,14 @@ void SceneRenderer::InitGizmoPipeline() {
   vkDestroyShaderModule(device, frag, nullptr);
 }
 
-void SceneRenderer::DrawGizmos(VkCommandBuffer cmd, const glm::mat4 &viewProj) {
+void SceneRenderer::DrawGizmos(VkCommandBuffer cmd, const glm::mat4 &viewProj,
+                               bool colliders) {
   if (gizmoPipeline == VK_NULL_HANDLE)
     return;
 
   struct GV {
     glm::vec3 pos;
-    glm::vec3 color;
+    glm::vec4 color;
   };
   std::vector<GV> verts;
 
@@ -5056,15 +5063,15 @@ void SceneRenderer::DrawGizmos(VkCommandBuffer cmd, const glm::mat4 &viewProj) {
     const float dash = 0.18f, gap = 0.12f;
     for (float t = 0.0f; t < len;) {
       float e = std::min(t + dash, len);
-      verts.push_back({a + dir * t, col});
-      verts.push_back({a + dir * e, col});
+      verts.push_back({a + dir * t, glm::vec4(col, 1.0f)});
+      verts.push_back({a + dir * e, glm::vec4(col, 1.0f)});
       t = e + gap;
     }
   };
   auto addLine = [&](const glm::vec3 &a, const glm::vec3 &b,
                      const glm::vec3 &col) {
-    verts.push_back({a, col});
-    verts.push_back({b, col});
+    verts.push_back({a, glm::vec4(col, 1.0f)});
+    verts.push_back({b, glm::vec4(col, 1.0f)});
   };
   auto basis = [&](const glm::vec3 &fwd, glm::vec3 &right, glm::vec3 &up) {
     glm::vec3 wup(0.0f, 1.0f, 0.0f);
@@ -5130,11 +5137,15 @@ void SceneRenderer::DrawGizmos(VkCommandBuffer cmd, const glm::mat4 &viewProj) {
     }
   }
 
-  // Collider wireframes: green solid, yellow trigger (solid lines).
+  // Collider wireframes, when the user shows them (off by default).
+  const ilmeee::ColliderGizmoSettings &show = colliderGizmos;
+  colliders = colliders && show.show && show.opacity > 0.0f;
   std::vector<glm::vec3> colliderLines;
-  for (size_t mi = 0; mi < meshes3d.size(); ++mi) {
+  for (size_t mi = 0; colliders && mi < meshes3d.size(); ++mi) {
     const Mesh3D &m = meshes3d[mi];
     if (!m.collider.enabled || m.isLight || m.isCamera)
+      continue;
+    if (show.selectedOnly && (m.objectId == 0 || m.objectId != gizmoSelection))
       continue;
     colliderLines.clear();
     const ilmeee::TriangleMeshCollider *tris =
@@ -5144,8 +5155,8 @@ void SceneRenderer::DrawGizmos(VkCommandBuffer cmd, const glm::mat4 &viewProj) {
         tris ? ilmeee::MakeMeshShape(*tris)
              : ilmeee::MakeWorldShape(m.collider, GetMesh3DWorldTRS(mi)),
         colliderLines);
-    const glm::vec3 col = m.collider.isTrigger ? glm::vec3(1.0f, 0.85f, 0.25f)
-                                               : glm::vec3(0.35f, 1.0f, 0.45f);
+    const glm::vec4 col(m.collider.isTrigger ? show.triggerColor : show.color,
+                        show.opacity);
     for (const glm::vec3 &p : colliderLines)
       verts.push_back({p, col});
   }
@@ -5496,7 +5507,7 @@ bool SceneRenderer::LoadParticleEmitter(const std::string &name,
 // preview. Sprites and the 2D overlay are editor-only and handled elsewhere.
 void SceneRenderer::RecordWorld(VkCommandBuffer cmd, const glm::mat4 &view3d,
                                 const glm::mat4 &proj3d, WorldView viewKind) {
-  const bool editor = viewKind == WorldView::Editor;
+  const bool editor = viewKind != WorldView::Game;
   glm::mat4 vp3d = proj3d * view3d;
   // The sun disc is a sky decoration: no sky in an orthographic view, and fog
   // hides everything that far away.
@@ -5509,7 +5520,7 @@ void SceneRenderer::RecordWorld(VkCommandBuffer cmd, const glm::mat4 &view3d,
   if (!meshes3d.empty() && particleAlphaPipeline != VK_NULL_HANDLE)
     DrawParticles(cmd, view3d, proj3d);
   if (editor && gizmoVisible && gizmoPipeline != VK_NULL_HANDLE)
-    DrawGizmos(cmd, vp3d);
+    DrawGizmos(cmd, vp3d, /*colliders=*/viewKind == WorldView::Editor);
 }
 
 void SceneRenderer::EnsureBloomPass() {
@@ -5827,7 +5838,8 @@ bool SceneRenderer::RenderSpectatorView(const glm::mat4 &view,
                                         const glm::mat4 &proj, int w, int h,
                                         bool editorOverlays, bool applyBloom,
                                         std::vector<uint8_t> &outRgba,
-                                        bool applyPostProcess) {
+                                        bool applyPostProcess,
+                                        bool gameCamera) {
   if (device == VK_NULL_HANDLE || w <= 0 || h <= 0)
     return false;
   WaitOffscreenWork();
@@ -5842,7 +5854,9 @@ bool SceneRenderer::RenderSpectatorView(const glm::mat4 &view,
     spectatorWidth = w;
     spectatorHeight = h;
   }
-  const WorldView mode = editorOverlays ? WorldView::Editor : WorldView::Game;
+  const WorldView mode = !editorOverlays ? WorldView::Game
+                         : gameCamera    ? WorldView::GameMarkers
+                                         : WorldView::Editor;
   SubmitOffscreenPass(
       spectator, w, h,
       [&](VkCommandBuffer cmd) { RecordWorld(cmd, view, proj, mode); },

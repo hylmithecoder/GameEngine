@@ -517,6 +517,10 @@ add_executable(TestMovementScripts test/TestMovementScripts.cpp
     src/cpp/core_engine/MovementScript.cpp)
 target_link_libraries(TestMovementScripts PRIVATE glm::glm)
 
+add_executable(TestColliderGizmo test/TestColliderGizmo.cpp
+    src/cpp/ui/ColliderGizmoPrefs.cpp)
+target_link_libraries(TestColliderGizmo PRIVATE glm::glm)
+
 add_executable(TestScriptWorkspace test/TestScriptWorkspace.cpp
     src/cpp/core_engine/ScriptWorkspace.cpp)
 target_include_directories(TestScriptWorkspace PRIVATE ${JSON_DIR})

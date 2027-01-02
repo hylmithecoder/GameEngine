@@ -15,6 +15,7 @@
 #include "../../../include/core_engine/CharacterGenerator.hpp"
 #include "../../../include/core_engine/EnvironmentGenerator.hpp"
 #include "CharacterCreatorPanel.hpp"
+#include "ColliderGizmoPrefs.hpp"
 #include "EnvironmentCreatorPanel.hpp"
 #include "PropInspector.hpp"
 #include <algorithm>
@@ -1767,7 +1768,7 @@ void MainWindow::RenderInspectorWindow() {
         TextDisabled("Character: stopped by colliders, stands on them.");
       else if (!mesh.hasPhysics)
         TextDisabled("Static: others collide with it, it never moves.");
-      TextDisabled("Green wireframe in the Scene view; runs in Play.");
+      TextDisabled("Wireframe: Show Colliders (C) in the Scene view.");
       if (record)
         RecordEditorHistory();
     }
@@ -2152,6 +2153,64 @@ void MainWindow::RenderInspectorWindow() {
   End();
 }
 
+void MainWindow::SetColliderGizmos(const ilmeee::ColliderGizmoSettings &settings) {
+  sceneRenderer->SetColliderGizmos(settings);
+  std::string error;
+  if (!ilmeee::SaveColliderGizmo(ilmeee::UserDataRoot() / "editor-preferences.json",
+                                 settings, error))
+    PushMessage("[WARNING] Collider display not remembered: " + error);
+}
+
+// Toolbar toggle with a small options menu beside it (right-click works too).
+void MainWindow::RenderColliderGizmoControls(const ImVec4 &onBg,
+                                             const ImVec4 &onIcon) {
+  ilmeee::ColliderGizmoSettings s = sceneRenderer->GetColliderGizmos();
+  if (s.show) {
+    PushStyleColor(ImGuiCol_Button, onBg);
+    PushStyleColor(ImGuiCol_Text, onIcon);
+  }
+  const bool toggled = Button(LC_SQUARE_DASHED "##ToggleColliders");
+  if (s.show)
+    PopStyleColor(2);
+  if (IsItemHovered())
+    SetTooltip("Show Colliders (%s)  C\nDisplay only: collisions work either way",
+               s.show ? "On" : "Off");
+  bool open = IsItemClicked(ImGuiMouseButton_Right);
+  if (toggled) {
+    s.show = !s.show;
+    SetColliderGizmos(s);
+  }
+  SameLine(0, 1);
+  open |= ArrowButton("##ColliderOptions", ImGuiDir_Down);
+  if (IsItemHovered())
+    SetTooltip("Collider display options");
+  if (open)
+    OpenPopup("ColliderGizmoPopup");
+  if (!BeginPopup("ColliderGizmoPopup"))
+    return;
+
+  bool save = Checkbox("Show Colliders", &s.show);
+  SameLine();
+  TextDisabled("C");
+  save |= Checkbox("Selected object only", &s.selectedOnly);
+  // Dragging shows at once and is written when the drag ends.
+  bool live = false;
+  SetNextItemWidth(130);
+  live |= SliderFloat("Opacity", &s.opacity, 0.0f, 1.0f, "%.2f",
+                      ImGuiSliderFlags_AlwaysClamp);
+  save |= IsItemDeactivatedAfterEdit();
+  live |= ColorEdit3("Collider", &s.color.x, ImGuiColorEditFlags_NoInputs);
+  save |= IsItemDeactivatedAfterEdit();
+  SameLine();
+  live |= ColorEdit3("Trigger", &s.triggerColor.x, ImGuiColorEditFlags_NoInputs);
+  save |= IsItemDeactivatedAfterEdit();
+  if (save)
+    SetColliderGizmos(s);
+  else if (live)
+    sceneRenderer->SetColliderGizmos(s);
+  EndPopup();
+}
+
 void MainWindow::RenderSceneToolbarView(ImVec2 parentPos, ImVec2 parentSize) {
   (void)parentSize;
   ImVec2 toolbarPos = ImVec2(parentPos.x + 10.0f, parentPos.y + 34.0f);
@@ -2277,6 +2336,9 @@ void MainWindow::RenderSceneToolbarView(ImVec2 parentPos, ImVec2 parentSize) {
       if (IsItemHovered())
         SetTooltip("Side the 2D view looks from");
     }
+
+    SameLine(0, 4);
+    RenderColliderGizmoControls(accentBg, iconActive);
 
     // Reset camera
     SameLine(0, 4);
@@ -2822,6 +2884,13 @@ void MainWindow::RenderSceneWindow() {
           orientationGizmo.animating = false;
           sceneRenderer->FrameMeshes(sel);
           RecordEditorHistory();
+        }
+        // C shows or hides collider wireframes.
+        if (vpIn.hovered && !io.WantTextInput && !io.KeyCtrl && !io.KeyAlt &&
+            !io.KeyShift && !io.KeySuper && IsKeyPressed(ImGuiKey_C, false)) {
+          ilmeee::ColliderGizmoSettings s = sceneRenderer->GetColliderGizmos();
+          s.show = !s.show;
+          SetColliderGizmos(s);
         }
         // Sprites have no shading to tell them apart: outline the selected one.
         if (sel >= 0 && sceneRenderer->meshes3d[(size_t)sel].isSprite &&

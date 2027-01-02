@@ -2,6 +2,7 @@
 #include "../../../include/core_engine/Prefab.hpp"
 #include "../../../include/core_engine/SceneLoader.hpp"
 #include "../../../include/ui/MainWindow.hpp"
+#include "ColliderGizmoPrefs.hpp"
 #include "core_engine/AnimationPreview.hpp"
 #include "core_engine/AnimationTooling.hpp"
 #include "core_engine/AnimationController.hpp"
@@ -2157,6 +2158,22 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
       name == "set_scene_environment" || name == "set_scene_fog" ||
       name == "list_settings" || name == "fade_setting")
     return HandleMcpEffectsTool(name, args);
+  if (name == "get_collider_display" || name == "set_collider_display") {
+    // Display only and per user, so Play mode and scene locks don't matter.
+    ilmeee::ColliderGizmoSettings settings = sceneRenderer->GetColliderGizmos();
+    std::string error;
+    if (name == "get_collider_display") {
+      if (!args.empty())
+        return Error("get_collider_display takes no arguments");
+    } else {
+      if (args.empty())
+        return Error("Give at least one of show, selectedOnly, opacity, color, triggerColor");
+      if (!ilmeee::PatchColliderGizmo(settings, args, error))
+        return Error(error);
+      SetColliderGizmos(settings);
+    }
+    return ilmeee::ColliderGizmoToJson(settings);
+  }
   if (name == "list_prop_types" || name == "get_prop" ||
       name == "set_prop_params" || name == "randomize_prop" ||
       name == "save_prop_preset" || name == "apply_prop_preset")
@@ -4901,7 +4918,8 @@ bool MainWindow::CaptureSpectatorFrame(SpectatorCaptureJob &job,
   std::vector<uint8_t> rgba;
   if (!sceneRenderer->RenderSpectatorView(view, proj, job.width, job.height,
                                           job.overlays, job.applyBloom, rgba,
-                                          job.applyPostProcess)) {
+                                          job.applyPostProcess,
+                                          job.viewMode == "game")) {
     error = "Vulkan spectator offscreen render failed";
     return false;
   }

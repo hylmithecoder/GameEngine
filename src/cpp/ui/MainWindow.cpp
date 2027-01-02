@@ -3,6 +3,7 @@
 #include "../../../include/ui/AnimationEditor.hpp"
 #include "../../../include/ui/CinematicEditor.hpp"
 #include "CharacterCreatorPanel.hpp"
+#include "ColliderGizmoPrefs.hpp"
 #include "EnvironmentCreatorPanel.hpp"
 #include "PropInspector.hpp"
 #include "../../../include/audio/FFmpegWrapper.hpp"
@@ -194,6 +195,8 @@ void MainWindow::OnInit() {
 
   sceneRenderer = new SceneRenderer(800, 600);
   sceneRenderer->AllowWireframe(ctx.fillModeNonSolid);
+  sceneRenderer->SetColliderGizmos(ilmeee::LoadColliderGizmo(
+      ilmeee::UserDataRoot() / "editor-preferences.json"));
   sceneRenderer->SetVulkanContext(ctx.device, ctx.physicalDevice,
                                   ctx.graphicsQueue, ctx.commandPool,
                                   ctx.descriptorPool);

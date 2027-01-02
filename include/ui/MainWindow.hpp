@@ -329,6 +329,9 @@ public:
   ilmeee::net::McpServer *mcpServer = nullptr;
   ilmeee::net::json HandleMcpTool(const std::string &name,
                                   const ilmeee::net::json &arguments);
+  // Collider wireframes of the Scene view: shown now, remembered for this user.
+  void SetColliderGizmos(const ilmeee::ColliderGizmoSettings &settings);
+  void RenderColliderGizmoControls(const ImVec4 &onBg, const ImVec4 &onIcon);
   ilmeee::net::json HandleMcpEffectsTool(const std::string &name,
                                          const ilmeee::net::json &args);
   // {name: value} settings of `object` (0 = scene), all or nothing; returns

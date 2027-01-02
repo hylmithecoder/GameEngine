@@ -693,6 +693,16 @@ json ToolList() {
                     {"portable", {{"type", "boolean"}, {"description", "Bundle portable runtime libraries on Linux"}}},
                     {"includeUnusedAssets", {{"type", "boolean"}, {"description", "Package all project assets even if not referenced by scenes"}}},
                     {"androidMaxVideoHeight", {{"type", "integer"}, {"enum", {0, 720, 1080}}, {"description", "Max local video height on Android (0 = original); internet stream URLs are never transcoded"}}}}));
+  add("get_collider_display",
+      "Read how the editor's Scene view draws collider wireframes: show, selectedOnly, opacity, color, triggerColor.",
+      ObjectSchema(json::object()));
+  add("set_collider_display",
+      "Show or hide collider wireframes in the editor's Scene view and change how they look. Display only: colliders, triggers and physics keep working, and the Game view never shows them. Remembered for this user across sessions, not stored in the scene. Only what is given changes.",
+      ObjectSchema({{"show", {{"type", "boolean"}, {"description", "Draw collider wireframes (off by default)"}}},
+                    {"selectedOnly", {{"type", "boolean"}, {"description", "Only the collider of the selected object"}}},
+                    {"opacity", {{"type", "number"}, {"minimum", 0}, {"maximum", 1}, {"description", "Line opacity"}}},
+                    {"color", {{"type", "string"}, {"description", "Solid colliders, #RRGGBB"}}},
+                    {"triggerColor", {{"type", "string"}, {"description", "Triggers, #RRGGBB"}}}}));
   add("spectate_world",
       "Render a live visual snapshot (PNG, or multi-frame contact-sheet PNG + GIF when frames > 1) of the 3D world from the editor camera, game camera, a target object orbit, scene overview, or a custom spectator pose, and return visible/offscreen GameObject bounds plus live runtime states (animation, locomotion, physics, movement, dialog, audio/video, scripts, Canvas UI). Works in both Stopped and Play mode.",
       ObjectSchema(
@@ -707,7 +717,7 @@ json ToolList() {
            {"fov", {{"type", "number"}, {"minimum", 10}, {"maximum", 150}}},
            {"width", {{"type", "integer"}, {"minimum", 128}, {"maximum", 1280}}},
            {"height", {{"type", "integer"}, {"minimum", 128}, {"maximum", 720}}},
-           {"overlays", {{"type", "boolean"}, {"description", "Show editor grid, sun, light/camera/audio markers and collider wireframes"}}},
+           {"overlays", {{"type", "boolean"}, {"description", "Show editor grid, sun, light/camera/audio markers, and collider wireframes when set_collider_display shows them (never in view \"game\")"}}},
            {"bloom", {{"type", "boolean"}, {"description", "Override bloom post-processing"}}},
            {"postProcess", {{"type", "boolean"}, {"description", "Override color/screen post-processing (desaturation, grading, vignette, grain, CA, VHS)"}}},
            {"drawBoxes", {{"type", "boolean"}, {"description", "Draw 2D bounding boxes and object indices onto the rendered image (default false)"}}},
