@@ -99,6 +99,10 @@ SceneRenderer::~SceneRenderer() {
       vkDestroyPipeline(device, outlinePipeline, nullptr);
     if (cutoutPipeline != VK_NULL_HANDLE)
       vkDestroyPipeline(device, cutoutPipeline, nullptr);
+    if (surfacePipeline != VK_NULL_HANDLE)
+      vkDestroyPipeline(device, surfacePipeline, nullptr);
+    if (surfaceCutoutPipeline != VK_NULL_HANDLE)
+      vkDestroyPipeline(device, surfaceCutoutPipeline, nullptr);
     if (meshPipelineLayout != VK_NULL_HANDLE)
       vkDestroyPipelineLayout(device, meshPipelineLayout, nullptr);
     if (meshTextureSetLayout != VK_NULL_HANDLE)
@@ -109,6 +113,12 @@ SceneRenderer::~SceneRenderer() {
       vkDestroyBuffer(device, meshSceneUbo, nullptr);
     if (meshSceneUboMemory != VK_NULL_HANDLE)
       vkFreeMemory(device, meshSceneUboMemory, nullptr);
+    if (flatNormalView != VK_NULL_HANDLE)
+      vkDestroyImageView(device, flatNormalView, nullptr);
+    if (flatNormalImage != VK_NULL_HANDLE)
+      vkDestroyImage(device, flatNormalImage, nullptr);
+    if (flatNormalMemory != VK_NULL_HANDLE)
+      vkFreeMemory(device, flatNormalMemory, nullptr);
     if (whiteView != VK_NULL_HANDLE)
       vkDestroyImageView(device, whiteView, nullptr);
     if (whiteImage != VK_NULL_HANDLE)
@@ -1326,18 +1336,21 @@ void SceneRenderer::InitMeshPipeline() {
     vkUpdateDescriptorSets(device, 1, &w, 0, nullptr);
   }
 
-  // Per draw: model matrix + material = 80 bytes (limit is 128 on some
-  // GPUs, e.g. Adreno 5xx).
+  // Per draw: model matrix + material + surface = 96 bytes (limit is 128 on
+  // some GPUs, e.g. Adreno 5xx).
   VkPushConstantRange pc{};
   pc.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
   pc.offset = 0;
   pc.size = sizeof(MeshPushConstants);
 
-  const VkDescriptorSetLayout setLayouts[2] = {meshTextureSetLayout,
-                                               meshSceneSetLayout};
+  // 0 albedo, 1 scene, 2 normal map, 3 occlusion/roughness/metallic map.
+  // Four is the most every Vulkan device is sure to support.
+  const VkDescriptorSetLayout setLayouts[4] = {
+      meshTextureSetLayout, meshSceneSetLayout, meshTextureSetLayout,
+      meshTextureSetLayout};
   VkPipelineLayoutCreateInfo layoutInfo{};
   layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-  layoutInfo.setLayoutCount = 2;
+  layoutInfo.setLayoutCount = 4;
   layoutInfo.pSetLayouts = setLayouts;
   layoutInfo.pushConstantRangeCount = 1;
   layoutInfo.pPushConstantRanges = &pc;
@@ -1372,6 +1385,31 @@ void SceneRenderer::InitMeshPipeline() {
                                   &wirePipeline) != VK_SUCCESS)
       wirePipeline = VK_NULL_HANDLE; // optional view mode
     rs.polygonMode = VK_POLYGON_MODE_FILL;
+  }
+
+  try {
+    VkShaderModule surface[2] = {
+        LoadShader("assets/shaders/vulkan/scene_surface.vert.spv"),
+        LoadShader("assets/shaders/vulkan/scene_surface.frag.spv")};
+    const VkPipelineShaderStageCreateInfo plain[2] = {stages[0], stages[1]};
+    stages[0].module = surface[0];
+    stages[1].module = surface[1];
+    if (vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pi, nullptr,
+                                  &surfacePipeline) != VK_SUCCESS)
+      surfacePipeline = VK_NULL_HANDLE;
+    const VkBool32 cutout = VK_TRUE; // kCutout in scene_surface.frag
+    const VkSpecializationMapEntry entry{0, 0, sizeof(cutout)};
+    const VkSpecializationInfo special{1, &entry, sizeof(cutout), &cutout};
+    stages[1].pSpecializationInfo = &special;
+    if (vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pi, nullptr,
+                                  &surfaceCutoutPipeline) != VK_SUCCESS)
+      surfaceCutoutPipeline = VK_NULL_HANDLE;
+    stages[0] = plain[0];
+    stages[1] = plain[1];
+    for (VkShaderModule module : surface)
+      vkDestroyShaderModule(device, module, nullptr);
+  } catch (const std::exception &e) {
+    cout << "[Mesh] No surface shader, normal maps are off: " << e.what() << endl;
   }
 
   // World text & sprites need alpha discard, so they use the full shader.
@@ -1415,10 +1453,19 @@ void SceneRenderer::InitMeshPipeline() {
 }
 
 void SceneRenderer::InitWhiteTexture() {
-  if (device == VK_NULL_HANDLE || whiteDescriptor != VK_NULL_HANDLE)
+  InitPixelTexture(0xFFFFFFFFu, whiteImage, whiteMemory, whiteView,
+                   whiteDescriptor);
+  // RGBA8 (128, 128, 255, 255), little endian.
+  InitPixelTexture(0xFFFF8080u, flatNormalImage, flatNormalMemory,
+                   flatNormalView, flatNormalDescriptor);
+}
+
+void SceneRenderer::InitPixelTexture(uint32_t pixel, VkImage &image,
+                                     VkDeviceMemory &memory, VkImageView &view,
+                                     VkDescriptorSet &descriptor) {
+  if (device == VK_NULL_HANDLE || descriptor != VK_NULL_HANDLE)
     return;
 
-  const uint32_t pixel = 0xFFFFFFFFu; // RGBA8 white
   const VkDeviceSize imageSize = 4;
 
   // Staging buffer
@@ -1458,13 +1505,13 @@ void SceneRenderer::InitWhiteTexture() {
   ici.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
   ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
   ici.samples = VK_SAMPLE_COUNT_1_BIT;
-  VK_CHECK_RESULT(vkCreateImage(device, &ici, nullptr, &whiteImage));
-  vkGetImageMemoryRequirements(device, whiteImage, &mr);
+  VK_CHECK_RESULT(vkCreateImage(device, &ici, nullptr, &image));
+  vkGetImageMemoryRequirements(device, image, &mr);
   ai.allocationSize = mr.size;
   ai.memoryTypeIndex =
       findMemoryType(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-  VK_CHECK_RESULT(vkAllocateMemory(device, &ai, nullptr, &whiteMemory));
-  VK_CHECK_RESULT(vkBindImageMemory(device, whiteImage, whiteMemory, 0));
+  VK_CHECK_RESULT(vkAllocateMemory(device, &ai, nullptr, &memory));
+  VK_CHECK_RESULT(vkBindImageMemory(device, image, memory, 0));
 
   // Upload (same UNDEFINED->TRANSFER_DST->SHADER_READ dance as TextureManager)
   VkCommandBufferAllocateInfo cba{};
@@ -1484,7 +1531,7 @@ void SceneRenderer::InitWhiteTexture() {
   toDst.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
   toDst.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
   toDst.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-  toDst.image = whiteImage;
+  toDst.image = image;
   toDst.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
   toDst.subresourceRange.levelCount = 1;
   toDst.subresourceRange.layerCount = 1;
@@ -1496,7 +1543,7 @@ void SceneRenderer::InitWhiteTexture() {
   region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
   region.imageSubresource.layerCount = 1;
   region.imageExtent = {1, 1, 1};
-  vkCmdCopyBufferToImage(cmd, staging, whiteImage,
+  vkCmdCopyBufferToImage(cmd, staging, image,
                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
   VkImageMemoryBarrier toShader = toDst;
   toShader.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
@@ -1517,16 +1564,16 @@ void SceneRenderer::InitWhiteTexture() {
 
   VkImageViewCreateInfo vci{};
   vci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-  vci.image = whiteImage;
+  vci.image = image;
   vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
   vci.format = VK_FORMAT_R8G8B8A8_UNORM;
   vci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
   vci.subresourceRange.levelCount = 1;
   vci.subresourceRange.layerCount = 1;
-  VK_CHECK_RESULT(vkCreateImageView(device, &vci, nullptr, &whiteView));
+  VK_CHECK_RESULT(vkCreateImageView(device, &vci, nullptr, &view));
 
-  whiteDescriptor = ImGui_ImplVulkan_AddTexture(
-      EnsureDynamicSampler(), whiteView,
+  descriptor = ImGui_ImplVulkan_AddTexture(
+      EnsureDynamicSampler(), view,
       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
   vkDestroyBuffer(device, staging, nullptr);
@@ -1719,6 +1766,10 @@ void SceneRenderer::DrawMeshes(VkCommandBuffer cmd, const glm::mat4 &view,
   std::memcpy(meshSceneUboMapped, &su, sizeof(su));
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                           meshPipelineLayout, 1, 1, &meshSceneSet, 0, nullptr);
+  // Surface maps: most meshes have none and keep these for the whole pass.
+  VkDescriptorSet boundMaps[2] = {flatNormalDescriptor, whiteDescriptor};
+  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                          meshPipelineLayout, 2, 2, boundMaps, 0, nullptr);
 
   // 3. Cull, sort, and render meshes in the scene.
   //    Opaque meshes go first, front-to-back (maximizing Early-Z rejection),
@@ -1875,7 +1926,19 @@ void SceneRenderer::DrawMeshes(VkCommandBuffer cmd, const glm::mat4 &view,
     // 6 sprite (unlit, blended by the image's alpha).
     auto drawRange = [&](uint32_t indexOffset, uint32_t indexCount,
                          const glm::vec3 &diffuse, float texMode,
-                         VkDescriptorSet tex) {
+                         VkDescriptorSet tex, const SubMesh *maps = nullptr) {
+      pc.surface = maps ? maps->surface : glm::vec4(0.0f);
+      if (maps) {
+        const VkDescriptorSet sets[2] = {
+            maps->normalDescriptor ? maps->normalDescriptor : flatNormalDescriptor,
+            maps->ormDescriptor ? maps->ormDescriptor : whiteDescriptor};
+        if (sets[0] != boundMaps[0] || sets[1] != boundMaps[1]) {
+          vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                  meshPipelineLayout, 2, 2, sets, 0, nullptr);
+          boundMaps[0] = sets[0];
+          boundMaps[1] = sets[1];
+        }
+      }
       pc.material = solid ? glm::vec4(solidColor, 3.0f)
                           : glm::vec4(diffuse * m.tint, texMode);
       VkDescriptorSet ds = (tex != VK_NULL_HANDLE) ? tex : whiteDescriptor;
@@ -1915,14 +1978,22 @@ void SceneRenderer::DrawMeshes(VkCommandBuffer cmd, const glm::mat4 &view,
           continue;
         }
         const bool cutout = !isBlended && IsCutout(sm);
+        const VkPipeline surface =
+            cutout ? surfaceCutoutPipeline : surfacePipeline;
+        const bool mapped = !isBlended && !wire && !solid &&
+                            surface != VK_NULL_HANDLE &&
+                            sm.surface.x > 0.0f && sm.hasTexture &&
+                            sm.texturePath == sm.surfaceAlbedo;
         if (!isBlended && !wire)
-          bindPipeline(cutout ? cutoutPipeline : meshPipeline);
+          bindPipeline(mapped   ? surface
+                       : cutout ? cutoutPipeline
+                                : meshPipeline);
         drawRange(sm.indexOffset, sm.indexCount, sm.diffuse,
                   m.isSprite      ? 6.0f
                   : cutout        ? 1.0f + 0.4f * sm.alphaCutoff
                   : sm.hasTexture ? 1.0f
                                   : 0.0f,
-                  sm.textureDescriptor);
+                  sm.textureDescriptor, mapped ? &sm : nullptr);
       }
     }
 
@@ -2698,6 +2769,17 @@ bool SceneRenderer::LoadGltfMesh(const std::string &path) {
         cout << "[glTF] Texture not loadable (format?): " << part.texturePath << endl;
       }
     }
+    if (part.detailed && sm.hasTexture) {
+      sm.surfaceAlbedo = sm.texturePath;
+      sm.normalPath = part.normalPath;
+      sm.ormPath = part.ormPath;
+      sm.surface = glm::vec4(std::max(part.normalScale, 1e-3f), part.roughness,
+                             part.metallic, part.occlusion);
+      if (!sm.normalPath.empty())
+        sm.normalDescriptor = textureManager.GetTextureDescriptor(sm.normalPath);
+      if (!sm.ormPath.empty())
+        sm.ormDescriptor = textureManager.GetTextureDescriptor(sm.ormPath);
+    }
     submeshes.push_back(std::move(sm));
   }
 
@@ -2777,7 +2859,8 @@ bool SceneRenderer::LoadModelFile(const std::string &path) {
   return LoadObjMesh(path);
 }
 
-bool SceneRenderer::ReloadMeshFileInPlace(size_t index) {
+bool SceneRenderer::ReloadMeshFileInPlace(size_t index,
+                                          const std::string &from) {
   if (index >= meshes3d.size() || device == VK_NULL_HANDLE)
     return false;
   // A copy: the loader appends to meshes3d, which may move its elements.
@@ -2789,7 +2872,8 @@ bool SceneRenderer::ReloadMeshFileInPlace(size_t index) {
 
   // Loaders append on success only; take the new mesh straight back out.
   const size_t count = meshes3d.size();
-  if (!LoadModelFile(path) || meshes3d.size() != count + 1)
+  if (!LoadModelFile(from.empty() ? path : from) ||
+      meshes3d.size() != count + 1)
     return false;
   Mesh3D fresh = std::move(meshes3d.back());
   meshes3d.pop_back();
@@ -2798,9 +2882,21 @@ bool SceneRenderer::ReloadMeshFileInPlace(size_t index) {
   // old ones. Reloading keeps the descriptors `fresh` already holds.
   std::unordered_set<std::string> refreshed;
   for (const SubMesh &sm : fresh.submeshes)
-    if (!sm.texturePath.empty() && refreshed.insert(sm.texturePath).second &&
-        !textureManager.ReloadTexture(sm.texturePath))
-      cout << "[Tex] Could not refresh texture: " << sm.texturePath << endl;
+    for (const std::string *file : {&sm.texturePath, &sm.normalPath, &sm.ormPath})
+      if (!file->empty() && refreshed.insert(*file).second &&
+          !textureManager.ReloadTexture(*file))
+        cout << "[Tex] Could not refresh texture: " << *file << endl;
+
+  // A scene saved while the preview shows must not point at it.
+  if (!from.empty()) {
+    const std::filesystem::path there = std::filesystem::path(path).parent_path(),
+                                here = std::filesystem::path(from).parent_path();
+    for (SubMesh &sm : fresh.submeshes)
+      for (std::string *file : {&sm.texturePath, &sm.surfaceAlbedo, &sm.normalPath,
+                                &sm.ormPath})
+        if (!file->empty() && std::filesystem::path(*file).parent_path() == here)
+          *file = (there / std::filesystem::path(*file).filename()).string();
+  }
 
   vkDeviceWaitIdle(device);
   Mesh3D &mesh = meshes3d[index];
@@ -3314,6 +3410,13 @@ glm::vec3 SceneRenderer::GetMesh3DSubmeshDiffuse(size_t i, uint32_t sub) const {
   return meshes3d[i].submeshes[sub].diffuse;
 }
 
+static bool IsSameFile(const std::string &a, const std::string &b) {
+  if (a == b)
+    return true;
+  std::error_code ec;
+  return std::filesystem::equivalent(a, b, ec) && !ec;
+}
+
 bool SceneRenderer::BindMesh3DSubmeshTexture(size_t i, uint32_t sub,
                                              const std::string &path) {
   if (i >= meshes3d.size() || sub >= meshes3d[i].submeshes.size())
@@ -3331,6 +3434,14 @@ bool SceneRenderer::BindMesh3DSubmeshTexture(size_t i, uint32_t sub,
   sm.texturePath = path;
   sm.textureDescriptor = ds;
   sm.hasTexture = true;
+  if (sm.surface.x > 0.0f && IsSameFile(path, sm.surfaceAlbedo)) {
+    // The model's own image again (a scene stores it, maybe spelled
+    // differently): its maps apply. Asked for anew, the texture cache drops
+    // what several scenes in a row did not use.
+    sm.surfaceAlbedo = path;
+    sm.normalDescriptor = textureManager.GetTextureDescriptor(sm.normalPath);
+    sm.ormDescriptor = textureManager.GetTextureDescriptor(sm.ormPath);
+  }
   if (meshes3d[i].isSprite) {
     int w = 0, h = 0;
     if (textureManager.GetTextureSize(path, w, h))

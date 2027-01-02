@@ -9,8 +9,13 @@
 //   <stem>_<slot>.png             procedural tileable textures (256x256 RGB)
 //   <stem>.ilmeeeenv.json         editable recipe, to modify and rebake in place
 //
+// Recipes carry a version. Files without one are version 1: plain boxes and
+// colour textures, still baked by the original code, so assets made with it
+// keep their look. Version 2 builds props from real parts with parameters and
+// presets (PropGenerator.hpp) and writes <stem>[_<slot>]_albedo/_normal/_orm.png.
+//
 // Renderer-independent; no Vulkan or UI dependency.
-#include "../../vendor/nlohmann/json.hpp"
+#include "PropGenerator.hpp"
 #include <cstdint>
 #include <glm/glm.hpp>
 #include <map>
@@ -49,6 +54,10 @@ struct PropPlacement {
   float yaw = 0.0f; // degrees around Y
   glm::vec3 scale{1.0f};
   std::string material; // optional material type override
+  // Version 2 only. seed 0 and wear < 0 follow the recipe.
+  uint32_t seed = 0;
+  float wear = -1.0f;
+  PropSpec prop{};
 };
 
 struct LightAnchor {
@@ -89,6 +98,7 @@ struct AtmospherePreset {
 };
 
 struct EnvironmentRecipe {
+  int version = 2; // 1 = original generator, see the top of this file
   std::string presetId;          // optional preset id; empty = custom
   std::string name = "Environment";
   // room | corridor | hall | stairwell | l_corridor | terrain | forest |
@@ -124,6 +134,7 @@ struct EnvironmentRecipe {
   std::vector<OpeningSpec> openings;
   std::vector<PropPlacement> props;
   AtmospherePreset atmosphere;
+  PropSpec prop; // version 2, kind == "prop": parameters, parts, decals
 };
 
 struct EnvironmentPreset {
@@ -156,7 +167,7 @@ const std::vector<EnvironmentPreset> &BuiltinPresets();
 const EnvironmentPreset *FindPreset(const std::string &id);
 const std::vector<std::string> &SupportedKinds();
 const std::vector<std::string> &SupportedMaterialTypes();
-const std::vector<std::string> &SupportedPropTypes();
+const std::vector<std::string> &SupportedPropTypes(); // version 2
 
 // Safe filesystem stem derived from a display name.
 std::string EnvironmentFileStem(const std::string &name);
@@ -178,12 +189,21 @@ bool ApplyEnvironmentRecipePatch(EnvironmentRecipe &recipe,
                                  const nlohmann::json &patch,
                                  std::string &error);
 
+// Moves a version 1 recipe to version 2, carrying material, colour, wear and
+// seed over. Returns false if it already was version 2.
+bool UpgradeEnvironmentRecipe(EnvironmentRecipe &recipe);
+
 // Full JSON catalog description for MCP (`list_environment_catalog`).
 nlohmann::json CatalogToJson();
+
+struct BakeOptions {
+  std::string projectRoot; // where relative part meshes and images are looked up
+  int maxTextureSize = 0;  // smaller atlas for live previews, 0 = full quality
+};
 
 // Bake the environment or prop recipe into `outputDir`.
 bool BakeEnvironment(const EnvironmentRecipe &recipe,
                      const std::string &outputDir, BakeResult &outResult,
-                     std::string &error);
+                     std::string &error, const BakeOptions &options = {});
 
 } // namespace ilmeee::envgen

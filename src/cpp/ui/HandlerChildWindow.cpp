@@ -16,6 +16,7 @@
 #include "../../../include/core_engine/EnvironmentGenerator.hpp"
 #include "CharacterCreatorPanel.hpp"
 #include "EnvironmentCreatorPanel.hpp"
+#include "PropInspector.hpp"
 #include <algorithm>
 #include <core_engine/ModelFormats.hpp>
 #include <cctype>
@@ -1298,7 +1299,8 @@ void MainWindow::RenderInspectorWindow() {
       if (const std::string envRecipe =
               ilmeee::envgen::FindEnvironmentRecipeForAsset(
                   sceneRenderer->GetMesh3DPath((size_t)meshIdx));
-          !envRecipe.empty()) {
+          !envRecipe.empty() &&
+          !PropEditor().Render(*this, (size_t)meshIdx, envRecipe)) {
         if (Button(LC_LAYERS " Edit Generated Environment...",
                    ImVec2(-1.0f, 0.0f)))
           EnvironmentCreator().OpenForEdit((size_t)meshIdx, envRecipe);

@@ -1,4 +1,5 @@
 #include "../../../include/core_engine/EnvironmentGenerator.hpp"
+#include "propgen/PropPackage.hpp"
 
 #include <algorithm>
 #include <array>
@@ -11,6 +12,7 @@
 #include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <limits>
+#include <mutex>
 #include <sstream>
 #include <stdexcept>
 
@@ -436,6 +438,23 @@ struct MeshBuilder {
   std::map<std::string, MaterialSpec> slotSpecs;
   float defaultWear = 0.30f;
 
+  // ---- Version 2 ----
+  int version = 1;
+  float wallSpan = 0.0f; // wall textures run from ceiling to floor exactly once
+  struct QueuedProp {
+    std::string type;
+    glm::mat4 xform{1.0f};
+    uint32_t seed = 0;
+    float wear = 0.0f;
+    PropSpec spec;
+    float lod = 1.0f;
+  };
+  std::vector<QueuedProp> props; // baked separately, one atlas per variation
+  struct WallFoot {
+    glm::vec3 from, to, inward;
+  };
+  std::vector<WallFoot> wallFeet; // dirt gathers here
+
   void RegisterSlot(const std::string &slot, const MaterialSpec &spec) {
     slotSpecs[slot] = spec;
   }
@@ -459,7 +478,17 @@ struct MeshBuilder {
     return submeshes[idx];
   }
 
+  // Metres covered by one texture of a version 2 slot.
+  static float PatchSize(const std::string &slot) {
+    return slot == "floor" || slot == "wall" || slot == "ceiling" ||
+                   slot == "ground" || slot == "path"
+               ? 3.2f
+               : 1.6f;
+  }
+
   float TileScale(const std::string &slot) const {
+    if (version >= 2)
+      return PatchSize(slot);
     auto it = slotSpecs.find(slot);
     if (it != slotSpecs.end() && it->second.tileScale > 0.05f)
       return it->second.tileScale;
@@ -493,7 +522,7 @@ struct MeshBuilder {
   void AddTriangle(const std::string &slot, const glm::vec3 &p0,
                    const glm::vec3 &p1, const glm::vec3 &p2,
                    const glm::vec2 &uv0, const glm::vec2 &uv1,
-                   const glm::vec2 &uv2) {
+                   const glm::vec2 &uv2, const glm::vec3 *smooth = nullptr) {
     glm::vec3 n = glm::cross(p1 - p0, p2 - p0);
     float len = glm::length(n);
     if (len < 1e-7f)
@@ -501,9 +530,9 @@ struct MeshBuilder {
     n /= len;
     SubMesh &sm = GetSubMesh(slot);
     uint32_t base = (uint32_t)sm.vertices.size();
-    sm.vertices.push_back({p0, n, uv0});
-    sm.vertices.push_back({p1, n, uv1});
-    sm.vertices.push_back({p2, n, uv2});
+    sm.vertices.push_back({p0, smooth ? smooth[0] : n, uv0});
+    sm.vertices.push_back({p1, smooth ? smooth[1] : n, uv1});
+    sm.vertices.push_back({p2, smooth ? smooth[2] : n, uv2});
     sm.indices.push_back(base + 0);
     sm.indices.push_back(base + 1);
     sm.indices.push_back(base + 2);
@@ -515,6 +544,8 @@ struct MeshBuilder {
     const glm::vec3 sz = maxLocal - minLocal;
     if (sz.x <= 1e-5f || sz.y <= 1e-5f || sz.z <= 1e-5f)
       return;
+    if (version >= 2)
+      return AddSurfaceBox(slot, minLocal, maxLocal, xform);
     const float invTile = 1.0f / TileScale(slot);
     auto tp = [&](float x, float y, float z) {
       return glm::vec3(xform * glm::vec4(x, y, z, 1.0f));
@@ -542,6 +573,38 @@ struct MeshBuilder {
     // -Y bottom
     AddQuad(slot, tp(x0, y0, z0), tp(x1, y0, z0), tp(x1, y0, z1),
             tp(x0, y0, z1), {0, uz}, {ux, uz}, {ux, 0}, {0, 0});
+  }
+
+  // Version 2 box: trims get real bevels, walls a texture that knows where
+  // the floor is.
+  void AddSurfaceBox(const std::string &slot, const glm::vec3 &lo,
+                     const glm::vec3 &hi, const glm::mat4 &xform) {
+    const bool flat = slot == "wall" || slot == "floor" || slot == "ceiling";
+    detail::Assembly a;
+    a.xform = xform;
+    a.Begin(slot, {});
+    a.RoundedBox(lo, hi, flat ? 0.0f : 0.008f, 2);
+    const float inv = 1.0f / PatchSize(slot);
+    const bool spanned = slot == "wall" && wallSpan > 0.0f;
+    const glm::mat4 local = glm::inverse(xform);
+    SubMesh &sm = GetSubMesh(slot);
+    const detail::Part &part = a.parts.front();
+    const uint32_t base = (uint32_t)sm.vertices.size();
+    for (const detail::Vertex &v : part.verts) {
+      glm::vec2 uv = v.st * inv;
+      if (flat) { // continuous across neighbouring pieces
+        const glm::vec3 p(local * glm::vec4(v.pos, 1.0f));
+        const glm::vec3 n = glm::abs(glm::mat3(local) * v.normal);
+        if (n.y > 0.7f)
+          uv = glm::vec2(p.x, p.z) * inv;
+        else
+          uv = {(n.z > n.x ? p.x : p.z) * inv,
+                spanned ? (wallSpan - p.y) / wallSpan : -p.y * inv};
+      }
+      sm.vertices.push_back({v.pos, v.normal, uv});
+    }
+    for (const uint32_t i : part.tris)
+      sm.indices.push_back(base + i);
   }
 
   void AddBox(const std::string &slot, const glm::vec3 &minP,
@@ -677,6 +740,14 @@ void AddWallWithOpenings(MeshBuilder &mb, const std::string &wallSlot,
 
   const float halfL = wallLen * 0.5f;
   const float halfT = thickness * 0.5f;
+  if (mb.version >= 2)
+    mb.wallSpan = wallHeight;
+  const auto foot = [&](float u0, float u1) {
+    if (mb.version >= 2 && u1 > u0 + 0.05f)
+      mb.wallFeet.push_back({center + rightDir * u0 + normalDir * halfT,
+                             center + rightDir * u1 + normalDir * halfT,
+                             normalDir});
+  };
 
   struct Span {
     float u0, u1, v0, v1;
@@ -713,6 +784,7 @@ void AddWallWithOpenings(MeshBuilder &mb, const std::string &wallSlot,
   for (const auto &c : clean) {
     // Solid full-height wall segment before this opening
     if (c.u0 > cursor + 1e-3f) {
+      foot(cursor, c.u0);
       mb.AddBoxXform(wallSlot, {cursor, 0.0f, -halfT},
                      {c.u0, wallHeight, halfT}, basis);
       if (baseboards) {
@@ -722,6 +794,7 @@ void AddWallWithOpenings(MeshBuilder &mb, const std::string &wallSlot,
     }
     // Sill below opening
     if (c.v0 > 0.01f) {
+      foot(c.u0, c.u1);
       mb.AddBoxXform(wallSlot, {c.u0, 0.0f, -halfT}, {c.u1, c.v0, halfT},
                      basis);
       if (baseboards) {
@@ -768,6 +841,7 @@ void AddWallWithOpenings(MeshBuilder &mb, const std::string &wallSlot,
 
   // Remaining solid wall after last opening
   if (halfL > cursor + 1e-3f) {
+    foot(cursor, halfL);
     mb.AddBoxXform(wallSlot, {cursor, 0.0f, -halfT},
                    {halfL, wallHeight, halfT}, basis);
     if (baseboards) {
@@ -779,6 +853,25 @@ void AddWallWithOpenings(MeshBuilder &mb, const std::string &wallSlot,
 
 // ---- Procedural Props Builder -----------------------------------------------
 
+// Version 2 scenery: a few variations of every type share their textures.
+uint32_t VariantSeed(const std::string &type, uint32_t seed, int variants) {
+  return detail::Hash(detail::HashText(type), HashU32(seed) % (uint32_t)variants) % 1000000u + 1u;
+}
+
+void QueueProp(MeshBuilder &mb, const std::string &type, const glm::mat4 &xform,
+               uint32_t seed, const json &params = json::object()) {
+  const bool outdoor = type == "tree" || type == "rock" || type == "lamp_post";
+  const bool single = type == "pillar" || type == "stairs" || type == "lamp_post" || type == "bookshelf";
+  MeshBuilder::QueuedProp q;
+  q.type = type;
+  q.xform = xform;
+  q.seed = VariantSeed(type, seed, single ? 1 : 3);
+  q.wear = mb.defaultWear;
+  q.spec.params = params;
+  q.lod = outdoor ? 0.5f : 0.75f;
+  mb.props.push_back(std::move(q));
+}
+
 void AddPropGeometry(MeshBuilder &mb, const std::string &type,
                      const glm::mat4 &xform, uint32_t seed,
                      const std::string &woodSlot = "prop_wood",
@@ -786,6 +879,10 @@ void AddPropGeometry(MeshBuilder &mb, const std::string &type,
                      const std::string &stoneSlot = "prop_stone",
                      const std::string &barkSlot = "bark",
                      const std::string &foliageSlot = "foliage") {
+  if (mb.version >= 2) {
+    QueueProp(mb, type, xform, seed);
+    return;
+  }
   if (type == "table") {
     // 1.4m x 0.8m x 0.76m sturdy table
     mb.AddBoxXform(woodSlot, {-0.70f, 0.70f, -0.40f}, {0.70f, 0.76f, 0.40f},
@@ -1022,6 +1119,135 @@ glm::mat4 MakePropTransform(const PropPlacement &p) {
   return m;
 }
 
+// ---- Version 2 furnishing ---------------------------------------------------
+
+// Size of a prop variation without baking it.
+glm::vec3 PropSize(const std::string &type, uint32_t seed) {
+  static std::mutex lock;
+  static std::map<std::pair<std::string, uint32_t>, glm::vec3> sizes;
+  const std::lock_guard<std::mutex> hold(lock);
+  const auto [it, added] = sizes.try_emplace({type, seed}, glm::vec3(0.5f));
+  if (added) {
+    detail::Assembly a;
+    a.lod = 0.5f;
+    if (detail::BuildProp(type, ResolvePropParams(type, {}, seed), seed, 0.0f, a)) {
+      glm::vec3 lo, hi;
+      a.Bounds(lo, hi);
+      it->second = glm::max(glm::abs(lo), glm::abs(hi)) * 2.0f; // around the origin
+      it->second.y = hi.y;
+    }
+  }
+  return it->second;
+}
+
+// Lines furniture up along the side walls the way people do: backs to the
+// wall but never quite straight, clear of doors and windows, with uneven gaps,
+// and puts small things on and around it.
+void FurnishInterior(MeshBuilder &mb, const EnvironmentRecipe &r, float W,
+                     float L, const std::vector<OpeningSpec> &eastOps,
+                     const std::vector<OpeningSpec> &westOps) {
+  detail::Random rng(r.seed ^ 0x2F6E2B1u);
+  const float halfW = W * 0.5f, halfL = L * 0.5f;
+  struct Kind {
+    const char *type;
+    float weight;
+    float turn;  // degrees it may stand askew
+    bool stacks; // another one may sit on top
+  };
+  const std::vector<Kind> palette =
+      r.presetId == "warehouse"
+          ? std::vector<Kind>{{"crate", 3, 14, true}, {"barrel", 2, 180, false}, {"shelf", 1.5f, 1.5f, false}}
+      : r.presetId == "school_hallway"
+          ? std::vector<Kind>{{"cabinet", 4, 0.8f, false}, {"bench", 1.5f, 2, false}, {"trash_bin", 1, 40, false}, {"school_desk", 0.6f, 12, false}}
+      : r.presetId == "horror_corridor"
+          ? std::vector<Kind>{{"cabinet", 2, 2.5f, false}, {"crate", 1, 25, true}, {"chair", 2, 60, false}, {"wardrobe", 1, 2, false}, {"trash_bin", 1, 180, false}}
+          : std::vector<Kind>{{"bookshelf", 1.4f, 1, false}, {"wardrobe", 1, 1, false}, {"table", 1, 2, false}, {"chair", 1, 18, false}, {"cabinet", 0.7f, 1, false}, {"shelf", 0.8f, 1, false}, {"crate", 0.6f, 20, true}};
+  float totalWeight = 0.0f;
+  for (const Kind &k : palette)
+    totalWeight += k.weight;
+  const auto put = [&](const std::string &type, uint32_t seed, const glm::vec3 &at, float yaw, float scale = 1.0f) {
+    glm::mat4 m = glm::rotate(glm::translate(glm::mat4(1.0f), at), glm::radians(yaw), {0.0f, 1.0f, 0.0f});
+    MeshBuilder::QueuedProp q;
+    q.type = type;
+    q.seed = seed;
+    q.xform = glm::scale(m, glm::vec3(scale));
+    q.wear = mb.defaultWear;
+    q.lod = 0.75f;
+    mb.props.push_back(std::move(q));
+  };
+  // Two books, one cup... on a surface.
+  const auto clutter = [&](const glm::vec3 &at, float w, float d, int count) {
+    static const char *const small[] = {"book", "cup", "book_stack", "vase", "book"};
+    for (int i = 0; i < count; ++i) {
+      const char *type = small[rng.Int(0, 4)];
+      put(type, VariantSeed(type, rng.Next(), 2), at + glm::vec3(rng.Signed(w * 0.34f), 0.0005f, rng.Signed(d * 0.30f)), rng.Range(0, 360));
+    }
+  };
+
+  const int target = std::clamp((int)std::round(r.propDensity * L * 0.85f), 1, 22);
+  const float lane = std::min(1.1f, W * 0.27f);
+  int placed = 0;
+  for (const float side : {-1.0f, 1.0f}) {
+    const auto &openings = side > 0.0f ? eastOps : westOps;
+    float z = -halfL + rng.Range(0.35f, 1.3f);
+    const float gap = std::clamp(0.9f / std::max(0.15f, r.propDensity) - 0.7f, 0.15f, 4.0f);
+    while (z < halfL - 0.6f && placed < target) {
+      float pick = rng() * totalWeight;
+      const Kind *kind = &palette.back();
+      for (const Kind &k : palette)
+        if ((pick -= k.weight) <= 0.0f) {
+          kind = &k;
+          break;
+        }
+      const std::string type = kind->type;
+      const uint32_t seed = VariantSeed(type, rng.Next(), type == "bookshelf" ? 2 : 3);
+      const glm::vec3 size = PropSize(type, seed);
+      const float swing = glm::radians(std::min(kind->turn, 45.0f));
+      const float along = size.x * std::cos(swing) + size.z * std::sin(swing);
+      const float across = size.z * std::cos(swing) + size.x * std::sin(swing);
+      const float mid = z + along * 0.5f;
+      if (mid + along * 0.5f > halfL - 0.35f || halfW - across - 0.05f < lane) {
+        z += 0.5f;
+        continue;
+      }
+      bool blocked = false;
+      for (const OpeningSpec &o : openings) {
+        const bool door = o.type != "window";
+        const float sill = o.sillHeight > 0.05f ? o.sillHeight : door ? 0.0f : 0.95f;
+        const float half = o.width * 0.5f + (door ? 0.25f : 0.05f);
+        if (size.y > sill && mid + along * 0.5f > o.offset - half && mid - along * 0.5f < o.offset + half) {
+          z = o.offset + half + rng.Range(0.02f, 0.3f);
+          blocked = true;
+          break;
+        }
+      }
+      if (blocked)
+        continue;
+      const float x = side * (halfW - across * 0.5f - 0.03f - rng.Range(0.0f, 0.06f));
+      const float yaw = (side > 0.0f ? -90.0f : 90.0f) + rng.Signed(kind->turn);
+      put(type, seed, {x, 0.0f, mid}, yaw);
+      ++placed;
+      if (kind->stacks && rng.Chance(0.35f))
+        put(type, VariantSeed(type, rng.Next(), 3), {x + rng.Signed(0.05f), size.y, mid + rng.Signed(0.06f)}, yaw + rng.Signed(20), 0.72f);
+      if (type == "table") {
+        clutter({x, size.y, mid}, size.z, size.x, rng.Int(1, 3));
+        if (halfW - across - 0.75f > lane * 0.6f) { // a chair pulled out of it
+          const uint32_t chair = VariantSeed("chair", rng.Next(), 2);
+          put("chair", chair, {x - side * (size.z * 0.5f + rng.Range(0.16f, 0.40f)), 0.0f, mid + rng.Signed(size.x * 0.25f)}, (side > 0.0f ? 90.0f : -90.0f) + rng.Signed(24));
+        }
+      }
+      z = mid + along * 0.5f + (rng.Chance(0.35f) ? rng.Range(0.02f, 0.10f) : rng.Range(0.2f, 1.0f) * gap);
+    }
+  }
+  // Things that have been dropped and never picked up.
+  const int litter = (int)std::lround(r.wear * r.propDensity * std::min(10.0f, W * L * 0.14f));
+  for (int i = 0; i < litter; ++i) {
+    const float side = rng.Chance(0.5f) ? 1.0f : -1.0f;
+    const char *type = rng.Chance(0.75f) ? "book" : "cup";
+    put(type, VariantSeed(type, rng.Next(), 2), {side * rng.Range(lane * 0.7f, std::max(lane * 0.8f, halfW - 0.75f)), 0.001f, rng.Signed(halfL - 0.9f)}, rng.Range(0, 360));
+  }
+}
+
 // ---- Environment Builders ---------------------------------------------------
 
 MaterialSpec ResolveSlot(const EnvironmentRecipe &r, const std::string &slot,
@@ -1063,13 +1289,22 @@ void RegisterDefaultSlots(MeshBuilder &mb, const EnvironmentRecipe &r) {
                   ResolveSlot(r, "prop_metal", "metal_rust", "#484d52", 1.5f));
   mb.RegisterSlot("prop_stone",
                   ResolveSlot(r, "prop_stone", "rock", "#686a6b", 1.8f));
+  if (r.version >= 2)
+    mb.version = 2;
 }
 
 void AddCeilingFixture(MeshBuilder &mb, const glm::vec3 &pos,
                        BakeResult &result, int idx, const glm::vec3 &color,
                        float intensity, float range) {
+  if (mb.version >= 2) { // tray with a glowing diffuser
+    mb.AddBox("prop_metal", pos + glm::vec3(-0.14f, -0.05f, -0.62f),
+              pos + glm::vec3(0.14f, 0.0f, 0.62f));
+    mb.AddBox("lamp", pos + glm::vec3(-0.105f, -0.085f, -0.58f),
+              pos + glm::vec3(0.105f, -0.045f, 0.58f));
+  } else
   mb.AddBox("prop_metal", pos + glm::vec3(-0.22f, -0.08f, -0.22f),
             pos + glm::vec3(0.22f, 0.0f, 0.22f));
+  if (mb.version < 2)
   mb.AddBox("accent", pos + glm::vec3(-0.16f, -0.13f, -0.16f),
             pos + glm::vec3(0.16f, -0.08f, 0.16f));
   LightAnchor la;
@@ -1226,6 +1461,10 @@ void BuildInterior(MeshBuilder &mb, const EnvironmentRecipe &r,
       float z = -halfL + ((float)i + 0.5f) * (L / (float)rows);
       for (float sx : {-px, px}) {
         glm::mat4 pm = glm::translate(glm::mat4(1.0f), {sx, 0.0f, z});
+        if (mb.version >= 2) { // real height instead of a stretched column
+          QueueProp(mb, "pillar", pm, r.seed, {{"height", std::min(H, 8.0f)}});
+          continue;
+        }
         pm = glm::scale(pm, {1.0f, H / 3.4f, 1.0f});
         AddPropGeometry(mb, "pillar", pm, r.seed + (uint32_t)i);
       }
@@ -1237,9 +1476,17 @@ void BuildInterior(MeshBuilder &mb, const EnvironmentRecipe &r,
     const float riseH = std::min(H - 0.4f, 3.0f);
     const float runL = std::min(L * 0.55f, 4.2f);
     glm::mat4 sm = glm::translate(glm::mat4(1.0f), {0.0f, 0.0f, -0.4f});
-    sm = glm::scale(sm, {std::min(W * 0.45f, 2.2f) / 1.6f, riseH / 3.0f,
-                         runL / 3.6f});
-    AddPropGeometry(mb, "stairs", sm, r.seed);
+    if (mb.version >= 2) {
+      QueueProp(mb, "stairs", sm, r.seed,
+                {{"width", std::min(W * 0.45f, 2.2f)},
+                 {"rise", riseH},
+                 {"run", runL},
+                 {"steps", std::max(3, (int)std::lround(riseH / 0.18f))}});
+    } else {
+      sm = glm::scale(sm, {std::min(W * 0.45f, 2.2f) / 1.6f, riseH / 3.0f,
+                           runL / 3.6f});
+      AddPropGeometry(mb, "stairs", sm, r.seed);
+    }
     // Upper landing platform
     mb.AddBox("floor", {-halfW, riseH - 0.20f, runL * 0.5f - 0.4f},
               {halfW, riseH, halfL});
@@ -1265,7 +1512,10 @@ void BuildInterior(MeshBuilder &mb, const EnvironmentRecipe &r,
   }
 
   // Auto-placed interior props (respecting central walk lane)
-  if (r.propDensity > 0.01f && r.kind != "stairwell") {
+  if (mb.version >= 2) {
+    if (r.propDensity > 0.01f && r.kind != "stairwell")
+      FurnishInterior(mb, r, W, L, eastOps, westOps);
+  } else if (r.propDensity > 0.01f && r.kind != "stairwell") {
     Rng rng(r.seed ^ 0x13579BDFu);
     const std::vector<std::string> palette =
         (r.presetId == "warehouse")
@@ -1354,7 +1604,54 @@ void BuildOutdoor(MeshBuilder &mb, const EnvironmentRecipe &r,
   const float invGround = 1.0f / mb.TileScale("ground");
   const float invPath = 1.0f / mb.TileScale("path");
 
-  for (int gz = 0; gz < res; ++gz) {
+  if (mb.version >= 2) {
+    // Same ground, but the grid follows the edges of the path instead of
+    // stepping around it, the hills are shaded smoothly and only real cliffs
+    // are bare rock.
+    const auto columnX = [&](int gx, float z) {
+      const float x = -halfW + (float)gx * dx;
+      if (r.kind == "alley" || gx == 0 || gx == res)
+        return x;
+      for (const float edge : {pathCenterX(z) - pathHalf, pathCenterX(z) + pathHalf})
+        if (std::abs(x - edge) <= dx * 0.5f)
+          return edge;
+      return x;
+    };
+    const auto normalAt = [&](const glm::vec3 &p) {
+      const float e = 0.25f;
+      return glm::normalize(glm::vec3(heightAt(p.x - e, p.z) - heightAt(p.x + e, p.z), 2.0f * e,
+                                      heightAt(p.x, p.z - e) - heightAt(p.x, p.z + e)));
+    };
+    for (int gz = 0; gz < res; ++gz)
+      for (int gx = 0; gx < res; ++gx) {
+        const float z0 = -halfL + (float)gz * dz, z1 = z0 + dz;
+        glm::vec3 p[4] = {{columnX(gx, z0), 0, z0}, {columnX(gx, z1), 0, z1},
+                          {columnX(gx + 1, z1), 0, z1}, {columnX(gx + 1, z0), 0, z0}};
+        glm::vec3 n[4];
+        glm::vec3 mid(0.0f);
+        float lo = 1e9f, hi = -1e9f;
+        for (int k = 0; k < 4; ++k) {
+          p[k].y = heightAt(p[k].x, p[k].z);
+          n[k] = normalAt(p[k]);
+          mid += p[k] * 0.25f;
+          lo = std::min(lo, p[k].y);
+          hi = std::max(hi, p[k].y);
+        }
+        const bool onPath = std::abs(mid.x - pathCenterX(mid.z)) <= pathHalf;
+        const std::string slot = r.kind == "alley" ? "floor"
+                                 : onPath          ? "path"
+                                 : (hi - lo) / std::min(dx, dz) > 2.2f ? "rock" : "ground";
+        const float inv = slot == "path" ? invPath : invGround;
+        glm::vec2 uv[4];
+        for (int k = 0; k < 4; ++k)
+          uv[k] = glm::vec2(p[k].x, p[k].z) * inv;
+        const glm::vec3 first[3] = {n[0], n[1], n[2]}, second[3] = {n[0], n[2], n[3]};
+        mb.AddTriangle(slot, p[0], p[1], p[2], uv[0], uv[1], uv[2], first);
+        mb.AddTriangle(slot, p[0], p[2], p[3], uv[0], uv[2], uv[3], second);
+      }
+  }
+
+  for (int gz = 0; mb.version < 2 && gz < res; ++gz) {
     for (int gx = 0; gx < res; ++gx) {
       float x0 = -halfW + (float)gx * dx, x1 = x0 + dx;
       float z0 = -halfL + (float)gz * dz, z1 = z0 + dz;
@@ -1779,6 +2076,113 @@ bool WriteGltfPackage(const MeshBuilder &mb, const EnvironmentRecipe &recipe,
   return true;
 }
 
+// ---- Version 2 baking -------------------------------------------------------
+
+detail::Surface SurfaceOf(const std::string &slot, const MaterialSpec &m,
+                          uint32_t seed) {
+  detail::Surface s;
+  if (slot == "lamp") {
+    s.mat = detail::Mat::Glow;
+    s.color = {1.0f, 0.95f, 0.84f};
+    return s;
+  }
+  detail::ParseMaterial(m.type, s.mat);
+  s.color = detail::DefaultColor(s.mat);
+  detail::ParseColor(m.color, s.color);
+  detail::ParseColor(m.accentColor, s.accent);
+  s.scale = std::clamp(m.tileScale / 2.2f, 0.5f, 2.0f);
+  s.seed = seed;
+  return s;
+}
+
+bool BakeVersion2(MeshBuilder &mb, const EnvironmentRecipe &r,
+                  const std::string &dir, const std::string &stem,
+                  const BakeOptions &options, BakeResult &out,
+                  std::string &error) {
+  std::vector<detail::PackagePrimitive> list;
+  const int cap = options.maxTextureSize > 0 ? options.maxTextureSize : 2048;
+  for (size_t i = 0; i < mb.submeshes.size(); ++i) {
+    const SubMesh &sm = mb.submeshes[i];
+    if (sm.indices.empty())
+      continue;
+    detail::PackagePrimitive p;
+    p.name = sm.slotName;
+    for (const Vertex &v : sm.vertices)
+      p.verts.push_back({v.pos, v.normal, v.uv});
+    p.tris = sm.indices;
+    const float patch = MeshBuilder::PatchSize(sm.slotName);
+    const bool big = patch > 2.0f, wall = sm.slotName == "wall" && mb.wallSpan > 0.0f;
+    const int px = std::min(cap, sm.slotName == "lamp" ? 64 : big ? 1024 : 512);
+    p.maps = detail::BakeTileable(
+        SurfaceOf(sm.slotName, sm.material, r.seed + (uint32_t)i * 997u),
+        sm.material.wear, {patch, wall ? mb.wallSpan : patch}, {px, px}, wall);
+    list.push_back(std::move(p));
+  }
+
+  // Dirt along the foot of indoor walls.
+  const bool indoor = r.kind != "prop" && r.kind != "terrain" && r.kind != "forest" &&
+                      r.kind != "alley" && r.kind != "courtyard";
+  if (indoor && r.wear > 0.12f && !mb.wallFeet.empty()) {
+    detail::PackagePrimitive p;
+    p.name = "foot_dirt";
+    p.alphaCutoff = 0.5f;
+    const float reach = 0.16f + 0.30f * r.wear, length = 2.4f;
+    for (const auto &f : mb.wallFeet) {
+      const uint32_t base = (uint32_t)p.verts.size();
+      const glm::vec3 up(0, 1, 0), lift(0, 0.003f, 0);
+      const float u = glm::length(f.to - f.from) / length, u0 = f.from.x * 0.37f + f.from.z * 0.41f;
+      p.verts.push_back({f.from + lift, up, {u0, 0.995f}});
+      p.verts.push_back({f.to + lift, up, {u0 + u, 0.995f}});
+      p.verts.push_back({f.to + f.inward * reach + lift, up, {u0 + u, 0.005f}});
+      p.verts.push_back({f.from + f.inward * reach + lift, up, {u0, 0.005f}});
+      const bool flip = glm::cross(f.to - f.from, f.inward).y < 0.0f;
+      for (const uint32_t k : flip ? std::array<uint32_t, 6>{0, 2, 1, 0, 3, 2} : std::array<uint32_t, 6>{0, 1, 2, 0, 2, 3})
+        p.tris.push_back(base + k);
+    }
+    p.maps.albedo = detail::BakeDirtStrip(r.wear, {length, reach}, {std::min(cap, 1024), std::min(cap, 256)}, r.seed + 77u);
+    list.push_back(std::move(p));
+  }
+
+  // Every variation is baked once and copied to all its places.
+  std::map<std::string, std::vector<const MeshBuilder::QueuedProp *>> groups;
+  for (const auto &q : mb.props)
+    groups[q.type + "|" + std::to_string(q.seed) + "|" + std::to_string(q.wear) + "|" + PropSpecToJson(q.spec).dump()].push_back(&q);
+  std::map<std::string, int> numbers;
+  for (const auto &[key, members] : groups) {
+    const MeshBuilder::QueuedProp &q = *members.front();
+    std::vector<detail::PackagePrimitive> baked;
+    detail::PropQuality quality;
+    quality.textureSize = q.spec.textureSize;
+    quality.maxTexture = std::min(cap, q.spec.textureSize > 0 ? 2048 : 1024);
+    quality.lod = q.lod;
+    if (!detail::BakePropPrimitives(q.type, q.spec, q.seed, q.wear, options.projectRoot, quality, baked, error))
+      return false;
+    const std::string name = q.type + "_" + std::to_string(++numbers[q.type]);
+    for (detail::PackagePrimitive &p : baked) {
+      detail::PackagePrimitive all;
+      all.name = p.name.empty() ? name : name + "_" + p.name;
+      all.maps = std::move(p.maps);
+      all.sourceTexture = p.sourceTexture;
+      all.color = p.color;
+      all.alphaCutoff = p.alphaCutoff;
+      for (const auto *m : members) {
+        const uint32_t base = (uint32_t)all.verts.size();
+        const glm::mat3 n = glm::transpose(glm::inverse(glm::mat3(m->xform)));
+        const bool mirrored = glm::determinant(glm::mat3(m->xform)) < 0.0f;
+        for (const detail::BakedVertex &v : p.verts)
+          all.verts.push_back({glm::vec3(m->xform * glm::vec4(v.pos, 1.0f)), glm::normalize(n * v.normal), v.uv});
+        for (size_t t = 0; t + 2 < p.tris.size(); t += 3) {
+          all.tris.push_back(base + p.tris[t]);
+          all.tris.push_back(base + p.tris[t + (mirrored ? 2 : 1)]);
+          all.tris.push_back(base + p.tris[t + (mirrored ? 1 : 2)]);
+        }
+      }
+      list.push_back(std::move(all));
+    }
+  }
+  return detail::WritePackage(dir, stem, r.name, list, out, error);
+}
+
 // ---- JSON Helpers -----------------------------------------------------------
 
 json Vec3ToJson(const glm::vec3 &v) { return json::array({v.x, v.y, v.z}); }
@@ -1819,11 +2223,21 @@ const std::vector<std::string> &SupportedMaterialTypes() {
 }
 
 const std::vector<std::string> &SupportedPropTypes() {
-  static const std::vector<std::string> k = {
+  static const std::vector<std::string> k = [] {
+    std::vector<std::string> out;
+    for (const PropTypeInfo &t : PropTypes())
+      out.push_back(t.type);
+    return out;
+  }();
+  return k;
+}
+
+static const std::vector<std::string> &PropTypesOf(int version) {
+  static const std::vector<std::string> first = {
       "table",   "chair", "crate",  "barrel",   "shelf",     "door",
       "lamp_post", "pillar", "stairs", "tree",    "rock",      "fence",
       "cabinet", "bench", "tombstone", "archway"};
-  return k;
+  return version >= 2 ? SupportedPropTypes() : first;
 }
 
 const std::vector<EnvironmentPreset> &BuiltinPresets() {
@@ -2146,6 +2560,12 @@ std::string FindEnvironmentRecipeForAsset(const std::string &modelPath) {
 // ---- Serialization & Patching -----------------------------------------------
 
 json RecipeToJson(const EnvironmentRecipe &r) {
+  if (r.version >= 2 && r.kind == "prop") { // nothing but the prop
+    json j = {{"version", 2},   {"name", r.name}, {"kind", r.kind},
+              {"propType", r.propType}, {"seed", r.seed}, {"wear", r.wear},
+              {"prop", PropSpecToJson(r.prop)}};
+    return j;
+  }
   json mats = json::object();
   for (const auto &[slot, m] : r.materials) {
     mats[slot] = {{"type", m.type},
@@ -2170,6 +2590,14 @@ json RecipeToJson(const EnvironmentRecipe &r) {
                      {"yaw", p.yaw},
                      {"scale", Vec3ToJson(p.scale)},
                      {"material", p.material}});
+    if (r.version >= 2) {
+      if (p.seed)
+        props.back()["seed"] = p.seed;
+      if (p.wear >= 0.0f)
+        props.back()["wear"] = p.wear;
+      if (const json spec = PropSpecToJson(p.prop); !spec.empty())
+        props.back()["prop"] = spec;
+    }
   }
   json j = {
       {"presetId", r.presetId},
@@ -2196,6 +2624,8 @@ json RecipeToJson(const EnvironmentRecipe &r) {
       {"openings", ops},
       {"props", props},
   };
+  if (r.version >= 2)
+    j["version"] = r.version;
   if (r.atmosphere.valid) {
     j["atmosphere"] = {
         {"valid", true},
@@ -2228,6 +2658,19 @@ bool ApplyEnvironmentRecipePatch(EnvironmentRecipe &recipe, const json &patch,
 
   EnvironmentRecipe r = recipe;
   const std::string keptName = r.name;
+  if (patch.contains("version")) {
+    const json &v = patch["version"];
+    if (!v.is_number_integer() || v.get<int>() < 1 || v.get<int>() > 2) {
+      error = "version must be 1 or 2; this recipe was made by a newer engine?";
+      return false;
+    }
+    if (v.get<int>() < r.version) {
+      error = "A version 2 recipe cannot go back to version 1";
+      return false;
+    }
+    if (v.get<int>() > r.version)
+      UpgradeEnvironmentRecipe(r);
+  }
 
   // Apply preset first if supplied
   std::string presetKey;
@@ -2242,7 +2685,9 @@ bool ApplyEnvironmentRecipePatch(EnvironmentRecipe &recipe, const json &patch,
       error = "Unknown environment preset: '" + presetKey + "'";
       return false;
     }
+    const int version = r.version;
     r = preset->recipe;
+    r.version = version;
     if (!keptName.empty())
       r.name = keptName;
   }
@@ -2288,6 +2733,7 @@ bool ApplyEnvironmentRecipePatch(EnvironmentRecipe &recipe, const json &patch,
     return true;
   };
 
+  const std::string oldType = r.propType;
   if (!optStr("name", r.name) || !optStr("kind", r.kind) ||
       !optStr("propType", r.propType))
     return false;
@@ -2295,9 +2741,26 @@ bool ApplyEnvironmentRecipePatch(EnvironmentRecipe &recipe, const json &patch,
     error = "Unknown environment kind: '" + r.kind + "'";
     return false;
   }
-  if (r.kind == "prop" && !ContainsString(SupportedPropTypes(), r.propType)) {
-    error = "Unknown propType: '" + r.propType + "'";
+  const auto knownProp = [&](const std::string &type) {
+    if (ContainsString(PropTypesOf(r.version), type))
+      return true;
+    error = "Unknown prop type '" + type + "'";
+    if (r.version < 2 && ContainsString(SupportedPropTypes(), type))
+      error += " in a version 1 recipe; send \"version\": 2 to upgrade it (its look changes)";
     return false;
+  };
+  if (r.kind == "prop" && !knownProp(r.propType))
+    return false;
+  if (r.propType != oldType)
+    r.prop = {}; // parameters belong to one type
+  if (patch.contains("prop")) {
+    if (r.version < 2 || r.kind != "prop") {
+      error = r.version < 2 ? "'prop' needs a version 2 recipe; send \"version\": 2 to upgrade it (its look changes)"
+                            : "'prop' only belongs to recipes of kind 'prop'; use props[] entries here";
+      return false;
+    }
+    if (!ApplyPropSpecPatch(r.propType, r.prop, patch["prop"], error))
+      return false;
   }
 
   if (patch.contains("seed")) {
@@ -2401,8 +2864,8 @@ bool ApplyEnvironmentRecipePatch(EnvironmentRecipe &recipe, const json &patch,
       }
       PropPlacement pp;
       pp.type = p.value("type", "crate");
-      if (!ContainsString(SupportedPropTypes(), pp.type)) {
-        error = "Unknown prop type in props[]: '" + pp.type + "'";
+      if (!knownProp(pp.type)) {
+        error = "props[]: " + error;
         return false;
       }
       if (p.contains("position") && !JsonToVec3(p["position"], pp.position)) {
@@ -2415,6 +2878,16 @@ bool ApplyEnvironmentRecipePatch(EnvironmentRecipe &recipe, const json &patch,
         return false;
       }
       pp.material = p.value("material", "");
+      if (r.version >= 2) {
+        if (p.contains("seed") && p["seed"].is_number_integer())
+          pp.seed = (uint32_t)p["seed"].get<int64_t>();
+        if (p.contains("wear") && p["wear"].is_number())
+          pp.wear = std::clamp(p["wear"].get<float>(), 0.0f, 1.0f);
+        if (p.contains("prop") && !ApplyPropSpecPatch(pp.type, pp.prop, p["prop"], error)) {
+          error = "props[]: " + error;
+          return false;
+        }
+      }
       r.props.push_back(pp);
     }
   }
@@ -2461,6 +2934,9 @@ bool ApplyEnvironmentRecipePatch(EnvironmentRecipe &recipe, const json &patch,
 bool RecipeFromJson(const json &j, EnvironmentRecipe &recipe,
                     std::string *error) {
   EnvironmentRecipe fresh;
+  fresh.version = 1; // files from before versions existed
+  if (j.is_object() && j.contains("version") && j["version"].is_number_integer() && j["version"].get<int>() == 2)
+    fresh.version = 2;
   std::string err;
   if (!ApplyEnvironmentRecipePatch(fresh, j, err)) {
     if (error)
@@ -2502,6 +2978,41 @@ bool SaveEnvironmentRecipe(const std::string &path,
   return true;
 }
 
+bool UpgradeEnvironmentRecipe(EnvironmentRecipe &r) {
+  if (r.version >= 2)
+    return false;
+  r.version = 2;
+  const auto carry = [](const std::string &type, const MaterialSpec &m, PropSpec &spec, const char *colorKey) {
+    const PropTypeInfo *info = FindPropType(type);
+    for (const PropParamDef &p : info ? info->params : std::vector<PropParamDef>{}) {
+      detail::Mat mat;
+      glm::vec3 color;
+      if (p.key == "material" && detail::ParseMaterial(m.type, mat) &&
+          ContainsString(p.options, detail::MaterialName(mat)))
+        spec.params["material"] = detail::MaterialName(mat);
+      if (p.key == colorKey && detail::ParseColor(m.color, color))
+        spec.params[colorKey] = detail::ColorToHex(color);
+    }
+  };
+  if (r.kind == "prop") {
+    const bool tree = r.propType == "tree";
+    if (const auto it = r.materials.find("primary"); it != r.materials.end()) {
+      carry(r.propType, it->second, r.prop, tree ? "bark_color" : "color");
+      r.wear = it->second.wear;
+    }
+    if (const auto it = r.materials.find("secondary"); tree && it != r.materials.end())
+      carry(r.propType, it->second, r.prop, "color");
+    r.materials.clear();
+  }
+  for (PropPlacement &p : r.props)
+    if (!p.material.empty()) {
+      MaterialSpec m;
+      m.type = p.material;
+      carry(p.type, m, p.prop, "color");
+    }
+  return true;
+}
+
 json CatalogToJson() {
   json presets = json::array();
   for (const auto &p : BuiltinPresets()) {
@@ -2531,10 +3042,27 @@ json CatalogToJson() {
 
 bool BakeEnvironment(const EnvironmentRecipe &recipe,
                      const std::string &outputDir, BakeResult &outResult,
-                     std::string &error) {
+                     std::string &error, const BakeOptions &options) {
   try {
     outResult = {};
     outResult.atmosphere = recipe.atmosphere;
+    if (recipe.version >= 2 && recipe.kind == "prop") {
+      std::vector<detail::PackagePrimitive> primitives;
+      detail::PropQuality quality;
+      quality.textureSize = recipe.prop.textureSize;
+      if (options.maxTextureSize > 0) {
+        quality.maxTexture = options.maxTextureSize;
+        quality.textureSize = std::min(quality.textureSize, options.maxTextureSize);
+      }
+      const std::string stem = EnvironmentFileStem(recipe.name);
+      if (!detail::BakePropPrimitives(recipe.propType, recipe.prop, recipe.seed, recipe.wear,
+                                      options.projectRoot, quality, primitives, error) ||
+          !detail::WritePackage(outputDir, stem, recipe.name, primitives, outResult, error))
+        return false;
+      outResult.recipePath = (fs::path(outputDir) / (stem + std::string(kRecipeSuffix))).string();
+      outResult.anchors.emplace_back("base", glm::vec3(0.0f));
+      return SaveEnvironmentRecipe(outResult.recipePath, recipe, error);
+    }
 
     MeshBuilder mb;
     RegisterDefaultSlots(mb, recipe);
@@ -2563,6 +3091,22 @@ bool BakeEnvironment(const EnvironmentRecipe &recipe,
     // Explicit user/AI props on top of generated environment
     for (size_t i = 0; i < recipe.props.size(); ++i) {
       const auto &pp = recipe.props[i];
+      if (mb.version >= 2) {
+        MeshBuilder::QueuedProp q;
+        q.type = pp.type;
+        q.xform = MakePropTransform(pp);
+        q.seed = pp.seed ? pp.seed : recipe.seed + 5000u + (uint32_t)i * 17u;
+        q.wear = pp.wear >= 0.0f ? pp.wear : recipe.wear;
+        q.spec = pp.prop;
+        detail::Mat mat;
+        const PropTypeInfo *info = FindPropType(pp.type);
+        if (info && detail::ParseMaterial(pp.material, mat) && !q.spec.params.contains("material"))
+          for (const PropParamDef &d : info->params)
+            if (d.key == "material" && ContainsString(d.options, detail::MaterialName(mat)))
+              q.spec.params["material"] = detail::MaterialName(mat);
+        mb.props.push_back(std::move(q));
+        continue;
+      }
       std::string wood = "prop_wood", metal = "prop_metal",
                   stone = "prop_stone";
       if (!pp.material.empty() &&
@@ -2580,6 +3124,12 @@ bool BakeEnvironment(const EnvironmentRecipe &recipe,
     }
 
     const std::string stem = EnvironmentFileStem(recipe.name);
+    if (mb.version >= 2) {
+      if (!BakeVersion2(mb, recipe, outputDir, stem, options, outResult, error))
+        return false;
+      outResult.recipePath = (fs::path(outputDir) / (stem + std::string(kRecipeSuffix))).string();
+      return SaveEnvironmentRecipe(outResult.recipePath, recipe, error);
+    }
     return WriteGltfPackage(mb, recipe, fs::path(outputDir), stem, outResult,
                             error);
   } catch (const std::exception &e) {

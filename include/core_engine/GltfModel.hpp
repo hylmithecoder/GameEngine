@@ -50,6 +50,12 @@ struct Part {
   // Texels with less alpha are holes; 0 = opaque. MASK uses the file's value;
   // BLEND is drawn as a cut-out too, which needs no sorting.
   float alphaCutoff = 0.0f;
+  // Normal map and occlusion/roughness/metallic map, read only from materials
+  // marked with `"extras": {"ilmeeeSurface": 1}` (the prop and environment
+  // generators write it). Other files keep the look they always had.
+  bool detailed = false;
+  std::string normalPath, ormPath; // absolute, "" = none
+  float normalScale = 1.0f, roughness = 1.0f, metallic = 1.0f, occlusion = 1.0f;
   uint32_t indexOffset = 0;
   uint32_t indexCount = 0;
 };

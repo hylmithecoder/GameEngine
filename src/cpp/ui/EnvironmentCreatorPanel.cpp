@@ -208,7 +208,8 @@ bool EnvironmentCreatorPanel::Spawn(MainWindow &win,
 
   {
     ScopedFileWrite writeGuard(win);
-    if (!BakeEnvironment(recipe, dir.string(), baked, error))
+    if (!BakeEnvironment(recipe, dir.string(), baked, error,
+                         {win.projectHandler.projectPath}))
       return false;
   }
 
@@ -327,18 +328,28 @@ bool EnvironmentCreatorPanel::Rebake(MainWindow &win, size_t meshIndex,
   {
     ScopedFileWrite writeGuard(win);
     if (!BakeEnvironment(recipe, recipeFile.parent_path().string(), baked,
-                         error))
+                         error, {win.projectHandler.projectPath}))
       return false;
   }
+  if (!ReloadObjects(scene, path, {}, true, error))
+    return false;
+  win.PushMessage("[SUCCESS] Environment rebaked: " + baked.gltfPath);
+  return true;
+}
 
+bool EnvironmentCreatorPanel::ReloadObjects(SceneRenderer &scene,
+                                            const std::string &path,
+                                            const std::string &from,
+                                            bool refitColliders,
+                                            std::string &error) {
   bool ok = true;
   for (size_t i = 0; i < scene.GetMesh3DCount(); ++i) {
     if (scene.GetMesh3DPath(i) != path)
       continue;
     const float oldFit = FitScale(scene.meshes3d[i]);
     const glm::vec3 oldOrigin = ModelOriginLocal(scene.meshes3d[i]);
-    if (!scene.ReloadMeshFileInPlace(i)) {
-      error = "Rebaked, but could not reload mesh: " + path;
+    if (!scene.ReloadMeshFileInPlace(i, from)) {
+      error = "Baked, but could not reload mesh: " + path;
       ok = false;
       continue;
     }
@@ -353,13 +364,11 @@ bool EnvironmentCreatorPanel::Rebake(MainWindow &win, size_t meshIndex,
       scene.SetMesh3DTransform(i, m.userPosition + moved, m.userRotation,
                                m.userScale);
     }
-    if (m.collider.enabled) {
+    if (m.collider.enabled && refitColliders) {
       scene.FitColliderToMesh(i, m.collider);
       m.meshColliderCache.reset();
     }
   }
-  if (ok)
-    win.PushMessage("[SUCCESS] Environment rebaked: " + baked.gltfPath);
   return ok;
 }
 
@@ -459,11 +468,43 @@ void EnvironmentCreatorPanel::Render(MainWindow &win) {
     Row("Prop Type");
     if (BeginCombo("##EnvPropType", recipe_.propType.c_str())) {
       for (const auto &pt : SupportedPropTypes()) {
-        if (Selectable(pt.c_str(), pt == recipe_.propType))
+        if (Selectable(pt.c_str(), pt == recipe_.propType) &&
+            pt != recipe_.propType) {
           recipe_.propType = pt;
+          recipe_.prop = {};
+        }
       }
       EndCombo();
     }
+    if (recipe_.version >= 2) {
+      Row("Prop Preset");
+      if (BeginCombo("##EnvPropPreset", recipe_.prop.preset.empty()
+                                            ? "(defaults)"
+                                            : recipe_.prop.preset.c_str())) {
+        if (IsWindowAppearing())
+          propPresets_ = ListPropPresets(win.projectHandler.projectPath);
+        if (Selectable("(defaults)", recipe_.prop.preset.empty()))
+          recipe_.prop = {};
+        for (const auto &p : propPresets_) {
+          if (p.type != recipe_.propType)
+            continue;
+          PushID(p.id.c_str());
+          if (Selectable(p.label.c_str(), p.id == recipe_.prop.preset))
+            ApplyPropPreset(p, recipe_.propType, recipe_.prop, recipe_.seed,
+                            recipe_.wear);
+          if (IsItemHovered())
+            SetTooltip("%s", p.description.c_str());
+          PopID();
+        }
+        EndCombo();
+      }
+    }
+  }
+  if (recipe_.version < 2) {
+    TextWrapped("Made by the first generator. It stays that way unless you "
+                "upgrade it; Rebake then uses detailed props and surfaces.");
+    if (Button("Upgrade recipe"))
+      UpgradeEnvironmentRecipe(recipe_);
   }
 
   // Seed + Randomize
@@ -524,12 +565,17 @@ void EnvironmentCreatorPanel::Render(MainWindow &win) {
     }
 
     const std::vector<std::string> slots =
-        (recipe_.kind == "prop")
+        (recipe_.kind == "prop" && recipe_.version >= 2)
+            ? std::vector<std::string>{}
+        : (recipe_.kind == "prop")
             ? std::vector<std::string>{"primary", "secondary"}
         : (recipe_.kind == "terrain" || recipe_.kind == "forest")
             ? std::vector<std::string>{"ground", "path", "bark", "foliage"}
             : std::vector<std::string>{"floor", "wall", "ceiling", "trim"};
 
+    if (slots.empty())
+      TextDisabled("Colours, sizes and parts: in the Inspector, once it is in "
+                   "the scene.");
     for (const auto &slot : slots) {
       PushID(slot.c_str());
       MaterialSpec &ms = recipe_.materials[slot];

@@ -13,6 +13,7 @@
 #include <vector>
 
 class MainWindow;
+class SceneRenderer;
 
 class EnvironmentCreatorPanel {
 public:
@@ -56,6 +57,13 @@ public:
                      ilmeee::envgen::EnvironmentRecipe &recipe,
                      ilmeee::envgen::BakeResult &baked, std::string &error);
 
+  // Reloads every object that shows the model `path`, keeping its place, scale
+  // in metres and parent. `from`: read the new mesh and images from this copy
+  // (a live preview) while the object goes on belonging to `path`.
+  static bool ReloadObjects(SceneRenderer &scene, const std::string &path,
+                            const std::string &from, bool refitColliders,
+                            std::string &error);
+
   // Applies the recipe's AtmospherePreset (sky, sun, fog, post-process) to the
   // active scene renderer.
   static void ApplyAtmosphere(MainWindow &win,
@@ -77,6 +85,7 @@ private:
   Mode mode_ = Mode::Create;
 
   ilmeee::envgen::EnvironmentRecipe recipe_;
+  std::vector<ilmeee::envgen::PropPreset> propPresets_;
   bool initialized_ = false;
   std::string presetChoice_ = "horror_corridor";
   char name_[64] = "HorrorCorridor";

@@ -95,6 +95,14 @@ bool TextureManager::ReloadTexture(const std::string &path) {
   write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
   write.pImageInfo = &image;
   vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+  // The .ktx2 made from the previous version can never be read again. Props
+  // and environments are baked over and over, so these would pile up.
+  if (useKtxCache && now.mtime != old.stamp.mtime) {
+    const std::string stale = CacheKtxPathFor(path, old.stamp.mtime);
+    std::error_code ec;
+    if (!stale.empty())
+      std::filesystem::remove(stale, ec);
+  }
   ImGui_ImplVulkan_RemoveTexture(fresh.descriptorSet);
   fresh.descriptorSet = old.descriptorSet;
   fresh.lastScene = old.lastScene;
@@ -118,6 +126,14 @@ TextureManager::FileStamp TextureManager::StampOf(const std::string &path) {
   return stamp;
 }
 
+// Live previews of a prop are baked into the system's temp folder several
+// times a second: no use writing a cache file for each.
+static bool IsTemporary(const std::string &path) {
+  std::error_code ec;
+  const std::string temp = std::filesystem::temp_directory_path(ec).string();
+  return !ec && temp.size() > 1 && path.starts_with(temp);
+}
+
 bool TextureManager::LoadTexture(const std::string &path,
                                  TextureResource &out) {
   // Taken before reading: a write during the load is seen as a change later.
@@ -138,7 +154,7 @@ bool TextureManager::LoadTexture(const std::string &path,
     TextureResource res{};
     if (isKtx) {
       res = LoadTextureFromKTX(path);
-    } else if (useKtxCache) {
+    } else if (useKtxCache && !IsTemporary(path)) {
       std::string ktxPath = CacheKtxPathFor(path);
       if (ktxPath.empty())
         throw std::runtime_error("no cache path available");
@@ -503,7 +519,8 @@ void TextureManager::EnsureMipSampler() {
     throw std::runtime_error("failed to create mip sampler");
 }
 
-std::string TextureManager::CacheKtxPathFor(const std::string &srcPath) {
+std::string TextureManager::CacheKtxPathFor(const std::string &srcPath,
+                                           int64_t ofTime) {
   namespace fs = std::filesystem;
   std::error_code ec;
   fs::path abs = fs::absolute(srcPath, ec);
@@ -513,7 +530,7 @@ std::string TextureManager::CacheKtxPathFor(const std::string &srcPath) {
   auto t = fs::last_write_time(srcPath, ec);
   if (ec)
     return ""; // source missing → let caller fall back to stb
-  mtime = (uint64_t)t.time_since_epoch().count();
+  mtime = ofTime ? (uint64_t)ofTime : (uint64_t)t.time_since_epoch().count();
 
   std::string dir = cacheDir;
   if (dir.empty())

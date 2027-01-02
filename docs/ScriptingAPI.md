@@ -1491,6 +1491,41 @@ Prefab: `list_prefabs`, `create_prefab {"index": 4}` (opsional `folder`),
 `instantiate_prefab {"path": "assets/prefabs/Npc.ilmeeeprefab", "position":
 [2, 0, 1], "parent": -1}` lalu `save_scene`.
 
+### Prop dan environment lewat MCP
+
+`list_prop_types` memberi daftar jenis prop (toilet, rak buku, buku, lemari, meja,
+loker, ranjang, ...) dan preset; dengan `{"type": "bookshelf"}` juga semua
+parameternya: rentang, pilihan, default, apakah ikut berubah oleh seed, dan nama
+part-nya.
+
+```json
+generate_prop {"preset": "toilet_sekolah_kotor", "seed": 12, "position": [1, 0, 2]}
+generate_prop {"type": "bookshelf", "params": {"width": 1.2, "fill": 0.6, "tidiness": 0.2}, "wear": 0.5}
+get_prop {"index": 3}
+set_prop_params {"index": 3, "params": {"color": "#7A5233"}, "locks": ["color", "width"]}
+randomize_prop {"index": 3}
+save_prop_preset {"index": 3, "name": "Rak perpustakaan lama"}
+apply_prop_preset {"index": 4, "preset": "rak_perpustakaan_lama", "seed": 77}
+```
+
+- Parameter yang tidak diisi bervariasi mengikuti `seed`; seed dan parameter yang sama
+  selalu menghasilkan prop yang sama. `null` mengembalikan parameter ke otomatis.
+- `locks`: parameter yang tidak ikut berubah saat `randomize_prop`. `wear` (0 = baru,
+  1 = telantar) tidak pernah diacak.
+- `parts` mengganti satu bagian saja, sisanya tetap: `{"seat": {"mesh":
+  "assets/models/dudukan.gltf"}}`, `{"cover": {"texture": "assets/sampul.png"}}`,
+  `{"lid": {"hidden": true}}`. Nama part ada di `partNames`.
+- `decals`: noda, tetesan, karat, retak, stiker, label, teks, atau gambar sendiri, mis.
+  `[{"type": "text", "part": "tank", "text": "RUSAK", "u": 0.5, "v": 0.4, "size": 0.2}]`.
+- Preset tersimpan di `assets/prop_presets/<id>.ilmeeeprop.json` pada project.
+
+Di editor, parameter yang sama ada di Inspector (bagian **Prop**) saat prop dipilih;
+perubahan langsung terlihat, lalu disimpan begitu slider dilepas.
+
+Prop dan environment lama (`.ilmeeeenv.json` tanpa `version`) tetap seperti semula.
+`set_prop_params {"index": i, "upgrade": true}` atau `edit_environment {"index": i,
+"version": 2}` membangunnya ulang dengan bentuk baru; tampilannya jadi berbeda.
+
 ### Komponen lewat MCP
 
 `list_components {"index": 3}` menampilkan komponen yang terpasang (field

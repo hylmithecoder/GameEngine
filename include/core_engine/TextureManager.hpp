@@ -91,7 +91,8 @@ private:
   TextureResource LoadTextureVulkan(const std::string &path);
   // KTX cache path: build/reuse a mipmapped .ktx2 then upload all levels.
   void EnsureMipSampler();
-  std::string CacheKtxPathFor(const std::string &srcPath);
+  // `ofTime`: for the version of the file with that modified time, 0 = now.
+  std::string CacheKtxPathFor(const std::string &srcPath, int64_t ofTime = 0);
   bool BuildKtxCache(const std::string &srcPath, const std::string &outKtx);
   TextureResource LoadTextureFromKTX(const std::string &ktxPath);
 };

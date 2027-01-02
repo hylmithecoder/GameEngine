@@ -2157,6 +2157,10 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
       name == "set_scene_environment" || name == "set_scene_fog" ||
       name == "list_settings" || name == "fade_setting")
     return HandleMcpEffectsTool(name, args);
+  if (name == "list_prop_types" || name == "get_prop" ||
+      name == "set_prop_params" || name == "randomize_prop" ||
+      name == "save_prop_preset" || name == "apply_prop_preset")
+    return HandleMcpPropTool(name, args);
   if (SceneStructureLocked())
     return Error("Stop play mode before editing the scene");
   if (name == "create_script") {
@@ -2847,7 +2851,8 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
                    "length", "height", "wallThickness", "hillHeight",
                    "pathWidth", "terrainResolution", "ceiling", "beams",
                    "baseboards", "pillars", "lightCount", "propDensity", "wear",
-                   "materials", "openings", "props", "applyAtmosphere"});
+                   "materials", "openings", "props", "applyAtmosphere",
+                   "version", "prop"});
         !bad.empty())
       return Error("Unknown argument: " + bad);
     size_t i;
@@ -2887,14 +2892,28 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
   }
   if (name == "generate_prop") {
     if (const std::string bad = UnknownKey(
-            args, {"type", "name", "seed", "wear", "material", "color",
+            args, {"type", "preset", "name", "seed", "wear", "material", "color",
+                   "params", "locks", "parts", "decals", "textureSize",
                    "position", "rotation", "scale", "parent", "autoCollider"});
         !bad.empty())
       return Error("Unknown argument: " + bad);
-    if (!args.contains("type") || !args["type"].is_string())
-      return Error("type is required");
-    const std::string propType = args["type"].get<std::string>();
-    std::string customName = propType;
+    std::string propType, presetId;
+    if (!Optional(args, "type", propType) || !Optional(args, "preset", presetId))
+      return Error("type and preset must be strings");
+    ilmeee::envgen::PropPreset preset;
+    if (!presetId.empty()) {
+      if (!ilmeee::envgen::FindPropPreset(projectHandler.projectPath, presetId, preset))
+        return Error("Unknown prop preset '" + presetId + "' (see list_prop_types)");
+      if (!propType.empty() && propType != preset.type)
+        return Error("Preset '" + presetId + "' is a " + preset.type + ", not a " + propType);
+      propType = preset.type;
+    }
+    const auto *propInfo = ilmeee::envgen::FindPropType(propType);
+    if (propType.empty())
+      return Error("type or preset is required");
+    if (!propInfo)
+      return Error("Unknown prop type '" + propType + "' (see list_prop_types)");
+    std::string customName = presetId.empty() ? propType : presetId;
     std::string matType, colorHex;
     EnvironmentCreatorPanel::SpawnOptions options;
     options.spawnLights = false;
@@ -2922,22 +2941,41 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
       options.parentIndex = static_cast<int>(p);
     }
 
-    json patch = {{"name", customName}, {"kind", "prop"}, {"propType", propType}};
+    ilmeee::envgen::EnvironmentRecipe recipe;
+    std::string error;
+    recipe.kind = "prop";
+    recipe.propType = propType;
+    if (!presetId.empty())
+      ilmeee::envgen::ApplyPropPreset(preset, recipe.propType, recipe.prop,
+                                      recipe.seed, recipe.wear);
+    json patch = {{"name", customName}};
     if (args.contains("seed"))
       patch["seed"] = args["seed"];
     if (args.contains("wear"))
       patch["wear"] = args["wear"];
-    if (!matType.empty() || !colorHex.empty()) {
-      json ms = json::object();
-      if (!matType.empty())
-        ms["type"] = matType;
-      if (!colorHex.empty())
-        ms["color"] = colorHex;
-      patch["materials"] = {{"primary", ms}};
-    }
-
-    ilmeee::envgen::EnvironmentRecipe recipe;
-    std::string error;
+    json prop = json::object();
+    for (const char *key : {"params", "locks", "parts", "decals", "textureSize"})
+      if (args.contains(key))
+        prop[key] = args[key];
+    if (args.contains("params") && !args["params"].is_object())
+      return Error("params must be an object of parameter name -> value");
+    // Shorthands for the two parameters nearly every type has.
+    const auto shorthand = [&](const char *arg, const std::string &value) {
+      if (value.empty())
+        return std::string();
+      for (const auto &p : propInfo->params)
+        if (p.key == arg) {
+          prop["params"][arg] = value;
+          return std::string();
+        }
+      return "A " + propType + " has no '" + arg + "' parameter (see list_prop_types)";
+    };
+    if (const std::string bad = shorthand("material", matType); !bad.empty())
+      return Error(bad);
+    if (const std::string bad = shorthand("color", colorHex); !bad.empty())
+      return Error(bad);
+    if (!prop.empty())
+      patch["prop"] = std::move(prop);
     if (!ilmeee::envgen::ApplyEnvironmentRecipePatch(recipe, patch, error))
       return Error(error + " (see list_environment_catalog)");
 
@@ -2951,8 +2989,12 @@ ilmeee::net::json MainWindow::HandleMcpTool(const std::string &name,
     out["recipePath"] =
         ProjectMediaPath(projectHandler.projectPath, baked.recipePath);
     out["propType"] = propType;
+    out["seed"] = recipe.seed;
+    out["params"] = ilmeee::envgen::ResolvePropParams(propType, recipe.prop, recipe.seed);
+    out["partNames"] = ilmeee::envgen::PropPartNames(propType, recipe.prop, recipe.seed);
     out["triangleCount"] = baked.triangleCount;
     out["saved"] = false;
+    out["note"] = "Change it with set_prop_params, randomize_prop or apply_prop_preset; call save_scene to keep it";
     return out;
   }
   if (name == "edit_character") {

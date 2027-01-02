@@ -380,15 +380,24 @@ add_executable(TestGltfSkinning test/TestGltfSkinning.cpp
 target_include_directories(TestGltfSkinning PRIVATE ${JSON_DIR})
 target_link_libraries(TestGltfSkinning PRIVATE ilmeee_gltf PkgConfig::SDL3)
 
+# Environment and prop generator, see include/core_engine/PropGenerator.hpp.
+set(ILMEEE_ENVGEN_SOURCES src/cpp/core_engine/EnvironmentGenerator.cpp
+    src/cpp/core_engine/propgen/PropGeometry.cpp
+    src/cpp/core_engine/propgen/PropMaterial.cpp
+    src/cpp/core_engine/propgen/PropBake.cpp
+    src/cpp/core_engine/propgen/PropLibrary.cpp
+    src/cpp/core_engine/propgen/PropGenerator.cpp
+    src/cpp/core_engine/propgen/PropPackage.cpp)
+
 # Texture painting and PNG encoding stay fast in Debug builds.
 set_source_files_properties(src/cpp/core_engine/CharacterGenerator.cpp
     src/cpp/core_engine/CharacterSculpt.cpp
     src/cpp/core_engine/CharacterFaceFit.cpp
     src/cpp/core_engine/CharacterPaint.cpp
-    src/cpp/core_engine/EnvironmentGenerator.cpp PROPERTIES
+    ${ILMEEE_ENVGEN_SOURCES} PROPERTIES
     COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O2>")
 add_executable(TestEnvironmentGenerator test/TestEnvironmentGenerator.cpp
-    src/cpp/core_engine/EnvironmentGenerator.cpp)
+    ${ILMEEE_ENVGEN_SOURCES})
 target_include_directories(TestEnvironmentGenerator PRIVATE ${JSON_DIR} ${STB_INCLUDE_DIRS})
 target_link_libraries(TestEnvironmentGenerator PRIVATE ilmeee_gltf stb_impl)
 add_executable(TestCharacterGenerator test/TestCharacterGenerator.cpp
@@ -484,6 +493,14 @@ add_executable(MakeFogPreview test/MakeFogPreview.cpp)
 target_include_directories(MakeFogPreview PRIVATE ${CMAKE_SOURCE_DIR}/include)
 target_compile_definitions(MakeFogPreview PRIVATE ILMEEE_ENGINE_ROOT="${CMAKE_SOURCE_DIR}")
 target_link_libraries(MakeFogPreview PRIVATE glm::glm)
+
+# Toilets and bookshelves, three seeds each, clean and worn: see
+# test/MakePropShowcase.cpp.
+add_executable(MakePropShowcase test/MakePropShowcase.cpp ${ILMEEE_ENVGEN_SOURCES})
+target_include_directories(MakePropShowcase PRIVATE ${CMAKE_SOURCE_DIR}/include ${JSON_DIR}
+    ${STB_INCLUDE_DIRS})
+target_compile_definitions(MakePropShowcase PRIVATE ILMEEE_ENGINE_ROOT="${CMAKE_SOURCE_DIR}")
+target_link_libraries(MakePropShowcase PRIVATE glm::glm ilmeee_gltf stb_impl pthread)
 
 add_executable(TestMedia test/TestMedia.cpp
     src/cpp/core_engine/AudioEngine.cpp

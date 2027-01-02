@@ -59,6 +59,7 @@ std::string ProjectMediaPath(const std::string &project,
 class AnimationEditor;
 class CharacterCreatorPanel;
 class EnvironmentCreatorPanel;
+class PropInspector;
 class CinematicEditor;
 // Pitch / filter / reverb rows (EffectsPanel.cpp). `done` is set when an edit
 // is finished and worth an Undo step.
@@ -68,11 +69,13 @@ class MainWindow : public vkhandler::VulkanBase {
   friend class AnimationEditor;
   friend class CharacterCreatorPanel;
   friend class EnvironmentCreatorPanel;
+  friend class PropInspector;
   friend class CinematicEditor;
 private:
   std::unique_ptr<AnimationEditor> animationEditor;
   std::unique_ptr<CharacterCreatorPanel> characterCreator;
   std::unique_ptr<EnvironmentCreatorPanel> environmentCreator;
+  std::unique_ptr<PropInspector> propInspector;
   std::unique_ptr<CinematicEditor> cinematicEditor;
   bool showSecondary;
 
@@ -309,6 +312,8 @@ public:
   CharacterCreatorPanel &CharacterCreator();
   // Procedural Environment & Prop Generator window (EnvironmentCreatorPanel.cpp).
   EnvironmentCreatorPanel &EnvironmentCreator();
+  // Parameters of the selected generated prop, in the Inspector.
+  PropInspector &PropEditor();
   void OpenMotionPreview(const std::string &path);
   void RenderMotionLibrary();
   string currentFilter = "";
@@ -331,6 +336,9 @@ public:
   std::string ApplyMcpSettings(uint64_t object, const std::string &prefix,
                                const ilmeee::net::json &values, float duration,
                                int easing);
+  // Parameters, randomizing and presets of generated props. McpProps.cpp.
+  ilmeee::net::json HandleMcpPropTool(const std::string &name,
+                                      const ilmeee::net::json &args);
   ilmeee::net::json HandleMcpCharacterTool(const std::string &name,
                                            const ilmeee::net::json &args,
                                            size_t mesh);

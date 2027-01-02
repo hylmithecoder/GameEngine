@@ -49,6 +49,8 @@ set(MAIN_PROJECT_SOURCE
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/SpringBoneInspector.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/CharacterCreatorPanel.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/EnvironmentCreatorPanel.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/PropInspector.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/McpProps.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/HandlerChildWindow.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/GameBuildPanel.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/XrPanel.cpp
@@ -68,6 +70,12 @@ set(MAIN_PROJECT_SOURCE
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/SpringBone.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/CharacterGenerator.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/EnvironmentGenerator.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/propgen/PropGeometry.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/propgen/PropMaterial.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/propgen/PropBake.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/propgen/PropLibrary.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/propgen/PropGenerator.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/propgen/PropPackage.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/CharacterSculpt.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/CharacterFaceFit.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core_engine/CharacterPaint.cpp

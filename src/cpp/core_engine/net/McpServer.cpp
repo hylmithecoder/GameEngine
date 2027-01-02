@@ -940,10 +940,13 @@ json ToolList() {
        {"position", vec3},
        {"yaw", {{"type", "number"}}},
        {"scale", vec3},
-       {"material", {{"type", "string"}}}},
+       {"material", {{"type", "string"}}},
+       {"seed", {{"type", "integer"}, {"minimum", 0}}},
+       {"wear", {{"type", "number"}, {"minimum", 0}, {"maximum", 1}}},
+       {"prop", {{"type", "object"}, {"description", "{params, parts, decals} as in generate_prop"}}}},
       {"type"});
   add("list_environment_catalog",
-      "List what the procedural 3D environment & prop generator supports: built-in presets (horror_corridor, abandoned_room, school_hallway, warehouse, dark_forest, city_alley, courtyard), environment kinds (room, corridor, hall, stairwell, l_corridor, terrain, forest, alley, courtyard, prop), 13 procedural tileable material types, material slots, 16 standalone prop types and opening types. Call before generate_environment or generate_prop.",
+      "List what the procedural 3D environment & prop generator supports: built-in presets (horror_corridor, abandoned_room, school_hallway, warehouse, dark_forest, city_alley, courtyard), environment kinds (room, corridor, hall, stairwell, l_corridor, terrain, forest, alley, courtyard, prop), 13 procedural tileable material types, material slots, prop types and opening types. Call before generate_environment; for single props see list_prop_types.",
       ObjectSchema());
   add("generate_environment",
       "Generate a complete procedural 3D environment GameObject in the stopped editor: bakes a multi-material glTF with tileable procedural PNG textures and an editable .ilmeeeenv.json recipe into assets/environments/<name>/, spawns it at real 1:1 metre scale with an automatic Triangle Mesh Collider, optionally spawns child Lights & Particles at computed fixture anchors and optionally applies the preset's scene Atmosphere (sky, sun, fog, post-process). Records Undo. Returns root index, child light/particle indices, bounds and world-space anchors (player_spawn, doorways, lights) so you can place characters, triggers and dialogs accurately.",
@@ -978,7 +981,7 @@ json ToolList() {
            {"spawnParticles", {{"type", "boolean"}, {"description", "Spawn child dust/mist Particle GameObjects (default true)"}}},
            {"applyAtmosphere", {{"type", "boolean"}, {"description", "Apply preset sky, sun, fog and post-process settings to the scene (default false)"}}}}));
   add("edit_environment",
-      "Edit an existing generated environment or prop GameObject in place (stopped editor): patches its .ilmeeeenv.json recipe, re-bakes its glTF & procedural textures and reloads every scene copy in place while keeping transform, parent, children and scripts. Records Undo.",
+      "Edit an existing generated environment or prop GameObject in place (stopped editor): patches its .ilmeeeenv.json recipe (parameters of a single prop: set_prop_params), re-bakes its glTF & procedural textures and reloads every scene copy in place while keeping transform, parent, children and scripts. Records Undo.",
       ObjectSchema(
           {{"index", index},
            {"preset", {{"type", "string"}}},
@@ -1002,23 +1005,79 @@ json ToolList() {
            {"materials", {{"type", "object"}}},
            {"openings", {{"type", "array"}, {"items", envOpening}, {"maxItems", 32}}},
            {"props", {{"type", "array"}, {"items", envPropPlace}, {"maxItems", 64}}},
-           {"applyAtmosphere", {{"type", "boolean"}}}},
+           {"applyAtmosphere", {{"type", "boolean"}}},
+           {"version", {{"type", "integer"}, {"enum", {1, 2}}, {"description", "2 upgrades an environment of the first generator to detailed props and surfaces; it then looks different"}}}},
           {"index"}));
+  const json propType = {{"type", "string"}, {"enum", {"toilet", "sink", "bookshelf", "book", "book_stack", "wardrobe", "cabinet", "table", "chair", "school_desk", "bed", "vase", "cup", "trash_bin", "crate", "barrel", "shelf", "door", "bench", "lamp_post", "pillar", "stairs", "fence", "tombstone", "archway", "tree", "rock"}}};
+  const json propParams = {{"type", "object"}, {"description", "Parameter name -> value, e.g. {\"width\": 1.2, \"fill\": 0.6, \"color\": \"#6E4A2E\"}. Names, ranges and options: list_prop_types with type. null = back to automatic"}};
+  const json propLocks = {{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "All parameters that keep their value when the prop is randomized"}};
+  const json propParts = {{"type", "object"}, {"description", "Part name -> {hidden, mesh (.gltf/.glb in the project), fit, texture (PNG/JPG), textureTile (metres per repeat, 0 = once), material, color, offset, rotation, scale}; the rest of the prop stays. null = original part again"}};
+  const json propDecals = {{"type", "array"}, {"maxItems", 64}, {"description", "All extra decals: {type (stain, drip, rust, crack, sticker, label, text, image), part, face (front, back, left, right, top, bottom), u, v (0..1 on the face), size (metres), rotation, opacity, color, text, image}"}};
+  const json propSize = {{"type", "integer"}, {"enum", {0, 256, 512, 1024, 2048}}, {"description", "Pixels of the texture atlas, 0 = automatic"}};
+  const json propWear = {{"type", "number"}, {"minimum", 0}, {"maximum", 1}, {"description", "0 = new, 1 = neglected: dirt gathers in corners, edges chip, metal rusts"}};
+  const json propSeed = {{"type", "integer"}, {"minimum", 0}, {"description", "Same seed and parameters = same prop; another seed = another specimen"}};
+  add("list_prop_types",
+      "List the part-based prop types of the generator (toilet, bookshelf, book, wardrobe, table, ...) and prop presets, built in and saved in this project. With type: every parameter with range, options, default and whether the seed varies it, part names, and the presets of that type.",
+      ObjectSchema({{"type", propType}}));
   add("generate_prop",
-      "Generate a single procedural 3D prop GameObject (table, chair, crate, barrel, shelf, door, lamp_post, pillar, stairs, tree, rock, fence, cabinet, bench, tombstone, archway) in the stopped editor: bakes glTF + procedural PNG textures into assets/props/<name>/ and spawns it at real metre scale with an automatic collider. Records Undo.",
+      "Generate a detailed 3D prop GameObject in the stopped editor from a prop type or a preset: real parts (a toilet has bowl, seat, lid, tank, button, pipe; a bookshelf individual books with titles), baked albedo, normal, roughness and occlusion textures and an editable .ilmeeeenv.json recipe in assets/props/<name>/, spawned in real metres with its origin on the floor and a collider. Vary seed for different specimens. Records Undo. Call list_prop_types first for parameters and presets.",
       ObjectSchema(
-          {{"type", {{"type", "string"}, {"enum", {"table", "chair", "crate", "barrel", "shelf", "door", "lamp_post", "pillar", "stairs", "tree", "rock", "fence", "cabinet", "bench", "tombstone", "archway"}}}},
+          {{"type", propType},
+           {"preset", {{"type", "string"}, {"description", "Preset id from list_prop_types, e.g. toilet_sekolah_kotor; gives type, parameters, wear and seed, which other arguments override"}}},
            {"name", {{"type", "string"}, {"minLength", 1}, {"maxLength", 63}}},
-           {"seed", {{"type", "integer"}, {"minimum", 0}}},
-           {"wear", {{"type", "number"}, {"minimum", 0}, {"maximum", 1}}},
-           {"material", {{"type", "string"}, {"description", "Optional primary procedural material type override (e.g. wood_plank, metal_rust, rock, concrete)"}}},
-           {"color", {{"type", "string"}, {"description", "Optional primary #RRGGBB color override"}}},
+           {"seed", propSeed},
+           {"wear", propWear},
+           {"params", propParams},
+           {"locks", propLocks},
+           {"parts", propParts},
+           {"decals", propDecals},
+           {"textureSize", propSize},
+           {"material", {{"type", "string"}, {"description", "Short for params.material"}}},
+           {"color", {{"type", "string"}, {"description", "Short for params.color, #RRGGBB"}}},
            {"position", vec3},
            {"rotation", vec3},
            {"scale", vec3},
            {"parent", index},
-           {"autoCollider", {{"type", "boolean"}, {"description", "Attach collider automatically (default true)"}}}},
-          {"type"}));
+           {"autoCollider", {{"type", "boolean"}, {"description", "Attach collider automatically (default true)"}}}}));
+  add("get_prop",
+      "Read a generated prop in the scene: type, preset, seed, wear, all parameter values, which are set by hand or locked, part names, part overrides and decals.",
+      ObjectSchema({{"index", index}}, {"index"}));
+  add("set_prop_params",
+      "Change parameters of a generated prop in place (stopped editor): params, wear, seed, locks, part overrides (own mesh, texture or colour for one part), decals. Only what is given changes; every copy of the asset in the scene follows and keeps its place. Records Undo.",
+      ObjectSchema(
+          {{"index", index},
+           {"params", propParams},
+           {"wear", propWear},
+           {"seed", propSeed},
+           {"locks", propLocks},
+           {"parts", propParts},
+           {"decals", propDecals},
+           {"textureSize", propSize},
+           {"upgrade", {{"type", "boolean"}, {"description", "Rebuild a prop of the first generator (plain boxes) from detailed parts; changes its look"}}}},
+          {"index"}));
+  add("randomize_prop",
+      "Give a generated prop a new seed (stopped editor): every parameter that varies and is not locked is rolled again. Wear, type, style choices and locked parameters stay. Returns the new values. Records Undo.",
+      ObjectSchema(
+          {{"index", index},
+           {"seed", propSeed},
+           {"keep", {{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "More parameters to keep, this time only"}}}},
+          {"index"}));
+  add("save_prop_preset",
+      "Save the parameters, wear, seed, part overrides and decals of a generated prop as a reusable preset in assets/prop_presets/<id>.ilmeeeprop.json of the open project.",
+      ObjectSchema(
+          {{"index", index},
+           {"name", {{"type", "string"}, {"minLength", 1}, {"maxLength", 80}}},
+           {"description", {{"type", "string"}, {"maxLength", 400}}},
+           {"overwrite", {{"type", "boolean"}, {"description", "Replace a preset with the same id (default false)"}}}},
+          {"index", "name"}));
+  add("apply_prop_preset",
+      "Make a generated prop follow a preset, in place (stopped editor). Locked parameters, part overrides and decals stay if the type is the same. Records Undo.",
+      ObjectSchema(
+          {{"index", index},
+           {"preset", {{"type", "string"}, {"description", "Preset id from list_prop_types"}}},
+           {"seed", propSeed},
+           {"wear", propWear}},
+          {"index", "preset"}));
   return tools;
 }
 
@@ -1277,7 +1336,8 @@ bool McpServer::Start(int port, std::string token, std::string &error,
                name == "create_object" || name == "set_surface_texture" ||
                name == "generate_character" || name == "edit_character" ||
                name == "generate_environment" || name == "edit_environment" ||
-               name == "generate_prop" ||
+               name == "generate_prop" || name == "set_prop_params" ||
+               name == "randomize_prop" || name == "apply_prop_preset" ||
                name == "set_character_reference" ||
                name == "compare_character_reference" ||
                name == "sculpt_character" || name == "paint_character" ||

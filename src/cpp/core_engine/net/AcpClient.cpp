@@ -671,6 +671,7 @@ bool IsSafeReadOnlyTool(const acp::ToolCall &tc) {
       "list_components",   "list_scripts",     "list_scenes",
       "list_cinematics",   "get_cinematic",
       "list_environment_catalog", "list_character_catalog",
+      "list_prop_types",   "get_prop",
       "spectate_world",    "preview_animation","sample_animation",
   };
   for (const char *tool : kSafeEngineTools) {

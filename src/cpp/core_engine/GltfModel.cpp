@@ -484,6 +484,21 @@ private:
       part.alphaCutoff = glm::clamp(mat->alpha_cutoff, 0.0f, 1.0f);
     else if (mat->alpha_mode == cgltf_alpha_mode_blend)
       part.alphaCutoff = 0.4f;
+    if (mat->extras.data && mat->has_pbr_metallic_roughness &&
+        std::strstr(mat->extras.data, "\"ilmeeeSurface\"")) {
+      const auto &pbr = mat->pbr_metallic_roughness;
+      part.detailed = true;
+      part.roughness = pbr.roughness_factor;
+      part.metallic = pbr.metallic_factor;
+      if (const cgltf_texture *t = mat->normal_texture.texture; t && t->image) {
+        part.normalPath = ImagePath(t->image);
+        part.normalScale = mat->normal_texture.scale;
+      }
+      if (const cgltf_texture *t = pbr.metallic_roughness_texture.texture; t && t->image)
+        part.ormPath = ImagePath(t->image);
+      // Occlusion is packed in the red channel of the same image.
+      part.occlusion = mat->occlusion_texture.texture ? mat->occlusion_texture.scale : 0.0f;
+    }
     const cgltf_texture *tex = nullptr;
     if (mat->has_pbr_metallic_roughness) {
       const auto &pbr = mat->pbr_metallic_roughness;

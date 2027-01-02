@@ -230,6 +230,10 @@ private:
   // NPR ink outline: inverted hull, same layout/descriptors as meshPipeline.
   VkPipeline outlinePipeline = VK_NULL_HANDLE;
   VkPipeline cutoutPipeline = VK_NULL_HANDLE; // meshPipeline with alpha test
+  // Surfaces with normal/roughness/metallic maps (scene_surface.frag). Null
+  // when the shader is missing: they are then drawn like any other mesh.
+  VkPipeline surfacePipeline = VK_NULL_HANDLE;
+  VkPipeline surfaceCutoutPipeline = VK_NULL_HANDLE; // the same with alpha test
   // meshPipeline as lines; null unless AllowWireframe(true).
   VkPipeline wirePipeline = VK_NULL_HANDLE;
   int worldTextFontTexture = 0;
@@ -266,6 +270,9 @@ private:
   struct MeshPushConstants { // matches `PC` in scene_mesh.vert
     glm::mat4 model;
     glm::vec4 material;
+    // Normal strength, roughness, metallic, occlusion strength. Only
+    // scene_surface.frag reads it.
+    glm::vec4 surface{0.0f};
   };
   // set=1 binding=0: per-pass uniform buffer (viewProj + light), written at
   // the start of DrawMeshes. One buffer is enough: every pass waits for the
@@ -281,6 +288,13 @@ private:
   VkDeviceMemory whiteMemory = VK_NULL_HANDLE;
   VkImageView whiteView = VK_NULL_HANDLE;
   VkDescriptorSet whiteDescriptor = VK_NULL_HANDLE;
+  // The same for a surface without a normal map: 1x1 "straight up".
+  VkImage flatNormalImage = VK_NULL_HANDLE;
+  VkDeviceMemory flatNormalMemory = VK_NULL_HANDLE;
+  VkImageView flatNormalView = VK_NULL_HANDLE;
+  VkDescriptorSet flatNormalDescriptor = VK_NULL_HANDLE;
+  void InitPixelTexture(uint32_t rgba, VkImage &image, VkDeviceMemory &memory,
+                        VkImageView &view, VkDescriptorSet &descriptor);
 
   // Vertex data
   struct Buffer {
@@ -309,6 +323,13 @@ public:
         VK_NULL_HANDLE; // owned by TextureManager
     bool hasTexture = false;
     float alphaCutoff = 0.0f; // > 0: texels with less alpha are not drawn
+    // Maps that came with the model for `surfaceAlbedo` (generated props and
+    // environments). They only fit that image: binding another texture to the
+    // surface leaves them out, binding it again brings them back.
+    std::string surfaceAlbedo, normalPath, ormPath;
+    VkDescriptorSet normalDescriptor = VK_NULL_HANDLE;
+    VkDescriptorSet ormDescriptor = VK_NULL_HANDLE;
+    glm::vec4 surface{0.0f}; // MeshPushConstants::surface, x = 0: no maps
   };
 
   struct Mesh3D {
@@ -633,7 +654,9 @@ public:
   // skeleton and bounds are replaced; identity, hierarchy, transform and all
   // components are kept and the pose returns to rest. On failure the mesh is
   // left as it was. Waits for the device to be idle.
-  bool ReloadMeshFileInPlace(size_t index);
+  // `from`: read the mesh and its images from this copy of the file instead
+  // (a preview with the same file names); paths still name the original.
+  bool ReloadMeshFileInPlace(size_t index, const std::string &from = {});
 
   // Procedural primitives — built on the same Mesh3D pipeline so they
   // pick up the same lighting, picking, transform UI, etc. Each call
