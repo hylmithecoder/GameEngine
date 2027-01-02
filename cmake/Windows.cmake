@@ -209,6 +209,7 @@ add_executable(IlmeeePlayer
     src/cpp/core_engine/WorldTextRuntime.cpp
     src/cpp/core_engine/SkeletalAnimation.cpp
     src/cpp/core_engine/AnimationRuntime.cpp
+    src/cpp/core_engine/CharacterAnimation.cpp
     src/cpp/core_engine/SpringBone.cpp
     src/cpp/core_engine/CharacterGenerator.cpp
     src/cpp/core_engine/CharacterSculpt.cpp
@@ -216,10 +217,12 @@ add_executable(IlmeeePlayer
     src/cpp/core_engine/CharacterPaint.cpp src/cpp/core_engine/CharacterFaceShape.cpp
     src/cpp/core_engine/AnimationController.cpp
     src/cpp/core_engine/NativeScripts.cpp src/cpp/core_engine/NativeScriptScene.cpp
+    src/cpp/core_engine/ParamFader.cpp
     src/cpp/core_engine/ScriptWorkspace.cpp
     src/cpp/player/PlayerMain.cpp
     res/resources.rc
     src/cpp/core_engine/AudioEngine.cpp
+    src/cpp/core_engine/AudioFx.cpp
     src/cpp/core_engine/VideoDecoder.cpp
     src/cpp/core_engine/MediaHttp.cpp
     src/cpp/core_engine/MediaSystem.cpp
@@ -236,6 +239,8 @@ add_executable(IlmeeePlayer
     src/cpp/core_engine/SceneRuntime.cpp
     src/cpp/core_engine/SceneRenderer.cpp
     src/cpp/core_engine/BloomPass.cpp
+    src/cpp/core_engine/PostProcessPass.cpp
+    src/cpp/core_engine/ParticleSystem.cpp
     src/cpp/core_engine/TextureManager.cpp
     src/cpp/core_engine/PMXLoader.cpp
     src/cpp/vulkan/VulkanBase.cpp
@@ -340,6 +345,9 @@ set(ILMEEE_EDITOR_SOURCES
     src/cpp/ui/CollabChatPanel.cpp
     src/cpp/ui/AcpPanel.cpp
     src/cpp/ui/LightingPanel.cpp
+    src/cpp/ui/EffectsPanel.cpp
+    src/cpp/ui/McpEffects.cpp
+    src/cpp/ui/CharacterPanel.cpp
     src/cpp/ApplicationManager.cpp
     src/cpp/ui/SecondaryWindow.cpp
     src/cpp/ui/VideoPlayer.cpp
@@ -355,6 +363,9 @@ set(ILMEEE_EDITOR_SOURCES
     src/cpp/ui/AnimationControllerEditor.cpp
     src/cpp/ui/SpringBoneInspector.cpp
     src/cpp/ui/CharacterCreatorPanel.cpp
+    src/cpp/ui/EnvironmentCreatorPanel.cpp
+    src/cpp/ui/PropInspector.cpp
+    src/cpp/ui/McpProps.cpp
     src/cpp/ui/HandlerChildWindow.cpp
     src/cpp/ui/GameBuildPanel.cpp
     src/cpp/ui/XrPanel.cpp
@@ -363,18 +374,29 @@ set(ILMEEE_EDITOR_SOURCES
     src/cpp/core_engine/SceneSerializer.cpp
     src/cpp/core_engine/SceneRenderer.cpp
     src/cpp/core_engine/BloomPass.cpp
+    src/cpp/core_engine/PostProcessPass.cpp
+    src/cpp/core_engine/ParticleSystem.cpp
     src/cpp/core_engine/SkeletalAnimation.cpp
     src/cpp/core_engine/AnimationAuthoring.cpp
     src/cpp/core_engine/AnimationTooling.cpp
     src/cpp/core_engine/AnimationPreview.cpp
     src/cpp/core_engine/AnimationRuntime.cpp
+    src/cpp/core_engine/CharacterAnimation.cpp
     src/cpp/core_engine/SpringBone.cpp
     src/cpp/core_engine/CharacterGenerator.cpp
+    src/cpp/core_engine/EnvironmentGenerator.cpp
+    src/cpp/core_engine/propgen/PropGeometry.cpp
+    src/cpp/core_engine/propgen/PropMaterial.cpp
+    src/cpp/core_engine/propgen/PropBake.cpp
+    src/cpp/core_engine/propgen/PropLibrary.cpp
+    src/cpp/core_engine/propgen/PropGenerator.cpp
+    src/cpp/core_engine/propgen/PropPackage.cpp
     src/cpp/core_engine/CharacterSculpt.cpp
     src/cpp/core_engine/CharacterFaceFit.cpp
     src/cpp/core_engine/CharacterPaint.cpp
     src/cpp/core_engine/AnimationController.cpp
     src/cpp/core_engine/AudioEngine.cpp
+    src/cpp/core_engine/AudioFx.cpp
     src/cpp/core_engine/VoiceCodec.cpp
     src/cpp/core_engine/VoiceChat.cpp
     src/cpp/core_engine/VideoDecoder.cpp
@@ -395,6 +417,7 @@ set(ILMEEE_EDITOR_SOURCES
     src/cpp/core_engine/ScriptWorkspace.cpp
     src/cpp/core_engine/NativeScripts.cpp
     src/cpp/core_engine/NativeScriptScene.cpp
+    src/cpp/core_engine/ParamFader.cpp
     src/cpp/core_engine/GameBuilder.cpp
     src/cpp/core_engine/ModelDependencies.cpp
     src/cpp/core_engine/EditorSessionHistory.cpp
